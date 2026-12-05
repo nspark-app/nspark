@@ -3,7 +3,9 @@ module github.com/nspark-dev/nspark
 go 1.27.3
 
 require (
+	github.com/google/jsonschema-go v0.4.3
 	github.com/nsgo-dev/nsgo v0.4.0
+	golang.org/x/mod v0.43.0
 	golang.org/x/sys v0.50.0
 )
 

@@ -3,6 +3,7 @@ package archive
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"errors"
 	"io/fs"
 	"strings"
@@ -298,6 +299,29 @@ func newZipReader(t *testing.T, name string, mode fs.FileMode) *zip.Reader {
 	}
 
 	return reader
+}
+
+func TestValidateEntriesAppliesPathLimitsBeforeAncestors(t *testing.T) {
+	t.Parallel()
+
+	entry := makeZipEntry("a/b/c/d/e.txt", 0o644)
+	if err := validateEntries(context.Background(), []*zip.File{entry}, 5, 10); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("validateEntries() error = %v, want ErrLimitExceeded for path bytes", err)
+	}
+	if err := validateEntries(context.Background(), []*zip.File{entry}, 512, 3); !errors.Is(err, ErrLimitExceeded) {
+		t.Fatalf("validateEntries() error = %v, want ErrLimitExceeded for depth", err)
+	}
+}
+
+func TestValidateEntriesChecksCancellationDuringAncestors(t *testing.T) {
+	t.Parallel()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	entry := makeZipEntry("a/b/c.txt", 0o644)
+	if err := validateEntries(ctx, []*zip.File{entry}, 512, 16); !errors.Is(err, context.Canceled) {
+		t.Fatalf("validateEntries() error = %v, want context.Canceled", err)
+	}
 }
 
 func TestValidateEntriesRoundTrip(t *testing.T) {

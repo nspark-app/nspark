@@ -1,0 +1,457 @@
+package manifest
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"math"
+	"strings"
+	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/archive"
+)
+
+const fullManifestJSON = `{
+  "format": "nspark-plugin",
+  "formatVersion": 1,
+  "target": "nspark",
+  "id": "dev.example.timestamp-tools",
+  "name": "时间戳工具",
+  "version": "1.0.0",
+  "entry": "bundle.js",
+  "description": "在时间戳与带时区日期之间转换",
+  "icon": "assets/icon.png",
+  "keywords": ["timestamp", "unix", "时间戳", "日期"],
+  "hostApiVersion": 1,
+  "runtime": {"nsgo": "0.4.0"},
+  "capabilities": ["clipboard.read", "clipboard.write"]
+}`
+
+const minimalManifestJSON = `{
+  "format": "nspark-plugin",
+  "formatVersion": 1,
+  "target": "nspark",
+  "id": "dev.example.minimal",
+  "name": "Minimal",
+  "version": "0.1.0",
+  "entry": "bundle.js",
+  "hostApiVersion": 1,
+  "runtime": {"nsgo": "0.4.0"}
+}`
+
+// parseValid 解析必须成功的清单，失败时终止测试。
+func parseValid(t *testing.T, data string) Manifest {
+	t.Helper()
+
+	m, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse() error = %v", err)
+	}
+
+	return m
+}
+
+// parseManifest 将清单结构体编码为 JSON 后交给 Parse，便于覆盖语义错误。
+func parseManifest(t *testing.T, m Manifest) error {
+	t.Helper()
+
+	data, err := json.Marshal(m)
+	if err != nil {
+		t.Fatalf("json.Marshal() error = %v", err)
+	}
+	_, err = Parse(data)
+
+	return err
+}
+
+func TestParseValid(t *testing.T) {
+	t.Parallel()
+
+	t.Run("full manifest without signature", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, fullManifestJSON)
+		if m.Format != Format || m.FormatVersion != FormatVersion || m.Target != Target {
+			t.Fatalf("unexpected format fields: %+v", m)
+		}
+		if m.ID != "dev.example.timestamp-tools" || m.Name != "时间戳工具" || m.Version != "1.0.0" {
+			t.Fatalf("unexpected identity fields: %+v", m)
+		}
+		if m.Entry != "bundle.js" || m.Icon != "assets/icon.png" {
+			t.Fatalf("unexpected paths: %+v", m)
+		}
+		if len(m.Keywords) != 4 || len(m.Capabilities) != 2 {
+			t.Fatalf("unexpected collections: %+v", m)
+		}
+		if m.HostAPIVersion != 1 || m.Runtime.NSGo != "0.4.0" {
+			t.Fatalf("unexpected compatibility fields: %+v", m)
+		}
+	})
+
+	t.Run("minimal manifest omits optional fields", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		if m.Description != "" || m.Icon != "" || m.Keywords != nil || m.Capabilities != nil {
+			t.Fatalf("optional fields should be empty: %+v", m)
+		}
+	})
+
+	t.Run("underscore is not precluded in id", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.ID = "dev.example.my_plugin"
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+
+	t.Run("prerelease and build metadata", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.Version = "1.0.0-beta.1+build.5"
+		m.Runtime.NSGo = "0.4.0-rc.1+meta"
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+
+	t.Run("nested entry and icon", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.Entry = "dist/bundle.min.js"
+		m.Icon = "assets/icons/icon.png"
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+
+	t.Run("capability naming is not frozen", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.Capabilities = []string{"Clipboard:Read"}
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+
+	t.Run("host api accepts the maximum uint32 version", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.HostAPIVersion = math.MaxUint32
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+}
+
+func TestParseStrictJSON(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name string
+		data []byte
+	}{
+		{name: "duplicate member", data: []byte(`{"format":"nspark-plugin","format":"nspark-plugin"}`)},
+		{name: "unknown official", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "official": true,`, 1))},
+		{name: "unknown signature", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "signature": "x",`, 1))},
+		{name: "unknown files", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "files": {},`, 1))},
+		{name: "unknown source", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "source": "official",`, 1))},
+		{name: "case variant member", data: []byte(strings.Replace(minimalManifestJSON, `"format":`, `"Format":`, 1))},
+		{name: "trailing document", data: []byte(minimalManifestJSON + `{}`)},
+		{name: "top-level array", data: []byte(`[]`)},
+		{name: "top-level null", data: []byte(`null`)},
+		{name: "invalid utf8", data: []byte("{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"target\":\"nspark\",\"id\":\"dev.example.x\",\"name\":\"\xff\",\"version\":\"1.0.0\",\"entry\":\"bundle.js\",\"hostApiVersion\":1,\"runtime\":{\"nsgo\":\"0.4.0\"}}")},
+		{name: "unpaired surrogate", data: []byte(`{"format":"nspark-plugin","formatVersion":1,"target":"nspark","id":"dev.example.x","name":"\ud800","version":"1.0.0","entry":"bundle.js","hostApiVersion":1,"runtime":{"nsgo":"0.4.0"}}`)},
+		{name: "missing required entry", data: []byte(strings.Replace(minimalManifestJSON, `"entry": "bundle.js",`, ``, 1))},
+		{name: "wrong type formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": "1"`, 1))},
+		{name: "null required name", data: []byte(strings.Replace(minimalManifestJSON, `"name": "Minimal"`, `"name": null`, 1))},
+		{name: "negative formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": -1`, 1))},
+		{name: "host api version negative", data: []byte(strings.Replace(minimalManifestJSON, `"hostApiVersion": 1`, `"hostApiVersion": -1`, 1))},
+		{name: "unknown runtime field", data: []byte(strings.Replace(minimalManifestJSON, `"nsgo": "0.4.0"`, `"nsgo": "0.4.0", "extra": true`, 1))},
+		{name: "empty description is valid", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "description": "",`, 1))},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			_, err := Parse(tt.data)
+			if tt.name == "empty description is valid" {
+				if err != nil {
+					t.Fatalf("Parse() error = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, ErrInvalidManifest) {
+				t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+			}
+		})
+	}
+}
+
+func TestParseSchemaBounds(t *testing.T) {
+	t.Parallel()
+
+	valid := parseValid(t, minimalManifestJSON)
+
+	tests := []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{name: "empty icon", mutate: func(m *Manifest) { m.Icon = "" }},
+		{name: "too long capability", mutate: func(m *Manifest) { m.Capabilities = []string{strings.Repeat("a", maxCapabilityLength+1)} }},
+		{name: "duplicate capability", mutate: func(m *Manifest) { m.Capabilities = []string{"network", "network"} }},
+		{name: "empty capability", mutate: func(m *Manifest) { m.Capabilities = []string{""} }},
+		{name: "too many keywords", mutate: func(m *Manifest) { m.Keywords = make([]string, maxKeywords+1) }},
+		{name: "too long name", mutate: func(m *Manifest) { m.Name = strings.Repeat("名", maxNameLength+1) }},
+		{name: "zero host api version", mutate: func(m *Manifest) { m.HostAPIVersion = 0 }},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := valid.Clone()
+			tt.mutate(&m)
+			// 空 icon 字段在 omitempty 下不会编码，改用显式 JSON 覆盖。
+			if tt.name == "empty icon" {
+				data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "icon": "",`, 1)
+				if _, err := Parse([]byte(data)); !errors.Is(err, ErrInvalidManifest) {
+					t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+				}
+				return
+			}
+			if err := parseManifest(t, m); !errors.Is(err, ErrInvalidManifest) {
+				t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+			}
+		})
+	}
+}
+
+func TestParseSemanticErrors(t *testing.T) {
+	t.Parallel()
+
+	valid := parseValid(t, minimalManifestJSON)
+
+	tests := []struct {
+		name   string
+		mutate func(*Manifest)
+		want   error
+		field  string
+	}{
+		{name: "unsupported format", mutate: func(m *Manifest) { m.Format = "other-plugin" }, want: ErrUnsupportedFormat, field: "format"},
+		{name: "unsupported format version", mutate: func(m *Manifest) { m.FormatVersion = 2 }, want: ErrUnsupportedFormatVersion, field: "formatVersion"},
+		{name: "zero format version", mutate: func(m *Manifest) { m.FormatVersion = 0 }, want: ErrUnsupportedFormatVersion, field: "formatVersion"},
+		{name: "unsupported target", mutate: func(m *Manifest) { m.Target = "other" }, want: ErrUnsupportedTarget, field: "target"},
+
+		{name: "id single segment", mutate: func(m *Manifest) { m.ID = "example" }, want: ErrInvalidID, field: "id"},
+		{name: "id uppercase", mutate: func(m *Manifest) { m.ID = "Dev.Example.x" }, want: ErrInvalidID, field: "id"},
+		{name: "id empty segment", mutate: func(m *Manifest) { m.ID = "dev..example" }, want: ErrInvalidID, field: "id"},
+		{name: "id trailing dot", mutate: func(m *Manifest) { m.ID = "dev.example." }, want: ErrInvalidID, field: "id"},
+		{name: "id leading dot", mutate: func(m *Manifest) { m.ID = ".dev.example" }, want: ErrInvalidID, field: "id"},
+		{name: "id slash", mutate: func(m *Manifest) { m.ID = "dev.example/x" }, want: ErrInvalidID, field: "id"},
+		{name: "id backslash", mutate: func(m *Manifest) { m.ID = `dev.example\x` }, want: ErrInvalidID, field: "id"},
+		{name: "id trailing hyphen", mutate: func(m *Manifest) { m.ID = "dev-.example" }, want: ErrInvalidID, field: "id"},
+		{name: "id leading digit", mutate: func(m *Manifest) { m.ID = "1dev.example" }, want: ErrInvalidID, field: "id"},
+		{name: "id leading underscore", mutate: func(m *Manifest) { m.ID = "_dev.example" }, want: ErrInvalidID, field: "id"},
+		{name: "id reserved device", mutate: func(m *Manifest) { m.ID = "con.example" }, want: ErrInvalidID, field: "id"},
+		{name: "id space", mutate: func(m *Manifest) { m.ID = "dev.exa mple" }, want: ErrInvalidID, field: "id"},
+		{name: "id too long", mutate: func(m *Manifest) { m.ID = "dev." + strings.Repeat("a", maxIDLength) }, want: ErrInvalidID, field: "id"},
+
+		{name: "version two segments", mutate: func(m *Manifest) { m.Version = "1.2" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version leading v", mutate: func(m *Manifest) { m.Version = "v1.2.3" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version leading uppercase v", mutate: func(m *Manifest) { m.Version = "V1.2.3" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version leading zero", mutate: func(m *Manifest) { m.Version = "01.2.3" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version four segments", mutate: func(m *Manifest) { m.Version = "1.2.3.4" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version empty prerelease", mutate: func(m *Manifest) { m.Version = "1.2.3-" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version empty build", mutate: func(m *Manifest) { m.Version = "1.2.3+" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version non numeric", mutate: func(m *Manifest) { m.Version = "1.2.x" }, want: ErrInvalidVersion, field: "version"},
+		{name: "version trailing space", mutate: func(m *Manifest) { m.Version = "1.2.3 " }, want: ErrInvalidVersion, field: "version"},
+		{name: "runtime nsgo two segments", mutate: func(m *Manifest) { m.Runtime.NSGo = "0.4" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
+		{name: "runtime nsgo leading v", mutate: func(m *Manifest) { m.Runtime.NSGo = "v0.4.0" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
+
+		{name: "entry absolute", mutate: func(m *Manifest) { m.Entry = "/bundle.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry drive", mutate: func(m *Manifest) { m.Entry = "C:/bundle.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry traversal", mutate: func(m *Manifest) { m.Entry = "../bundle.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry directory", mutate: func(m *Manifest) { m.Entry = "assets/bundle.js/" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry not js", mutate: func(m *Manifest) { m.Entry = "bundle.txt" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry uppercase js", mutate: func(m *Manifest) { m.Entry = "bundle.JS" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry backslash", mutate: func(m *Manifest) { m.Entry = `a\b.js` }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry reserved", mutate: func(m *Manifest) { m.Entry = "con.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry empty segment", mutate: func(m *Manifest) { m.Entry = "a//b.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "entry dot segment", mutate: func(m *Manifest) { m.Entry = "./bundle.js" }, want: ErrInvalidPath, field: "entry"},
+		{name: "icon directory", mutate: func(m *Manifest) { m.Icon = "assets/" }, want: ErrInvalidPath, field: "icon"},
+		{name: "icon absolute", mutate: func(m *Manifest) { m.Icon = "/assets/icon.png" }, want: ErrInvalidPath, field: "icon"},
+		{name: "icon traversal", mutate: func(m *Manifest) { m.Icon = "../icon.png" }, want: ErrInvalidPath, field: "icon"},
+		{name: "icon backslash", mutate: func(m *Manifest) { m.Icon = `a\b.png` }, want: ErrInvalidPath, field: "icon"},
+		{name: "icon reserved", mutate: func(m *Manifest) { m.Icon = "con.png" }, want: ErrInvalidPath, field: "icon"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m := valid.Clone()
+			tt.mutate(&m)
+			err := parseManifest(t, m)
+			if !errors.Is(err, tt.want) {
+				t.Fatalf("Parse() error = %v, want %v", err, tt.want)
+			}
+
+			var parseErr *ParseError
+			if !errors.As(err, &parseErr) {
+				t.Fatalf("Parse() error = %T, want *ParseError", err)
+			}
+			if parseErr.Field != tt.field {
+				t.Fatalf("ParseError.Field = %q, want %q", parseErr.Field, tt.field)
+			}
+		})
+	}
+}
+
+func TestParsePathErrorPreservesArchiveCategory(t *testing.T) {
+	t.Parallel()
+
+	m := parseValid(t, minimalManifestJSON)
+	m.Entry = "../bundle.js"
+
+	err := parseManifest(t, m)
+	if !errors.Is(err, ErrInvalidPath) {
+		t.Fatalf("Parse() error = %v, want ErrInvalidPath", err)
+	}
+	if !errors.Is(err, archive.ErrInvalidPath) {
+		t.Fatalf("Parse() error = %v, want archive.ErrInvalidPath", err)
+	}
+
+	var entryErr *archive.EntryError
+	if !errors.As(err, &entryErr) {
+		t.Fatalf("Parse() error = %T, want *archive.EntryError", err)
+	}
+}
+
+func TestCheckCompatibility(t *testing.T) {
+	t.Parallel()
+
+	base := parseValid(t, minimalManifestJSON)
+	host := Host{APIVersion: 1, NSGoVersion: "0.4.0"}
+
+	t.Run("exact match", func(t *testing.T) {
+		t.Parallel()
+
+		if err := CheckCompatibility(base, host); err != nil {
+			t.Fatalf("CheckCompatibility() error = %v", err)
+		}
+	})
+
+	t.Run("unconfigured host api does not match zero", func(t *testing.T) {
+		t.Parallel()
+
+		m := base.Clone()
+		m.HostAPIVersion = 0
+		other := host
+		other.APIVersion = 0
+		if err := CheckCompatibility(m, other); !errors.Is(err, ErrIncompatibleHostAPI) {
+			t.Fatalf("CheckCompatibility() error = %v, want ErrIncompatibleHostAPI", err)
+		}
+	})
+
+	t.Run("host api mismatch", func(t *testing.T) {
+		t.Parallel()
+
+		other := host
+		other.APIVersion = 2
+		if err := CheckCompatibility(base, other); !errors.Is(err, ErrIncompatibleHostAPI) {
+			t.Fatalf("CheckCompatibility() error = %v, want ErrIncompatibleHostAPI", err)
+		}
+	})
+
+	t.Run("nsgo mismatch", func(t *testing.T) {
+		t.Parallel()
+
+		other := host
+		other.NSGoVersion = "0.4.1"
+		if err := CheckCompatibility(base, other); !errors.Is(err, ErrIncompatibleNSGo) {
+			t.Fatalf("CheckCompatibility() error = %v, want ErrIncompatibleNSGo", err)
+		}
+	})
+
+	t.Run("capabilities supported", func(t *testing.T) {
+		t.Parallel()
+
+		m := base.Clone()
+		m.Capabilities = []string{"clipboard.read", "network"}
+		other := host
+		other.Capabilities = []string{"network", "clipboard.read", "clipboard.write"}
+		if err := CheckCompatibility(m, other); err != nil {
+			t.Fatalf("CheckCompatibility() error = %v", err)
+		}
+	})
+
+	t.Run("capability missing", func(t *testing.T) {
+		t.Parallel()
+
+		m := base.Clone()
+		m.Capabilities = []string{"clipboard.read"}
+		other := host
+		other.Capabilities = []string{"network"}
+		if err := CheckCompatibility(m, other); !errors.Is(err, ErrUnsupportedCapability) {
+			t.Fatalf("CheckCompatibility() error = %v, want ErrUnsupportedCapability", err)
+		}
+	})
+
+	t.Run("capability exact case", func(t *testing.T) {
+		t.Parallel()
+
+		m := base.Clone()
+		m.Capabilities = []string{"Network"}
+		other := host
+		other.Capabilities = []string{"network"}
+		if err := CheckCompatibility(m, other); !errors.Is(err, ErrUnsupportedCapability) {
+			t.Fatalf("CheckCompatibility() error = %v, want ErrUnsupportedCapability", err)
+		}
+	})
+}
+
+func TestClone(t *testing.T) {
+	t.Parallel()
+
+	original := Manifest{
+		Keywords:     []string{"k1", "k2"},
+		Capabilities: []string{"c1", "c2"},
+	}
+
+	clone := original.Clone()
+	clone.Keywords[0] = "changed"
+	clone.Capabilities[0] = "changed"
+	if original.Keywords[0] != "k1" || original.Capabilities[0] != "c1" {
+		t.Fatalf("clone shares slices with original: %+v", original)
+	}
+
+	original.Keywords[1] = "changed-original"
+	original.Capabilities[1] = "changed-original"
+	if clone.Keywords[1] != "k2" || clone.Capabilities[1] != "c2" {
+		t.Fatalf("original shares slices with clone: %+v", clone)
+	}
+
+	empty := (Manifest{}).Clone()
+	if empty.Keywords != nil || empty.Capabilities != nil {
+		t.Fatalf("zero value clone should keep nil slices: %+v", empty)
+	}
+}
+
+func TestParseErrorText(t *testing.T) {
+	t.Parallel()
+
+	m := parseValid(t, minimalManifestJSON)
+	m.Target = "other"
+	err := parseManifest(t, m)
+
+	if !strings.Contains(err.Error(), "target") || !strings.Contains(err.Error(), "nspark") {
+		t.Fatalf("Parse() error = %q, want field and expected target", err)
+	}
+}

@@ -1,0 +1,370 @@
+// Package manifest 解析并校验 .nspark 插件包内的 manifest.json。
+//
+// 本包只处理清单的语法、结构与语义：不读取 ZIP、不执行插件、不检查入口或
+// 图标文件是否真实存在，也不要求签名、证书或逐文件哈希。调用方应先使用
+// archive 包完成 ZIP 条目路径预检，再把 manifest.Filename 对应条目的内容
+// 交给 Parse；资源存在性由安装流水线的下一阶段负责。
+package manifest
+
+import (
+	"encoding/json/v2"
+	"errors"
+	"fmt"
+	"regexp"
+	"slices"
+	"strings"
+	"sync"
+
+	"github.com/google/jsonschema-go/jsonschema"
+	"golang.org/x/mod/semver"
+
+	"github.com/nspark-dev/nspark/internal/plugin/archive"
+)
+
+const (
+	// Filename 是插件包内清单的固定文件名。
+	Filename = "manifest.json"
+	// Format 是 NSpark 插件清单的格式标识。
+	Format = "nspark-plugin"
+	// FormatVersion 是当前支持的清单格式版本。
+	FormatVersion uint32 = 1
+	// Target 是清单声明的目标产品。
+	Target = "nspark"
+)
+
+// 清单文本与集合字段的首发边界。
+//
+// 这些数值是本模块的保守输入边界，用于在解析阶段拒绝明显异常的清单；
+// 它们不是插件包体积、图标像素或运行时资源的最终产品限制。
+const (
+	minIDLength         = 3
+	maxIDLength         = 128
+	maxNameLength       = 128
+	maxDescriptionLen   = 2048
+	maxPathLength       = 1024
+	maxKeywordLength    = 64
+	maxKeywords         = 32
+	maxCapabilityLength = 64
+	maxCapabilities     = 64
+)
+
+// idPattern 匹配小写、点分的组织/反向域名形式。
+//
+// 每段以字母开头，可含小写字母、数字、连字符和下划线，但不能以连字符结尾；
+// 至少包含两个点分段落。下划线是否长期保留尚未定稿，这里不提前禁止。
+const idPattern = `^[a-z]([a-z0-9_-]*[a-z0-9_])?(\.[a-z]([a-z0-9_-]*[a-z0-9_])?)+$`
+
+var idRegexp = regexp.MustCompile(idPattern)
+
+// Manifest 是 manifest.json 解析后的插件元数据。
+//
+// 字段只覆盖首发已明确的清单结构；多入口、平台、单例、后台任务和数据迁移
+// 等尚未定稿的字段不在本类型中冻结。未知字段会被拒绝，而不是静默忽略。
+type Manifest struct {
+	Format         string   `json:"format"`
+	FormatVersion  uint32   `json:"formatVersion"`
+	Target         string   `json:"target"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Version        string   `json:"version"`
+	Entry          string   `json:"entry"`
+	Description    string   `json:"description,omitempty"`
+	Icon           string   `json:"icon,omitempty"`
+	Keywords       []string `json:"keywords,omitempty"`
+	HostAPIVersion uint32   `json:"hostApiVersion"`
+	Runtime        Runtime  `json:"runtime"`
+	Capabilities   []string `json:"capabilities,omitempty"`
+}
+
+// Runtime 描述插件对 NSGo 运行时的兼容要求。
+type Runtime struct {
+	// NSGo 是清单要求的精确运行时版本，使用主.次.补三段语义化版本。
+	NSGo string `json:"nsgo"`
+}
+
+// Host 是调用方显式传入的宿主支持信息。
+//
+// 本包不内置宿主 API 版本、NSGo 版本或默认能力集合；调用方必须传入当前
+// 宿主真实支持的值。CheckCompatibility 只做精确匹配，匹配成功也不代表
+// 用户已授权清单声明的能力。
+type Host struct {
+	// APIVersion 是宿主当前支持的 Host API 版本。
+	APIVersion uint32
+	// NSGoVersion 是宿主当前使用的 NSGo 版本，格式与清单 runtime.nsgo 一致。
+	NSGoVersion string
+	// Capabilities 是宿主实际支持的能力集合。
+	Capabilities []string
+}
+
+var (
+	// ErrInvalidManifest 表示清单 JSON 语法、结构或字段边界不合法。
+	ErrInvalidManifest = errors.New("invalid plugin manifest")
+	// ErrUnsupportedFormat 表示清单声明的 format 不是 NSpark 插件格式。
+	ErrUnsupportedFormat = errors.New("unsupported plugin manifest format")
+	// ErrUnsupportedFormatVersion 表示清单格式版本不受支持。
+	ErrUnsupportedFormatVersion = errors.New("unsupported plugin manifest format version")
+	// ErrUnsupportedTarget 表示清单声明的目标产品不是 NSpark。
+	ErrUnsupportedTarget = errors.New("unsupported plugin manifest target")
+	// ErrInvalidID 表示插件 ID 不满足格式或无法映射为 Windows 安装目录。
+	ErrInvalidID = errors.New("invalid plugin id")
+	// ErrInvalidVersion 表示插件版本或 runtime.nsgo 不是严格语义化版本。
+	ErrInvalidVersion = errors.New("invalid plugin version")
+	// ErrInvalidPath 表示 entry 或 icon 不是规范的包内相对路径。
+	ErrInvalidPath = errors.New("invalid plugin manifest path")
+	// ErrIncompatibleHostAPI 表示清单要求的 Host API 版本与宿主不一致。
+	ErrIncompatibleHostAPI = errors.New("incompatible host api version")
+	// ErrIncompatibleNSGo 表示清单要求的 NSGo 版本与宿主不一致。
+	ErrIncompatibleNSGo = errors.New("incompatible nsgo runtime version")
+	// ErrUnsupportedCapability 表示清单声明的能力不在宿主支持集内。
+	ErrUnsupportedCapability = errors.New("unsupported plugin capability")
+)
+
+// ParseError 描述清单解析或校验失败的具体字段与原因。
+//
+// Field 使用清单中的 JSON 字段路径（如 "runtime.nsgo"）；整体 JSON 语法或
+// 顶层结构错误时为空。Err 保留底层哨兵或解析错误，可用 errors.Is 判断
+// ErrInvalidManifest、ErrInvalidID、ErrInvalidVersion、ErrInvalidPath 等类别，
+// 路径错误还可用 errors.As 取出 archive.EntryError。
+type ParseError struct {
+	Field string
+	Err   error
+}
+
+// Error 实现 error 接口。
+func (e *ParseError) Error() string {
+	if e.Field == "" {
+		return "manifest: " + e.Err.Error()
+	}
+
+	return "manifest: field " + e.Field + ": " + e.Err.Error()
+}
+
+// Unwrap 返回底层错误，供 errors.Is/As 判断。
+func (e *ParseError) Unwrap() error {
+	return e.Err
+}
+
+// Parse 严格解析并校验一份 manifest.json 内容。
+//
+// 解析使用 encoding/json/v2 的严格语义：拒绝重复成员、未知成员、大小写
+// 不精确的字段名、非法 UTF-8/Unicode、顶层值之后的额外文档。结构、必需
+// 字段、ID 形态和文本边界由 jsonschema-go 声明并校验；随后再做格式标识、
+// 版本、目标产品、路径和语义化版本检查。
+//
+// Parse 不检查 entry/icon 指向的文件是否存在，也不要求签名或哈希字段。
+func Parse(data []byte) (Manifest, error) {
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return Manifest{}, &ParseError{Err: invalidCause(err)}
+	}
+
+	// ID 的形态同时写在 schema 和 validateID 中。这里先做一次显式检查，让
+	// 非法 ID 返回 ErrInvalidID，而不是被 schema 归为泛化的无效清单。
+	if object, ok := raw.(map[string]any); ok {
+		if id, ok := object["id"].(string); ok {
+			if err := validateID(id); err != nil {
+				return Manifest{}, &ParseError{Field: "id", Err: err}
+			}
+		}
+	}
+
+	schema, err := resolveManifestSchema()
+	if err != nil {
+		return Manifest{}, fmt.Errorf("manifest: internal schema error: %w", err)
+	}
+	if err := schema.Validate(raw); err != nil {
+		return Manifest{}, &ParseError{Err: invalidCause(err)}
+	}
+
+	// schema 已拒绝未知成员；这里再按结构体严格解码一次，确保类型化字段与
+	// JSON 数值范围一致，并避免后续把缺失值误当成合法零值。
+	var m Manifest
+	if err := json.Unmarshal(data, &m, json.RejectUnknownMembers(true)); err != nil {
+		return Manifest{}, &ParseError{Err: invalidCause(err)}
+	}
+	if err := validateSemantics(m); err != nil {
+		return Manifest{}, err
+	}
+
+	return m, nil
+}
+
+// Clone 返回 Manifest 的深复制。
+//
+// 切片字段会被复制，调用方修改预览副本不会影响原清单；字符串不可变，
+// 直接按值复制即可。
+func (m Manifest) Clone() Manifest {
+	m.Keywords = slices.Clone(m.Keywords)
+	m.Capabilities = slices.Clone(m.Capabilities)
+
+	return m
+}
+
+// CheckCompatibility 检查清单与调用方传入的宿主支持信息是否匹配。
+//
+// 应传入 Parse 返回的清单。当前按临时精确匹配处理：Host API 和 NSGo 版本
+// 必须完全相等，清单中的每项能力都必须在宿主支持集内。未配置的宿主版本
+// 不参与匹配；能力匹配不代表用户授权。
+func CheckCompatibility(m Manifest, host Host) error {
+	if host.APIVersion == 0 {
+		return fmt.Errorf("%w: host API version is not configured", ErrIncompatibleHostAPI)
+	}
+	if m.HostAPIVersion != host.APIVersion {
+		return fmt.Errorf("%w: manifest requires %d, host supports %d", ErrIncompatibleHostAPI, m.HostAPIVersion, host.APIVersion)
+	}
+	if m.Runtime.NSGo != host.NSGoVersion {
+		return fmt.Errorf("%w: manifest requires %q, host supports %q", ErrIncompatibleNSGo, m.Runtime.NSGo, host.NSGoVersion)
+	}
+	if len(m.Capabilities) == 0 {
+		return nil
+	}
+
+	supported := make(map[string]struct{}, len(host.Capabilities))
+	for _, capability := range host.Capabilities {
+		supported[capability] = struct{}{}
+	}
+	for _, capability := range m.Capabilities {
+		if _, ok := supported[capability]; !ok {
+			return fmt.Errorf("%w: %q", ErrUnsupportedCapability, capability)
+		}
+	}
+
+	return nil
+}
+
+// invalidCause 把底层错误包装为 ErrInvalidManifest 类别，同时保留原始错误。
+func invalidCause(cause error) error {
+	return fmt.Errorf("%w: %w", ErrInvalidManifest, cause)
+}
+
+// validateSemantics 在 JSON Schema 通过后检查格式标识、版本和路径语义。
+func validateSemantics(m Manifest) error {
+	if m.Format != Format {
+		return &ParseError{Field: "format", Err: fmt.Errorf("%w: got %q, want %q", ErrUnsupportedFormat, m.Format, Format)}
+	}
+	if m.FormatVersion != FormatVersion {
+		return &ParseError{Field: "formatVersion", Err: fmt.Errorf("%w: got %d, want %d", ErrUnsupportedFormatVersion, m.FormatVersion, FormatVersion)}
+	}
+	if m.Target != Target {
+		return &ParseError{Field: "target", Err: fmt.Errorf("%w: got %q, want %q", ErrUnsupportedTarget, m.Target, Target)}
+	}
+	if err := validateID(m.ID); err != nil {
+		return &ParseError{Field: "id", Err: err}
+	}
+	if err := validateVersion(m.Version); err != nil {
+		return &ParseError{Field: "version", Err: err}
+	}
+	if err := validateEntry(m.Entry); err != nil {
+		return &ParseError{Field: "entry", Err: err}
+	}
+	if m.Icon != "" {
+		if err := validateIcon(m.Icon); err != nil {
+			return &ParseError{Field: "icon", Err: err}
+		}
+	}
+	if err := validateVersion(m.Runtime.NSGo); err != nil {
+		return &ParseError{Field: "runtime.nsgo", Err: err}
+	}
+
+	return nil
+}
+
+// validateID 检查插件 ID 形态，并确认其可安全映射为 Windows 安装目录。
+func validateID(id string) error {
+	if len(id) < minIDLength || len(id) > maxIDLength || !idRegexp.MatchString(id) {
+		return fmt.Errorf("%w: %q must be lowercase dot-separated organization/reverse-domain form", ErrInvalidID, id)
+	}
+
+	// 复用 archive 的 Windows 路径规则，拒绝保留设备名等可映射性冲突。
+	normalized, err := archive.NormalizePath(id)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidID, err)
+	}
+	if normalized != id {
+		return fmt.Errorf("%w: %q does not map to a Windows directory name", ErrInvalidID, id)
+	}
+
+	return nil
+}
+
+// validateVersion 检查严格主.次.补三段语义化版本，允许预发布和构建元数据。
+func validateVersion(version string) error {
+	if !isStrictSemver(version) {
+		return fmt.Errorf("%w: %q must be MAJOR.MINOR.PATCH without leading v", ErrInvalidVersion, version)
+	}
+
+	return nil
+}
+
+// isStrictSemver 判断版本是否是不带 v 的三段语义化版本。
+//
+// x/mod/semver 的输入要求带 v，且接受 v1、v1.2 等简写；因此这里先确认原始
+// 值不带 v、核心部分恰为三段数字，再临时加 v 交给 semver 校验完整语法。
+func isStrictSemver(version string) bool {
+	if version == "" || version[0] == 'v' || version[0] == 'V' {
+		return false
+	}
+
+	core := version
+	if i := strings.IndexAny(core, "-+"); i >= 0 {
+		core = core[:i]
+	}
+	parts := strings.Split(core, ".")
+	if len(parts) != 3 {
+		return false
+	}
+	for _, part := range parts {
+		if part == "" {
+			return false
+		}
+		for i := 0; i < len(part); i++ {
+			if part[i] < '0' || part[i] > '9' {
+				return false
+			}
+		}
+	}
+
+	return semver.IsValid("v" + version)
+}
+
+// validateEntry 检查入口是规范、安全的包内相对 .js 文件路径。
+func validateEntry(entry string) error {
+	if entry == "" || strings.HasSuffix(entry, "/") {
+		return fmt.Errorf("%w: entry %q must be a relative .js file path", ErrInvalidPath, entry)
+	}
+	if !strings.HasSuffix(entry, ".js") {
+		return fmt.Errorf("%w: entry %q must end with .js", ErrInvalidPath, entry)
+	}
+
+	normalized, err := archive.NormalizePath(entry)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPath, err)
+	}
+	if normalized != entry {
+		return fmt.Errorf("%w: entry %q is not a canonical package path", ErrInvalidPath, entry)
+	}
+
+	return nil
+}
+
+// validateIcon 检查图标是规范的包内文件路径；存在性由安装下一层检查。
+func validateIcon(icon string) error {
+	if strings.HasSuffix(icon, "/") {
+		return fmt.Errorf("%w: icon %q must be a file path, not a directory", ErrInvalidPath, icon)
+	}
+
+	normalized, err := archive.NormalizePath(icon)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPath, err)
+	}
+	if normalized != icon {
+		return fmt.Errorf("%w: icon %q is not a canonical package path", ErrInvalidPath, icon)
+	}
+
+	return nil
+}
+
+// resolveManifestSchema 只构建并解析一次清单 schema。
+var resolveManifestSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	return buildManifestSchema().Resolve(nil)
+})

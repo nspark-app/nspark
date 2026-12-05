@@ -76,22 +76,24 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	// 先发布设置入口，让面板和托盘立即可用；开始菜单随后在后台补齐。
 	entries := core.NewSignalFunc[[]search.Entry](cx, mergeEntries(a.settings, nil), nil)
 
-	panel := desktop.OpenPanel(cx, desktop.PanelOptions{Width: 800, Height: 360, HideOnBlur: true},
-		func(view *core.Scope) core.Node {
-			hide := desktop.CurrentWindow(view).Hide
-			return launcher.View(view, launcher.Options{
-				// 每次匹配读取当前不可变快照，异步发布后无需重建视图。
-				Entries: entries.Get,
-				Hide:    hide,
-				Open: func(entry search.Entry) error {
-					if err := a.open(entry); err != nil {
-						return err
-					}
-					hide()
-					return nil
-				},
-			})
+	// 同一个品牌资源用于面板右上角与托盘，不依赖 exe 内的图标资源。
+	brand := core.MustParseSVG(brandSVG)
+	panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
+		hide := desktop.CurrentWindow(view).Hide
+		return launcher.View(view, launcher.Options{
+			// 每次匹配读取当前不可变快照，异步发布后无需重建视图。
+			Entries: entries.Get,
+			Brand:   brand,
+			Hide:    hide,
+			Open: func(entry search.Entry) error {
+				if err := a.open(entry); err != nil {
+					return err
+				}
+				hide()
+				return nil
+			},
 		})
+	})
 	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
 	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 		e.Cancel()
@@ -99,8 +101,6 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 
 	key := desktop.RegisterHotKey(cx, hotkey, panel.Toggle)
-	// 直接绘制项目的矢量标识，开发构建也不依赖 exe 内的图标资源。
-	brand := core.MustParseSVG(brandSVG)
 	desktop.NewTray(cx, desktop.TrayOptions{
 		Title: appName, Tooltip: appName, OnClick: panel.Focus,
 		View: func(*core.Scope) core.Node {
@@ -121,6 +121,43 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
 	a.loadApplicationsAsync(ctx, cx, entries)
 	panel.Focus()
+}
+
+// openLauncherPanel 使用原生面板承载启动器，并由 NSGo 按内容调整尺寸。
+func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *desktop.Window {
+	return desktop.OpenPanel(cx, desktop.PanelOptions{
+		Width: launcher.PanelWidth, Height: launcher.PanelMaxHeight,
+		FitContent: true, Transparent: true, HideOnBlur: true,
+	}, func(view *core.Scope) core.Node {
+		keepLauncherPanelInWorkArea(view)
+		return content(view)
+	})
+}
+
+// keepLauncherPanelInWorkArea 在面板随内容增高越过屏幕工作区时上移窗口，
+// 保持 NSGo 的内容尺寸和默认唤起位置不变。
+func keepLauncherPanelInWorkArea(view *core.Scope) {
+	view.Effect(func() {
+		if !desktop.CurrentWindow(view).Visible() || !desktop.CanPlaceWindows(view) {
+			return
+		}
+
+		frame := desktop.Frame(view)
+		area := view.Env().Display().VisibleFrame
+		// 需要平台报告有效位置、尺寸和显示器工作区才能判断越界。
+		if !frame.Move || frame.Width <= 0 || frame.Height <= 0 ||
+			area.Size.Width <= 0 || area.Size.Height <= 0 {
+			return
+		}
+
+		placed := frame.Within(area)
+		// 已在工作区内时保持原位，避免与默认唤起位置互相干扰。
+		if placed.X == frame.X && placed.Y == frame.Y {
+			return
+		}
+		// 只移动原点；尺寸留给 FitContent，避免覆盖 NSGo 刚按内容设置的宽高。
+		desktop.SetWindowFrame(view, desktop.WindowFrame{X: placed.X, Y: placed.Y, Move: true})
+	})
 }
 
 // loadApplicationsAsync 在唯一的后台 goroutine 中加载开始菜单，

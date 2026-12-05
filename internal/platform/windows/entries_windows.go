@@ -158,23 +158,36 @@ func compareEntry(a, b search.Entry) int {
 type setting struct {
 	title    string
 	uri      string
+	icon     string
 	keywords []string
 }
 
 // settings 是设置入口白名单，Open 只允许打开这里声明的 URI。
 var settings = []setting{
-	{title: "显示设置", uri: "ms-settings:display", keywords: []string{"display", "screen", "分辨率", "缩放"}},
-	{title: "声音设置", uri: "ms-settings:sound", keywords: []string{"sound", "audio", "音量", "输出"}},
-	{title: "网络和 Internet", uri: "ms-settings:network", keywords: []string{"network", "internet", "wifi", "网络", "以太网"}},
-	{title: "蓝牙和其他设备", uri: "ms-settings:bluetooth", keywords: []string{"bluetooth", "devices", "蓝牙", "设备"}},
-	{title: "打印机和扫描仪", uri: "ms-settings:printers", keywords: []string{"printer", "scanner", "打印", "扫描"}},
-	{title: "应用和功能", uri: "ms-settings:appsfeatures", keywords: []string{"apps", "applications", "uninstall", "应用", "卸载", "程序"}},
-	{title: "Windows 更新", uri: "ms-settings:windowsupdate", keywords: []string{"update", "windows update", "更新", "补丁"}},
-	{title: "个性化", uri: "ms-settings:personalization", keywords: []string{"personalization", "background", "wallpaper", "主题", "壁纸", "背景"}},
-	{title: "隐私和安全性", uri: "ms-settings:privacy", keywords: []string{"privacy", "security", "隐私", "安全", "权限"}},
-	{title: "电源和睡眠", uri: "ms-settings:powersleep", keywords: []string{"power", "sleep", "battery", "电源", "睡眠", "电池"}},
-	{title: "日期和时间", uri: "ms-settings:datetime", keywords: []string{"date", "time", "timezone", "日期", "时间", "时区"}},
-	{title: "关于", uri: "ms-settings:about", keywords: []string{"about", "system info", "version", "关于", "系统信息", "版本"}},
+	{title: "显示设置", uri: "ms-settings:display", icon: "laptop",
+		keywords: []string{"display", "screen", "分辨率", "缩放"}},
+	{title: "声音设置", uri: "ms-settings:sound", icon: "headphones",
+		keywords: []string{"sound", "audio", "音量", "输出"}},
+	{title: "网络和 Internet", uri: "ms-settings:network", icon: "wifi",
+		keywords: []string{"network", "internet", "wifi", "网络", "以太网"}},
+	{title: "蓝牙和其他设备", uri: "ms-settings:bluetooth", icon: "phone-laptop",
+		keywords: []string{"bluetooth", "devices", "蓝牙", "设备"}},
+	{title: "打印机和扫描仪", uri: "ms-settings:printers", icon: "document-text",
+		keywords: []string{"printer", "scanner", "打印", "扫描"}},
+	{title: "应用和功能", uri: "ms-settings:appsfeatures", icon: "apps-list",
+		keywords: []string{"apps", "applications", "uninstall", "应用", "卸载", "程序"}},
+	{title: "Windows 更新", uri: "ms-settings:windowsupdate", icon: "arrow-sync",
+		keywords: []string{"update", "windows update", "更新", "补丁"}},
+	{title: "个性化", uri: "ms-settings:personalization", icon: "paint-brush",
+		keywords: []string{"personalization", "background", "wallpaper", "主题", "壁纸", "背景"}},
+	{title: "隐私和安全性", uri: "ms-settings:privacy", icon: "shield",
+		keywords: []string{"privacy", "security", "隐私", "安全", "权限"}},
+	{title: "电源和睡眠", uri: "ms-settings:powersleep", icon: "lightbulb",
+		keywords: []string{"power", "sleep", "battery", "电源", "睡眠", "电池"}},
+	{title: "日期和时间", uri: "ms-settings:datetime", icon: "calendar-clock",
+		keywords: []string{"date", "time", "timezone", "日期", "时间", "时区"}},
+	{title: "关于", uri: "ms-settings:about", icon: "question-circle",
+		keywords: []string{"about", "system info", "version", "关于", "系统信息", "版本"}},
 }
 
 // settingURIs 是 settings 的 URI 集合，用于 Open 的白名单校验。
@@ -195,6 +208,7 @@ func SettingsEntries() []search.Entry {
 			Title:    s.title,
 			Target:   s.uri,
 			Kind:     search.Setting,
+			Icon:     s.icon,
 			Keywords: slices.Clone(s.keywords),
 		})
 	}

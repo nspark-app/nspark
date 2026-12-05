@@ -1,0 +1,459 @@
+package launcher
+
+import (
+	"fmt"
+	"strings"
+
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nspark-dev/nspark/internal/search"
+)
+
+// 结果网格与搜索栏的固定尺寸，单位均为点（pt）。
+const (
+	searchBarHeight core.Points = 44
+	sectionHeight   core.Points = 28
+	gridPadTop      core.Points = 2
+	gridPadBottom   core.Points = 4
+	gridPadX        core.Points = 12
+	tileHeight      core.Points = 86
+	tileRadius      core.Points = 8
+	iconTextGap     core.Points = 6
+	labelFontSize   core.Points = 12
+	labelLineHeight core.Points = 16
+	inputFontSize   core.Points = 20
+	brandSize       core.Points = 34
+	windowRadius    core.Points = 8
+	// errorHeight 是打开失败提示占用的高度，用于收紧结果区最大高度。
+	errorHeight core.Points = 24
+	// collapsedRows 是折叠时展示的行数，与 ZTools 的两行网格一致。
+	collapsedRows = 2
+	// maxColumns 是设计宽度下的列数上限。
+	maxColumns = 9
+	// minColumnWidth 是单列的最小宽度，用于按工作区宽度减少列数。
+	minColumnWidth core.Points = 86
+)
+
+// palette 是启动器在当前系统外观下使用的暖中性色。
+type palette struct {
+	background  core.Color
+	text        core.Color
+	subtle      core.Color
+	selected    core.Color
+	hover       core.Color
+	placeholder core.Color
+}
+
+// colors 按系统深浅外观选择配色；读取 Env.Dark 让外观变化时重建面板。
+func (s *state) colors() palette {
+	if s.cx.Env().Dark() {
+		return palette{
+			background:  core.RGB(0x1F1B1A),
+			text:        core.RGB(0xF3EDEC),
+			subtle:      core.RGB(0xA79F9E),
+			selected:    core.RGB(0x37302F),
+			hover:       core.RGB(0x2A2524),
+			placeholder: core.RGB(0x77706F),
+		}
+	}
+
+	return palette{
+		background:  core.RGB(0xF9F1F0),
+		text:        core.RGB(0x2D2A2A),
+		subtle:      core.RGB(0x6D6665),
+		selected:    core.RGB(0xEAE3E2),
+		hover:       core.RGB(0xF1E9E8),
+		placeholder: core.RGB(0xA7A1A0),
+	}
+}
+
+// layout 根据当前显示器可用区域计算面板宽度、列数与最大高度。
+// 没有显示器元数据时沿用设计尺寸。
+func (s *state) layout() {
+	width := PanelWidth
+	maxHeight := PanelMaxHeight
+	if display := s.cx.Env().Display(); display.VisibleFrame.Size.Width > 0 {
+		if available := display.VisibleFrame.Size.Width; available < width {
+			width = available
+		}
+		if available := display.VisibleFrame.Size.Height; available > 0 && available < maxHeight {
+			maxHeight = available
+		}
+	}
+
+	// 保证至少放得下一列，避免极小工作区算出负宽度。
+	width = max(width, 2*gridPadX+minColumnWidth)
+	columns := int((width - 2*gridPadX) / minColumnWidth)
+	s.width = width
+	s.columns = max(1, min(maxColumns, columns))
+	s.maxHeight = maxHeight
+}
+
+// searchBar 构建紧凑搜索栏：左侧受控输入框，右侧可选的 NSpark 品牌标识。
+func (s *state) searchBar(colors palette) core.Node {
+	children := []core.Node{
+		core.Input{
+			TestID:         "launcher-query",
+			Role:           core.RoleSearchField,
+			Label:          "搜索应用和设置",
+			Placeholder:    "搜索应用和设置",
+			AutoFocus:      true,
+			Value:          s.query.Get,
+			OnChange:       s.changeQuery,
+			OnSubmit:       func(string) { s.openSelected() },
+			SubmitBehavior: core.SubmitBehaviorSubmit,
+			Ref:            s.queryRef,
+			Style: core.Style{
+				Height:           core.Pt(searchBarHeight),
+				FlexGrow:         1,
+				FontSize:         inputFontSize,
+				Color:            colors.text,
+				PlaceholderColor: colors.placeholder,
+			},
+		},
+	}
+
+	// 品牌只作为标识显示，nil 时完全不占位，也不伪装成设置按钮。
+	if s.opts.Brand != nil {
+		children = append(children, core.SVGView{
+			SVG:    s.opts.Brand,
+			TestID: "launcher-brand",
+			Label:  "NSpark",
+			Style:  core.Style{Width: core.Pt(brandSize), Height: core.Pt(brandSize)},
+		})
+	}
+
+	return core.View{
+		Style: core.Style{
+			Height:     core.Pt(searchBarHeight),
+			Direction:  core.Row,
+			AlignItems: core.AlignCenter,
+			Padding:    core.Edges{Left: 8, Right: 8},
+			ColumnGap:  8,
+		},
+		Children: children,
+	}
+}
+
+// errorLine 展示打开失败提示；没有错误时不占布局空间。
+func (s *state) errorLine() core.Node {
+	return core.Dynamic(func(*core.Scope) core.Node {
+		message := s.errMsg.Get()
+		if message == "" {
+			return nil
+		}
+
+		return core.View{
+			TestID: "launcher-error",
+			Role:   core.RoleAlert,
+			Style: core.Style{
+				Height:     core.Pt(errorHeight),
+				Direction:  core.Row,
+				AlignItems: core.AlignCenter,
+				Padding:    core.Edges{Left: 12, Right: 12},
+			},
+			Children: []core.Node{
+				core.Text{Class: "text-xs text-red-600", Content: message},
+			},
+		}
+	})
+}
+
+// results 构建结果区：空查询展示最近使用，非空查询展示最佳搜索结果。
+func (s *state) results(cx *core.Scope) core.Node {
+	idle := strings.TrimSpace(s.query.Get()) == ""
+	items := s.items.Get()
+	expanded := s.expanded.Get()
+	visible := items[:s.visibleCount(len(items), expanded)]
+	s.visible = visible
+
+	// 高亮和键盘操作使用同一快照及首项回退规则。
+	selection := core.NewMemo(cx, func() int { return selectedIndex(visible, s.selected.Get()) })
+	// 把回退后的实际选中项写回 ID：异步数据或折叠改变可见范围后，旧 ID 不会在
+	// 重新展开时复活。写回放在 effect 中，不在渲染回调里直接改状态；无匹配时清空，
+	// 值相等则不写，避免多余通知。
+	cx.Effect(func() {
+		index := selection.Get()
+		id := ""
+		if index >= 0 {
+			id = visible[index].ID
+		}
+		if id != s.selected.Get() {
+			s.selected.Set(id)
+		}
+	})
+
+	if len(visible) == 0 {
+		// 无历史时只显示搜索栏，不伪造最近记录。
+		if idle {
+			return nil
+		}
+		return s.emptyState()
+	}
+
+	refs := make([]core.Ref, len(visible))
+	cx.Effect(func() {
+		// 错误提示会收紧视口高度，需随 errMsg 一起重新滚动到选中项。
+		_ = s.errMsg.Get()
+		// 让 NSGo 按提交后的实际布局滚动，避免手算偏移与窗口尺寸脱节。
+		refs[selection.Get()].Reveal(core.RevealOptions{Vertical: core.ScrollAlignNearest})
+	})
+	colors := s.colors()
+	title, label := "最佳搜索结果", "搜索结果"
+	if idle {
+		title, label = "最近使用", "最近使用"
+	}
+
+	return core.View{
+		Style: core.Style{Direction: core.Column},
+		Children: []core.Node{
+			s.sectionHeader(title, len(items), expanded, colors),
+			s.scroll(label, len(visible), s.grid(visible, colors, selection, refs)),
+		},
+	}
+}
+
+// emptyState 是搜索无匹配时保留的紧凑空提示。
+func (s *state) emptyState() core.Node {
+	return core.View{
+		TestID: "launcher-empty",
+		Style:  core.Style{Padding: core.Symmetric(16, 20)},
+		Children: []core.Node{
+			core.Text{Class: "text-sm text-zinc-500", Content: "未找到匹配结果"},
+		},
+	}
+}
+
+// sectionHeader 构建分区标题与展开/收起按钮。
+func (s *state) sectionHeader(title string, total int, expanded bool, colors palette) core.Node {
+	children := []core.Node{
+		core.Text{
+			TestID:  "launcher-section-title",
+			Content: title,
+			Style: core.Style{
+				FontSize:   14,
+				FontWeight: core.FontWeightSemibold,
+				LineHeight: 20,
+				Color:      colors.text,
+			},
+		},
+	}
+
+	// 超过折叠可见数量才提供展开入口。
+	if total > s.visibleCount(total, false) {
+		children = append(children, s.expandButton(expanded, total, colors))
+	}
+
+	return core.View{
+		Style: core.Style{
+			Height:         core.Pt(sectionHeight),
+			Direction:      core.Row,
+			AlignItems:     core.AlignCenter,
+			JustifyContent: core.JustifySpaceBetween,
+			Padding:        core.Edges{Left: gridPadX, Right: gridPadX},
+		},
+		Children: children,
+	}
+}
+
+// expandButton 是右侧的展开/收起按钮；不参与焦点，点击后搜索框仍可提交。
+func (s *state) expandButton(expanded bool, total int, colors palette) core.Node {
+	label := "收起"
+	if !expanded {
+		label = fmt.Sprintf("展开 (%d)", total)
+	}
+
+	return core.View{
+		TestID:     "launcher-expand",
+		Role:       core.RoleButton,
+		Label:      label,
+		NoFocus:    true,
+		OnPress:    func(core.PressEvent) { s.toggleExpanded() },
+		Expanded:   func() bool { return s.expanded.Get() },
+		Expandable: func() bool { return true },
+		Style: core.Style{
+			Height:       core.Pt(20),
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Padding:      core.Edges{Left: 4, Right: 4},
+			CornerRadius: 4,
+		},
+		Children: []core.Node{
+			core.Text{
+				Content: label,
+				Style:   core.Style{FontSize: 13, Color: colors.subtle},
+			},
+		},
+	}
+}
+
+// toggleExpanded 切换展开状态；收起时按折叠后的有效行列夹选。
+func (s *state) toggleExpanded() {
+	expanded := !s.expanded.GetUntracked()
+	items := s.visible
+	s.cx.Batch(func() {
+		if !expanded {
+			// 与上下键共用短行夹选规则：末行项数不足时落到该行最后一项。
+			if index := selectedIndex(items, s.selected.GetUntracked()); index >= 0 {
+				count := s.visibleCount(len(items), false)
+				row := min(index/s.columns, s.rowCount(count)-1)
+				s.selected.Set(items[s.clampToRow(row, index%s.columns, count)].ID)
+			}
+		}
+		s.expanded.Set(expanded)
+	})
+	// 点击不抢焦点，显式交还搜索框，保证随后按 Enter 仍能打开选中项。
+	s.queryRef.Focus()
+}
+
+// scroll 构建定高滚动区域，结果超过窗口高度上限后在内部滚动。
+func (s *state) scroll(label string, count int, grid core.Node) core.Node {
+	contentHeight := gridPadTop + core.Points(s.rowCount(count))*tileHeight + gridPadBottom
+
+	return core.Scroll{
+		TestID:        "launcher-results",
+		Role:          core.RoleListbox,
+		Label:         label,
+		NoShrink:      true,
+		HideIndicator: true,
+		Style:         core.Style{Width: core.Pt(s.width)},
+		StyleFunc: func() core.Style {
+			// 错误提示出现时同步收紧高度，保证面板总高不超过上限。
+			return core.Style{Height: core.Pt(min(contentHeight, s.maxScrollHeight()))}
+		},
+		Children: []core.Node{grid},
+	}
+}
+
+// maxScrollHeight 返回结果区在当前状态下的最大可视高度。
+func (s *state) maxScrollHeight() core.Points {
+	height := s.maxHeight - searchBarHeight - sectionHeight
+	if s.errMsg.Get() != "" {
+		height -= errorHeight
+	}
+	return max(0, height)
+}
+
+// grid 把可见项排成固定行高的行，再交给滚动区域。
+func (s *state) grid(visible []search.Entry, colors palette, selection *core.Memo[int], refs []core.Ref) core.Node {
+	rowWidth := s.width - 2*gridPadX
+	tileWidth := rowWidth / core.Points(s.columns)
+	rows := s.rowCount(len(visible))
+	rowNodes := make([]core.Node, 0, rows)
+	for row := range rows {
+		start := row * s.columns
+		end := min(start+s.columns, len(visible))
+		tiles := make([]core.Node, 0, end-start)
+		for index := start; index < end; index++ {
+			tiles = append(tiles, s.tile(
+				visible[index],
+				tileWidth,
+				colors,
+				&refs[index],
+				func() bool { return selection.Get() == index },
+			))
+		}
+		rowNodes = append(rowNodes, core.View{
+			Style: core.Style{
+				Width:     core.Pt(rowWidth),
+				Height:    core.Pt(tileHeight),
+				Direction: core.Row,
+			},
+			Children: tiles,
+		})
+	}
+
+	return core.View{
+		TestID: "launcher-grid",
+		Style: core.Style{
+			Width: core.Pt(s.width),
+			Padding: core.Edges{
+				Top: gridPadTop, Bottom: gridPadBottom, Left: gridPadX, Right: gridPadX,
+			},
+		},
+		Children: rowNodes,
+	}
+}
+
+// tile 构建单个入口块；Props.Selected 绑定选中语义，选中背景改用 AriaSelected，
+// 使其在原生悬停色之上，且样式更新不触发结果树重建。
+func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref *core.Ref, selected func() bool) core.Node {
+	return core.View{
+		Ref:      ref,
+		Role:     core.RoleOption,
+		Label:    entry.Title,
+		Selected: selected,
+		NoFocus:  true,
+		OnPress:  func(core.PressEvent) { s.open(entry) },
+		Style: core.Style{
+			Width:        core.Pt(width),
+			Height:       core.Pt(tileHeight),
+			Direction:    core.Column,
+			AlignItems:   core.AlignCenter,
+			Padding:      core.Edges{Top: 8, Bottom: 8, Left: 4, Right: 4},
+			CornerRadius: tileRadius,
+			RowGap:       iconTextGap,
+			Hover:        &core.Style{Background: colors.hover},
+			AriaSelected: &core.Style{Background: colors.selected},
+		},
+		Children: []core.Node{
+			entryIcon(entry),
+			core.Text{
+				Content:  entry.Title,
+				MaxLines: 2,
+				Style: core.Style{
+					Width:      core.Pt(max(0, width-8)),
+					FontSize:   labelFontSize,
+					FontWeight: core.FontWeightMedium,
+					LineHeight: labelLineHeight,
+					Color:      colors.text,
+					TextAlign:  core.TextAlignCenter,
+				},
+			},
+		},
+	}
+}
+
+// visibleCount 返回展开状态下的可见数量。
+func (s *state) visibleCount(total int, expanded bool) int {
+	if expanded {
+		return total
+	}
+	return min(total, s.columns*collapsedRows)
+}
+
+// rowCount 返回给定项数占用的行数。
+func (s *state) rowCount(total int) int {
+	return (total + s.columns - 1) / s.columns
+}
+
+// move 沿可见项线性循环移动，供 Tab / Shift+Tab 使用。
+func (s *state) move(delta int) {
+	count := len(s.visible)
+	if count == 0 {
+		return
+	}
+
+	index := selectedIndex(s.visible, s.selected.GetUntracked())
+	next := (index + delta + count) % count
+	s.selected.Set(s.visible[next].ID)
+}
+
+// moveVertical 在多行网格中按列循环移动；短末行落到该行最后一项。
+func (s *state) moveVertical(delta int) {
+	rows := s.rowCount(len(s.visible))
+	if rows <= 1 {
+		return
+	}
+
+	index := selectedIndex(s.visible, s.selected.GetUntracked())
+	row, column := index/s.columns, index%s.columns
+	nextRow := (row + delta + rows) % rows
+	next := s.clampToRow(nextRow, column, len(s.visible))
+	s.selected.Set(s.visible[next].ID)
+}
+
+// clampToRow 把某行某列夹到有效项数内：短末行落到该行最后一项。
+func (s *state) clampToRow(row, column, count int) int {
+	return min(row*s.columns+column, count-1)
+}

@@ -23,6 +23,7 @@ type Entry struct {
 	Title    string   // Title 是展示名称。
 	Target   string   // Target 是打开条目时交给平台的路径或 URI。
 	Kind     Kind     // Kind 区分程序入口与系统设置。
+	Icon     string   // Icon 是内置图标名，空值使用来源类型的默认图标。
 	Keywords []string // Keywords 是除 Title 外参与匹配的别名。
 }
 

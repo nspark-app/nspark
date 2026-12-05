@@ -1,0 +1,6 @@
+name: NSpark
+id: dev.nspark.launcher
+version: 0.1.0
+
+dev:
+  target: native

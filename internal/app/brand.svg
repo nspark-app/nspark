@@ -1,0 +1,61 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" role="img" aria-labelledby="title description">
+  <title id="title">品牌罗盘纯色应用图标</title>
+  <desc id="description">透明画布上的纯蓝色圆角方形，中央是白色与冰蓝色罗盘星芒。</desc>
+  <defs>
+    <linearGradient id="magnifier-glass" x1="0" y1="433" x2="0" y2="689" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#bfd0ff" stop-opacity=".42"/>
+      <stop offset=".45" stop-color="#b9ccff" stop-opacity=".36"/>
+      <stop offset="1" stop-color="#acc4ff" stop-opacity=".29"/>
+    </linearGradient>
+    <linearGradient id="northwest-facet" x1="512" y1="325" x2="327" y2="512" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#fff"/>
+      <stop offset=".32" stop-color="#c7eff5"/>
+      <stop offset=".65" stop-color="#b4d8f0"/>
+      <stop offset="1" stop-color="#c8ddfb"/>
+    </linearGradient>
+    <linearGradient id="northeast-facet" x1="512" y1="325" x2="697" y2="512" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#f4fffb"/>
+      <stop offset=".6" stop-color="#ebfffc"/>
+      <stop offset="1" stop-color="#9bddec"/>
+    </linearGradient>
+    <linearGradient id="west-lower-facet" x1="327" y1="512" x2="512" y2="697" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c4defb"/>
+      <stop offset=".55" stop-color="#c4e6ff"/>
+      <stop offset="1" stop-color="#a7d1f9"/>
+    </linearGradient>
+    <linearGradient id="southeast-facet" x1="697" y1="512" x2="512" y2="697" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#c4eff6"/>
+      <stop offset=".58" stop-color="#b8e5f8"/>
+      <stop offset="1" stop-color="#82b1ed"/>
+    </linearGradient>
+    <linearGradient id="left-ray" x1=".16" y1=".12" x2=".94" y2=".94">
+      <stop stop-color="#fff"/>
+      <stop offset="1" stop-color="#d9f4ff"/>
+    </linearGradient>
+    <linearGradient id="right-ray" x1=".84" y1=".12" x2=".06" y2=".94">
+      <stop stop-color="#f5fffc"/>
+      <stop offset="1" stop-color="#b4edf5"/>
+    </linearGradient>
+    <filter id="star-shadow" x="-.12" y="-.1" width="1.24" height="1.2" color-interpolation-filters="sRGB">
+      <feGaussianBlur stdDeviation="3"/>
+    </filter>
+  </defs>
+  <g transform="translate(-512 -512) scale(2)">
+    <rect x="256" y="256" width="512" height="512" rx="134" fill="#2b4ac7"/>
+    <g fill="url(#magnifier-glass)" stroke="#c9d8ff" stroke-opacity=".24" stroke-width="1.8" stroke-linejoin="round">
+      <path d="M441.8 398.9Q458.9 389.5 479.2 385.9L473.8 407.6Q465.5 409.7 458.2 413Z"/>
+      <path d="M582.2 398.9Q565.1 389.5 544.8 385.9L550.2 407.6Q558.5 409.7 565.8 413Z"/>
+      <path d="M403.5 433.6Q384.3 454.8 374.7 483L395.5 477.1Q403 461.5 413.9 448.4Z"/>
+      <path d="M620.5 433.6Q639.7 454.8 649.3 483L628.5 477.1Q621 461.5 610.1 448.4Z"/>
+      <path d="M368.8 539.5A145 145 0 0 0 488.2 668.8L484.1 650.3A126 126 0 0 1 387.9 544.6Z"/>
+      <path d="M655.2 539.5A145 145 0 0 1 620.3 616.4L669.2 665.4C674.7 671 675.6 677.1 670.4 682.3C665.6 687.1 659.4 686.6 655.3 682.4L606.7 636.8A145 145 0 0 1 536.3 668.8L540.5 650.3A126 126 0 0 0 636.1 544.6Z"/>
+    </g>
+    <path d="m512 322 43 151 143 39-143 39-43 151-39-151-151-39 151-39z" fill="#163fab" fill-opacity=".16" filter="url(#star-shadow)"/>
+    <path d="m382 376 83 61-6 22-15 6-9-2z" fill="url(#left-ray)"/>
+    <path d="m642 376-83 61 6 22 15 6 9-2z" fill="url(#right-ray)"/>
+    <path d="M512 325 473 474 327 512 512 512Z" fill="url(#northwest-facet)"/>
+    <path d="M512 325 551 474 697 512 512 512Z" fill="url(#northeast-facet)"/>
+    <path d="M327 512 473 551 512 697 512 512Z" fill="url(#west-lower-facet)"/>
+    <path d="M697 512 551 551 512 697 512 512Z" fill="url(#southeast-facet)"/>
+  </g>
+</svg>

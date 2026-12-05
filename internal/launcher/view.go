@@ -10,24 +10,32 @@ import (
 )
 
 const (
-	// PanelWidth 是启动器面板的设计宽度；宿主以 FitContent 打开面板时使用。
+	// PanelWidth 是启动器视觉内容的设计宽度；宿主以 FitContent 打开面板时使用。
 	PanelWidth core.Points = 800
-	// PanelMaxHeight 是启动器面板的最大高度；超过后结果区在内部滚动。
+	// PanelMaxHeight 是启动器视觉内容的最大高度；超过后结果区在内部滚动。
 	PanelMaxHeight core.Points = 520
+	// PanelShadowInset 是透明面板为内容描边和阴影预留的四周留白。
+	// 留白计入实际窗口尺寸，视觉卡片尺寸保持不变。
+	PanelShadowInset core.Points = 28
+	// PanelOuterWidth 是视觉宽度加上两侧阴影留白后的实际窗口宽度。
+	PanelOuterWidth core.Points = PanelWidth + 2*PanelShadowInset
+	// PanelOuterMaxHeight 是视觉最大高度加上两侧阴影留白后的实际窗口最大高度。
+	PanelOuterMaxHeight core.Points = PanelMaxHeight + 2*PanelShadowInset
 	// openFailedMessage 是打开失败时的固定提示，不包含错误详情或路径。
 	openFailedMessage = "打开失败，请稍后重试"
 )
 
 // Options 是启动器视图所需的入口数据与宿主回调。
 type Options struct {
-	// Entries 返回当前可搜索的入口快照，包括应用与系统设置。
-	// 每次匹配都重新读取，让异步发布的新快照无需重建视图即可生效；
-	// 为 nil 时视为空源。
-	Entries func() []search.Entry
+	// Index 返回已构建的搜索索引；异步发布时替换快照，不在按键时重新转写。
+	Index func() *search.Index
 	// Open 打开一个选中项，返回错误表示打开失败。
 	Open func(search.Entry) error
 	// Hide 在空查询下按 Esc 时请求宿主隐藏启动器。
 	Hide func()
+	// WindowVisible 返回宿主窗口当前是否真实可见。它读取宿主的实际可见状态，
+	// 让平台自动失焦隐藏也能清空输入；nil 时不监听。
+	WindowVisible func() bool
 	// Brand 是搜索栏右侧的品牌标识；nil 时完全不显示，也不承担任何点击行为。
 	Brand *core.SVG
 }
@@ -74,6 +82,7 @@ func View(cx *core.Scope, opts Options) core.Node {
 	}
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
 	s.bindKeys()
+	s.watchVisibility()
 
 	// 外观与显示器信息变化时重建整体布局；选中项等交互状态不在此依赖内，
 	// 因此选中变化只会更新对应 Tile 的样式，不会重建结果元素。
@@ -83,35 +92,90 @@ func View(cx *core.Scope, opts Options) core.Node {
 	})
 }
 
-// render 按当前调色板与布局构建根面板。
+// render 构建透明窗口内的视觉卡片。
+// 外层用留白容纳描边与阴影，内层视觉内容仍保持设计尺寸；透明 panel 没有
+// 系统 DWM 阴影，因此阴影必须由公开内容在窗口范围内绘制。
 func (s *state) render() core.Node {
 	colors := s.colors()
 	return core.View{
-		TestID: "launcher-panel",
+		TestID: "launcher-surface",
 		Style: core.Style{
-			Width:        core.Pt(s.width),
-			Direction:    core.Column,
-			Background:   colors.background,
-			CornerRadius: windowRadius,
-			Overflow:     core.Hidden,
+			// 阴影留在窗口内，窗口边缘由阴影自然结束，而不是被裁掉。
+			Padding:   core.All(PanelShadowInset),
+			Direction: core.Column,
 		},
 		Children: []core.Node{
-			s.searchBar(colors),
-			s.errorLine(),
-			core.Dynamic(s.results),
+			core.View{
+				TestID: "launcher-panel",
+				Style: core.Style{
+					Width:        core.Pt(s.width),
+					Direction:    core.Column,
+					Background:   colors.background,
+					CornerRadius: windowRadius,
+					// 描边与阴影都绘制在布局之外，落在透明窗口的留白里。
+					OutlineWidth: cardOutlineWidth,
+					OutlineColor: colors.border,
+					Shadows: []core.BoxShadow{{
+						Offset: core.Point{Y: cardShadowOffsetY},
+						Blur:   cardShadowBlur,
+						Color:  colors.shadow,
+					}},
+					Overflow: core.Hidden,
+				},
+				Children: []core.Node{
+					s.searchBar(colors),
+					s.errorLine(),
+					core.Dynamic(s.results),
+				},
+			},
 		},
 	}
 }
 
 // bindKeys 注册结果导航与 Esc 按键。
-// 左右方向键不注册，保留给搜索框移动光标。
+// 四方向像 ZTools 一样在网格内导航并允许长按；文本输入控件保持焦点，
+// 由 KeyAlways 保证方向键不会先被输入框的光标移动消费。
 func (s *state) bindKeys() {
 	always := core.KeyOptions{When: core.KeyAlways}
-	s.cx.OnKeyWith("down", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() { s.moveVertical(1) })
-	s.cx.OnKeyWith("up", core.KeyOptions{When: core.KeyAlways, Repeat: true}, func() { s.moveVertical(-1) })
+	repeat := core.KeyOptions{When: core.KeyAlways, Repeat: true}
+	s.cx.OnKeyWith("left", repeat, func() { s.move(-1) })
+	s.cx.OnKeyWith("right", repeat, func() { s.move(1) })
+	s.cx.OnKeyWith("down", repeat, func() { s.moveVertical(1) })
+	s.cx.OnKeyWith("up", repeat, func() { s.moveVertical(-1) })
 	s.cx.OnKeyWith("tab", always, func() { s.move(1) })
 	s.cx.OnKeyWith("shift+tab", always, func() { s.move(-1) })
 	s.cx.OnKeyWith("escape", always, s.escape)
+}
+
+// watchVisibility 监听宿主窗口的真实可见状态：窗口一旦隐藏就清空输入并收起结果，
+// 但保留最近使用。清空不聚焦任何控件，避免隐藏后重新抢回前台。
+func (s *state) watchVisibility() {
+	if s.opts.WindowVisible == nil {
+		return
+	}
+
+	s.cx.Effect(func() {
+		if s.opts.WindowVisible() {
+			return
+		}
+		s.resetForHide()
+	})
+}
+
+// resetForHide 复位只属于当前唤起会话的输入状态，最近使用保持不动。
+// 不调用 Focus：隐藏路径的清空不应把前台抢回来。
+func (s *state) resetForHide() {
+	// 读状态用 Untracked，避免在可见性 effect 中额外订阅查询等信号。
+	if s.query.GetUntracked() == "" && s.errMsg.GetUntracked() == "" && !s.expanded.GetUntracked() {
+		return
+	}
+
+	s.cx.Batch(func() {
+		s.query.Set("")
+		s.selected.Set(firstItemID(s.recent.GetUntracked()))
+		s.errMsg.Set("")
+		s.expanded.Set(false)
+	})
 }
 
 // changeQuery 重置展开状态与错误，并选中新结果的首项。
@@ -150,14 +214,19 @@ func (s *state) open(entry search.Entry) {
 	if s.opts.Open == nil {
 		return
 	}
-	if err := s.opts.Open(entry); err != nil {
-		// 固定文案避免把错误对象中的路径等细节展示给用户。
-		s.errMsg.Set(openFailedMessage)
-		return
-	}
 
-	s.errMsg.Set("")
-	s.remember(entry)
+	// 宿主成功打开后通常会隐藏窗口。把打开与记录放进同一批，让隐藏触发的复位
+	// 在最近使用更新之后执行，从而选中新的首项而不是旧的首项。
+	s.cx.Batch(func() {
+		if err := s.opts.Open(entry); err != nil {
+			// 固定文案避免把错误对象中的路径等细节展示给用户。
+			s.errMsg.Set(openFailedMessage)
+			return
+		}
+
+		s.errMsg.Set("")
+		s.remember(entry)
+	})
 }
 
 // remember 把成功打开的入口移到最近使用首位，并按 ID 去重。
@@ -180,10 +249,10 @@ func (s *state) matchItems() []search.Entry {
 	if strings.TrimSpace(query) == "" {
 		return s.recent.Get()
 	}
-	if s.opts.Entries == nil {
+	if s.opts.Index == nil {
 		return nil
 	}
-	return search.Match(s.opts.Entries(), query)
+	return s.opts.Index().Match(query)
 }
 
 // selectedIndex 按 ID 定位选中项。ID 在可见范围外时回到首项，空列表返回 -1。

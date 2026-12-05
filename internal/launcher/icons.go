@@ -33,12 +33,36 @@ var entryIcons = sync.OnceValue(func() map[string]*core.SVG {
 	return icons
 })
 
-// entryIcon 只从随应用打包的图标中选择，不读取快捷方式目标或访问网络。
+// entryIcon 优先显示 Windows 适配器已经读出的位图；加载失败时仍保留内置图标。
 func entryIcon(entry search.Entry) core.Node {
+	fallback := bundledIcon(entry)
+	// 这里只接受内存中的 PNG，不把搜索目标或其他 URL 交给 NSGo 加载。
+	if !strings.HasPrefix(entry.IconDataURI, "data:image/png;base64,") {
+		return fallback
+	}
+
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		failed := core.NewSignal(cx, false)
+		return core.Dynamic(func(*core.Scope) core.Node {
+			if failed.Get() {
+				return fallback
+			}
+			return core.Image{
+				TestID:  "launcher-icon",
+				Class:   "size-8 shrink-0",
+				Source:  core.Src(entry.IconDataURI),
+				OnError: func(error) { failed.Set(true) },
+			}
+		})
+	})
+}
+
+// bundledIcon 返回随应用打包的分类图标，没有指定素材时使用通用图标。
+func bundledIcon(entry search.Entry) core.SVGView {
 	icons := entryIcons()
 	icon := icons[entry.Icon]
 	if icon == nil {
-		if entry.Kind == search.Setting {
+		if entry.Kind == search.Setting || entry.Kind == search.HostSetting {
 			icon = icons["settings"]
 		} else {
 			icon = icons["apps"]

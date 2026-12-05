@@ -5,6 +5,7 @@ import (
 	"cmp"
 	"context"
 	_ "embed"
+	"errors"
 	"log/slog"
 	"slices"
 	"strings"
@@ -19,8 +20,9 @@ import (
 )
 
 const (
-	appName = "NSpark"
-	hotkey  = "alt+space"
+	appName       = "NSpark"
+	hotkey        = "alt+space"
+	appSettingsID = "nspark:settings"
 )
 
 //go:embed brand.svg
@@ -32,28 +34,27 @@ type Application struct {
 	settings []search.Entry
 	// loadApplications 扫描开始菜单应用入口；允许返回部分结果和错误。
 	loadApplications func(context.Context) ([]search.Entry, error)
-	open             func(search.Entry) error
-	log              *slog.Logger
+	// loadIcons 在应用名称可搜索后返回补充图标的独立快照。
+	loadIcons func(context.Context, []search.Entry) []search.Entry
+	open      func(search.Entry) error
+	log       *slog.Logger
 }
 
-// New 注入静态设置入口、开始菜单加载函数、启动操作和日志记录器。
-func New(settings []search.Entry, loadApplications func(context.Context) ([]search.Entry, error), open func(search.Entry) error, log *slog.Logger) *Application {
+// New 注入静态设置、开始菜单扫描、可选的图标加载、启动操作和日志记录器。
+func New(settings []search.Entry, loadApplications func(context.Context) ([]search.Entry, error),
+	loadIcons func(context.Context, []search.Entry) []search.Entry, open func(search.Entry) error, log *slog.Logger,
+) *Application {
 	return &Application{
-		// 复制调用方数据，避免发布后的快照被外部修改。
-		settings:         cloneEntries(settings),
+		// 宿主保留自己的稳定入口，且不共享调用方的可变切片。
+		settings: mergeEntries([]search.Entry{{
+			ID: appSettingsID, Title: settingsWindowTitle, Kind: search.HostSetting,
+			Keywords: []string{"应用设置", "通用设置", "主题", "外观", "preferences"},
+		}}, settings),
 		loadApplications: loadApplications,
+		loadIcons:        loadIcons,
 		open:             open,
 		log:              log,
 	}
-}
-
-// cloneEntries 复制条目切片及可变的 Keywords，确保快照不共享调用方数据。
-func cloneEntries(entries []search.Entry) []search.Entry {
-	cloned := slices.Clone(entries)
-	for index := range cloned {
-		cloned[index].Keywords = slices.Clone(cloned[index].Keywords)
-	}
-	return cloned
 }
 
 // Run 在主线程进入 NSGo 事件循环。退出时 NSGo 释放窗口、托盘及快捷键。
@@ -72,28 +73,14 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { cx.Post(cx.Quit) })
 	cx.Cleanup(func() { stop() })
+	applySavedAppearance(cx)
 
 	// 先发布设置入口，让面板和托盘立即可用；开始菜单随后在后台补齐。
-	entries := core.NewSignalFunc[[]search.Entry](cx, mergeEntries(a.settings, nil), nil)
+	index := core.NewSignal(cx, search.NewIndex(a.settings))
 
 	// 同一个品牌资源用于面板右上角与托盘，不依赖 exe 内的图标资源。
 	brand := core.MustParseSVG(brandSVG)
-	panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
-		hide := desktop.CurrentWindow(view).Hide
-		return launcher.View(view, launcher.Options{
-			// 每次匹配读取当前不可变快照，异步发布后无需重建视图。
-			Entries: entries.Get,
-			Brand:   brand,
-			Hide:    hide,
-			Open: func(entry search.Entry) error {
-				if err := a.open(entry); err != nil {
-					return err
-				}
-				hide()
-				return nil
-			},
-		})
-	})
+	panel := openLauncherPanel(cx, a.launcherContent(cx, index.Get, brand))
 	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
 	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 		e.Cancel()
@@ -107,7 +94,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			return core.SVGView{SVG: brand, Class: "w-full h-full"}
 		},
 		Menu: func() []desktop.MenuItem {
-			items := []desktop.MenuItem{{Label: "打开 NSpark", OnSelect: panel.Focus}}
+			items := []desktop.MenuItem{
+				{Label: "打开 NSpark", OnSelect: panel.Focus},
+				{Label: settingsWindowTitle, OnSelect: func() { openAppSettings(cx).Focus() }},
+			}
 			switch key.State() {
 			case desktop.HotKeyTaken:
 				items = append(items, desktop.MenuItem{Label: "Alt+Space 已被占用", Disabled: true})
@@ -119,15 +109,55 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 	desktop.OnReopen(cx, panel.Focus)
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
-	a.loadApplicationsAsync(ctx, cx, entries)
+	a.loadApplicationsAsync(ctx, cx, index)
 	panel.Focus()
 }
 
+// launcherContent 构建启动器内容，并把宿主的真实窗口可见状态交给视图。
+// 平台自动失焦隐藏不会经过打开回调，视图需要据此清空输入并保留最近使用。
+func (a *Application) launcherContent(cx *core.Scope, index func() *search.Index, brand *core.SVG) func(*core.Scope) core.Node {
+	return func(view *core.Scope) core.Node {
+		window := desktop.CurrentWindow(view)
+		return launcher.View(view, launcher.Options{
+			Index:         index,
+			Brand:         brand,
+			Hide:          window.Hide,
+			WindowVisible: window.Visible,
+			Open: func(entry search.Entry) error {
+				if entry.Kind == search.HostSetting {
+					if entry.ID != appSettingsID {
+						return errors.New("app: unknown host setting")
+					}
+					// 设置窗随应用而非启动器内容存活，也不经过 Windows Shell。
+					settings := openAppSettings(cx)
+					if settings == nil {
+						return errors.New("app: settings window is unavailable")
+					}
+					window.Hide()
+					settings.Focus()
+					return nil
+				}
+				if a.open == nil {
+					return errors.New("app: platform entry opener is unavailable")
+				}
+				if err := a.open(entry); err != nil {
+					return err
+				}
+				window.Hide()
+				return nil
+			},
+		})
+	}
+}
+
 // openLauncherPanel 使用原生面板承载启动器，并由 NSGo 按内容调整尺寸。
+// 尺寸上限包含透明窗口的阴影留白，视觉内容仍由 launcher 控制在设计尺寸内。
 func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *desktop.Window {
 	return desktop.OpenPanel(cx, desktop.PanelOptions{
-		Width: launcher.PanelWidth, Height: launcher.PanelMaxHeight,
+		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
 		FitContent: true, Transparent: true, HideOnBlur: true,
+		// 透明留白和阴影不挡住面板背后的点击。
+		PointerEvents: desktop.WindowPointerPainted,
 	}, func(view *core.Scope) core.Node {
 		keepLauncherPanelInWorkArea(view)
 		return content(view)
@@ -160,32 +190,65 @@ func keepLauncherPanelInWorkArea(view *core.Scope) {
 	})
 }
 
-// loadApplicationsAsync 在唯一的后台 goroutine 中加载开始菜单，
-// 并通过 cx.Post 在图线程发布设置与应用的新快照。
-func (a *Application) loadApplicationsAsync(ctx context.Context, cx *core.Scope, entries *core.Signal[[]search.Entry]) {
+// loadApplicationsAsync 先发布可搜索的应用名称，再补图标；慢图标不阻塞应用搜索。
+func (a *Application) loadApplicationsAsync(ctx context.Context, cx *core.Scope, index *core.Signal[*search.Index]) {
 	if a.loadApplications == nil {
 		return
 	}
 
-	loadCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	cx.Cleanup(cancel)
-
+	loadCtx, stop := context.WithCancel(ctx)
+	cx.Cleanup(stop)
 	go func() {
-		applications, err := a.loadApplications(loadCtx)
-		cancel()
-		// 宿主已退出时不再发布；cx.Post 也会在作用域销毁后跳过。
-		if ctx.Err() != nil {
+		defer stop()
+		publish := func(entries []search.Entry) {
+			// 在后台完成排序和转写；图线程只切换不可变索引。
+			if loadCtx.Err() == nil {
+				next := search.NewIndex(entries)
+				cx.Post(func() { index.Set(next) })
+			}
+		}
+
+		scanCtx, cancelScan := context.WithTimeout(loadCtx, 2*time.Second)
+		applications, err := a.loadApplications(scanCtx)
+		cancelScan()
+		if loadCtx.Err() != nil {
+			return
+		}
+		merged := mergeEntries(a.settings, applications)
+		publish(merged)
+		// 来源错误可能含用户路径，日志只报告可用数量。
+		if err != nil && a.log != nil {
+			a.log.Warn("部分本地搜索入口无法读取", "applications", len(applications), "available", len(merged))
+		}
+		if a.loadIcons == nil || len(applications) == 0 {
 			return
 		}
 
-		cx.Post(func() {
-			merged := mergeEntries(a.settings, applications)
-			entries.Set(merged)
-			// 来源错误可能含用户路径，日志只报告可用数量。
-			if err != nil && a.log != nil {
-				a.log.Warn("部分本地搜索入口无法读取", "applications", len(applications), "available", len(merged))
+		iconCtx, cancelIcons := context.WithTimeout(loadCtx, 5*time.Second)
+		withIcons := a.loadIcons(iconCtx, applications)
+		cancelIcons()
+		if loadCtx.Err() != nil {
+			return
+		}
+
+		// 图标来源只补充图标，不能改变已发布的条目、排序与打开目标。
+		icons := make(map[string]string, len(withIcons))
+		for _, entry := range withIcons {
+			if entry.Kind == search.Application && entry.IconDataURI != "" {
+				icons[entry.ID] = entry.IconDataURI
 			}
-		})
+		}
+		changed := false
+		for i := range merged {
+			entry := &merged[i]
+			if uri := icons[entry.ID]; entry.Kind == search.Application && uri != "" && uri != entry.IconDataURI {
+				entry.IconDataURI = uri
+				changed = true
+			}
+		}
+		if changed {
+			publish(merged)
+		}
 	}()
 }
 

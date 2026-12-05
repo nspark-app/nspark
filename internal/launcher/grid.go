@@ -24,6 +24,12 @@ const (
 	inputFontSize   core.Points = 20
 	brandSize       core.Points = 34
 	windowRadius    core.Points = 8
+	// cardOutlineWidth 是视觉卡片的描边宽度；描边绘制在布局之外。
+	cardOutlineWidth core.Points = 1
+	// cardShadowBlur 与 cardShadowOffsetY 描述透明窗口内绘制的卡片阴影，
+	// 其范围需落在 PanelShadowInset 预留的留白内。
+	cardShadowBlur    core.Points = 16
+	cardShadowOffsetY core.Points = 6
 	// errorHeight 是打开失败提示占用的高度，用于收紧结果区最大高度。
 	errorHeight core.Points = 24
 	// collapsedRows 是折叠时展示的行数，与 ZTools 的两行网格一致。
@@ -42,6 +48,9 @@ type palette struct {
 	selected    core.Color
 	hover       core.Color
 	placeholder core.Color
+	// border 是视觉卡片的描边色，shadow 是透明窗口内绘制的阴影色。
+	border core.Color
+	shadow core.Color
 }
 
 // colors 按系统深浅外观选择配色；读取 Env.Dark 让外观变化时重建面板。
@@ -54,6 +63,8 @@ func (s *state) colors() palette {
 			selected:    core.RGB(0x37302F),
 			hover:       core.RGB(0x2A2524),
 			placeholder: core.RGB(0x77706F),
+			border:      core.RGB(0x4A403E),
+			shadow:      core.RGBA(0x000000, 0.65),
 		}
 	}
 
@@ -64,6 +75,8 @@ func (s *state) colors() palette {
 		selected:    core.RGB(0xEAE3E2),
 		hover:       core.RGB(0xF1E9E8),
 		placeholder: core.RGB(0xA7A1A0),
+		border:      core.RGB(0xD8CAC7),
+		shadow:      core.RGBA(0x2D2A2A, 0.30),
 	}
 }
 
@@ -73,10 +86,11 @@ func (s *state) layout() {
 	width := PanelWidth
 	maxHeight := PanelMaxHeight
 	if display := s.cx.Env().Display(); display.VisibleFrame.Size.Width > 0 {
-		if available := display.VisibleFrame.Size.Width; available < width {
+		// 实际窗口包含四周的阴影留白；先扣除留白，视觉内容才能连同阴影放进工作区。
+		if available := display.VisibleFrame.Size.Width - 2*PanelShadowInset; available > 0 && available < width {
 			width = available
 		}
-		if available := display.VisibleFrame.Size.Height; available > 0 && available < maxHeight {
+		if available := display.VisibleFrame.Size.Height - 2*PanelShadowInset; available > 0 && available < maxHeight {
 			maxHeight = available
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"math"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -46,6 +47,10 @@ func TestLauncherTrayAndQuit(t *testing.T) {
 	}
 
 	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
+	a.ChoosePopup(settingsWindowTitle)
+	a.Surface("title:" + settingsWindowTitle).Find("id:app-settings-theme")
+
+	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
 	a.ChoosePopup("退出 NSpark")
 	if a.Quits != 1 {
 		t.Fatalf("退出请求次数 = %d，期望 1", a.Quits)
@@ -68,6 +73,132 @@ func TestNativeLauncherCloseHidesPanel(t *testing.T) {
 	}
 }
 
+// launcherHarness 用一个真实面板承载启动器，供原生隐藏与再唤起用例复用。
+// 它走与 Application.start 相同的 launcherContent，因而窗口可见状态接线一致。
+type launcherHarness struct {
+	t      *testing.T
+	app    *nsgotest.App
+	panel  *nsgotest.Surface
+	scope  *core.Scope
+	opened []string
+}
+
+func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness {
+	t.Helper()
+	const wait = 2 * time.Second
+	h := &launcherHarness{t: t}
+	host := New(entries, noApplications, nil, func(entry search.Entry) error {
+		h.opened = append(h.opened, entry.ID)
+		return nil
+	}, slog.New(slog.NewTextHandler(io.Discard, nil)))
+
+	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		index := search.NewIndex(entries)
+		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
+			h.scope = view
+			return host.launcherContent(cx, func() *search.Index { return index }, nil)(view)
+		})
+		panel.OnClosing(cx, func(e *desktop.WindowClosing) {
+			e.Cancel()
+			panel.Hide()
+		})
+		panel.Focus()
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+
+	h.panel = launcherPanel(t, h.app)
+	h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+	return h
+}
+
+func (h *launcherHarness) show() {
+	h.t.Helper()
+	const wait = 2 * time.Second
+	h.panel.Post(func() { desktop.CurrentWindow(h.scope).Focus() })
+	h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+}
+
+func (h *launcherHarness) waitHidden() {
+	h.t.Helper()
+	const wait = 2 * time.Second
+	h.panel.WaitUntil(wait, func() bool { return !h.panel.WindowState().Visible })
+}
+
+// requireEmptyRecent 断言再唤起时查询为空、最近使用仍在且默认选中最近打开项。
+func (h *launcherHarness) requireEmptyRecent(stage string) {
+	h.t.Helper()
+	if got := h.panel.Find("id:launcher-query").Text; got != "" {
+		h.t.Fatalf("%s后再唤起查询 = %q，期望为空", stage, got)
+	}
+	if got := h.panel.Find("id:launcher-section-title").Text; got != "最近使用" {
+		h.t.Fatalf("%s后再唤起分区标题 = %q，期望 最近使用", stage, got)
+	}
+	first := h.panel.Find("role:option Tool Alpha")
+	if !first.Props.Selected {
+		h.t.Fatalf("%s后再唤起应选中最近打开的 Tool Alpha", stage)
+	}
+}
+
+func TestNativeLauncherOpenAndCloseClearQuery(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口的隐藏与再唤起")
+	}
+	entries := []search.Entry{
+		{ID: "alpha", Title: "Tool Alpha", Kind: search.Setting},
+		{ID: "atlas", Title: "Tool Atlas", Kind: search.Setting},
+	}
+	h := startLauncherHarness(t, entries)
+
+	// 成功打开后由宿主隐藏；再次唤起应回到空查询并保留最近使用。
+	h.panel.Type("id:launcher-query", "tool")
+	h.panel.Key("Enter")
+	if !slices.Equal(h.opened, []string{"alpha"}) {
+		t.Fatalf("Enter 打开 %q，期望 [alpha]", h.opened)
+	}
+	h.waitHidden()
+	h.show()
+	h.requireEmptyRecent("成功打开")
+
+	// 关闭请求也只隐藏面板；再次唤起同样为空查询。
+	h.panel.Type("id:launcher-query", "tool")
+	if h.panel.Close() {
+		t.Fatal("关闭请求不应销毁启动器面板")
+	}
+	h.waitHidden()
+	h.show()
+	h.requireEmptyRecent("关闭")
+}
+
+func TestNativeLauncherBlurClearsQuery(t *testing.T) {
+	if nsgotest.Target() != "windows" || os.Getenv("NSPARK_TEST_FOREGROUND") != "1" {
+		t.Skip("需在允许测试窗口切换前台的 Windows 桌面设置 NSPARK_TEST_FOREGROUND=1")
+	}
+	entries := []search.Entry{
+		{ID: "alpha", Title: "Tool Alpha", Kind: search.Setting},
+		{ID: "atlas", Title: "Tool Atlas", Kind: search.Setting},
+	}
+	h := startLauncherHarness(t, entries)
+	h.panel.Type("id:launcher-query", "tool")
+	h.panel.Key("Enter")
+	h.waitHidden()
+	h.show()
+	h.panel.Type("id:launcher-query", "tool")
+	h.panel.WaitUntil(2*time.Second, func() bool { return h.panel.WindowState().Focused })
+
+	// Windows 测试版 BlurWindow 只释放输入；原生窗口拿到前台才算真实失焦。
+	const title = "NSpark 原生失焦测试"
+	h.panel.Post(func() {
+		other := desktop.OpenWindow(h.scope, desktop.WindowOptions{
+			Title: title, Width: 300, Height: 160, Hidden: true,
+		}, func(*core.Scope) core.Node { return core.Text{Content: title} })
+		other.Focus()
+	})
+	other := h.app.Surface("title:" + title)
+	other.WaitUntil(2*time.Second, func() bool { return other.WindowState().Focused })
+	h.waitHidden()
+	h.show()
+	h.requireEmptyRecent("失焦隐藏")
+}
+
 func TestNativeLauncherFitsContent(t *testing.T) {
 	if nsgotest.Target() != "windows" {
 		t.Skip("需要 Windows 原生窗口尺寸")
@@ -87,9 +218,11 @@ func TestNativeLauncherFitsContent(t *testing.T) {
 	panel := launcherPanel(t, a)
 	panel.WaitUntil(wait, func() bool { return panel.WindowState().Visible })
 	panel.Find("id:launcher-brand")
+	// 实际窗口比视觉内容多出四周阴影留白，断言需要区分两者。
+	chrome := 2 * launcher.PanelShadowInset
 	initial := panel.WindowState().Frame
-	if initial.Height <= 0 || initial.Height > 52 {
-		t.Fatalf("首次打开只有搜索栏，原生高度却为 %v", initial.Height)
+	if initial.Height <= chrome || initial.Height > chrome+52 {
+		t.Fatalf("首次打开只有搜索栏，原生高度却为 %v（阴影留白 %v）", initial.Height, chrome)
 	}
 
 	panel.Type(query, "tool")
@@ -99,8 +232,8 @@ func TestNativeLauncherFitsContent(t *testing.T) {
 
 	panel.Press(expand)
 	panel.WaitUntil(wait, func() bool { return panel.WindowState().Frame.Height > collapsed.Height })
-	if expanded := panel.WindowState().Frame; expanded.Width != initial.Width || expanded.Height > 521 {
-		t.Errorf("展开只能在窗口尺寸上限内增加高度，实际尺寸 = %v", expanded)
+	if expanded := panel.WindowState().Frame; expanded.Width != initial.Width || expanded.Height > launcher.PanelOuterMaxHeight+1 {
+		t.Errorf("展开只能在窗口尺寸上限内增加高度，实际尺寸 = %v，外窗上限 = %v", expanded, launcher.PanelOuterMaxHeight)
 	}
 
 	panel.Key("Shift+Tab")
@@ -142,9 +275,10 @@ func TestNativeLauncherExpansionStaysInWorkArea(t *testing.T) {
 	a := nsgotest.StartApp(t, func(cx *core.Scope) {
 		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			panelScope = view
+			index := search.NewIndex(entries)
 			return launcher.View(view, launcher.Options{
-				Entries: func() []search.Entry { return entries },
-				Brand:   core.MustParseSVG(brandSVG),
+				Index: func() *search.Index { return index },
+				Brand: core.MustParseSVG(brandSVG),
 			})
 		})
 		panel.Focus()
@@ -181,8 +315,8 @@ func TestNativeLauncherExpansionStaysInWorkArea(t *testing.T) {
 	}
 
 	area := readWorkArea()
-	if area.Size.Width < launcher.PanelWidth || area.Size.Height < launcher.PanelMaxHeight {
-		t.Skipf("Windows 工作区 %v 不足以容纳 %v×%v pt 的展开面板", area.Size, launcher.PanelWidth, launcher.PanelMaxHeight)
+	if area.Size.Width < launcher.PanelOuterWidth || area.Size.Height < launcher.PanelOuterMaxHeight {
+		t.Skipf("Windows 工作区 %v 不足以容纳 %v×%v pt 的外窗（含阴影留白）", area.Size, launcher.PanelOuterWidth, launcher.PanelOuterMaxHeight)
 	}
 	initial := panel.WindowState().Frame
 	panel.Type(query, "tool")
@@ -252,6 +386,83 @@ func TestSettingsRemainSearchableWhenAppScanReturnsPartialResults(t *testing.T) 
 	panel.Find("role:option 声音设置")
 }
 
+func TestLauncherOpensHostSettings(t *testing.T) {
+	const query = "id:launcher-query"
+	const result = `role:option "NSpark 设置"`
+	var scope *core.Scope
+	host := New(nil, noApplications, nil, func(search.Entry) error {
+		t.Error("宿主设置不应交给 Windows Shell")
+		return nil
+	}, nil)
+	a := nsgotest.StartApp(t, func(cx *core.Scope) {
+		scope = cx
+		host.start(t.Context(), cx)
+	}, testDesktopEnvironment(), nsgotest.Storage(map[string]string{appearanceStorageKey: appearanceLightValue}))
+	if got := appAppearance(t, a, scope); got != core.AppearanceLight {
+		t.Fatalf("启动时的应用主题 = %v，期望浅色", got)
+	}
+	panel := launcherPanel(t, a)
+	for _, term := range []string{"设置", "shezhi", "shez"} {
+		panel.Type(query, term)
+		panel.Find(result)
+		panel.Key("Escape")
+	}
+
+	panel.Type(query, "shez")
+	panel.Key("Enter")
+	settings := a.Surface("title:" + settingsWindowTitle)
+	settings.Find("id:app-settings-theme")
+	if nsgotest.Target() == "windows" {
+		panel.WaitUntil(2*time.Second, func() bool { return !panel.WindowState().Visible })
+	}
+	a.Post(func() { openAppSettings(scope) })
+	if got := a.Surface("title:" + settingsWindowTitle); got != settings {
+		t.Fatal("从启动器打开的设置应与宿主复用同一窗口")
+	}
+	panel.Find("id:launcher-section-title")
+	if got := panel.Find(query).Text; got != "" {
+		t.Fatalf("打开设置并隐藏启动器后，查询 = %q，期望清空", got)
+	}
+	panel.Find(result)
+}
+
+func TestApplicationsSearchableBeforeIconsLoad(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例在无头模式控制图标加载的完成时机")
+	}
+	const result = `role:option "Editor"`
+	const icon = result + " >> id:launcher-icon"
+	const imageURI = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j9ZkAAAAASUVORK5CYII="
+	releaseIcons := make(chan struct{})
+	host := New(nil, func(context.Context) ([]search.Entry, error) {
+		return []search.Entry{{ID: "editor", Title: "Editor"}, {ID: "editor-lite", Title: "Editor Lite"}}, nil
+	}, func(ctx context.Context, entries []search.Entry) []search.Entry {
+		select {
+		case <-releaseIcons:
+			// 图标阶段不能改写名称或目标，也不能让没有图标的条目消失。
+			return []search.Entry{{ID: entries[0].ID, Title: "Other name", IconDataURI: imageURI}}
+		case <-ctx.Done():
+			return entries
+		}
+	}, func(search.Entry) error { return nil }, nil)
+	a := nsgotest.StartApp(t, func(cx *core.Scope) { host.start(t.Context(), cx) }, testDesktopEnvironment())
+	panel := launcherPanel(t, a)
+	panel.Type("id:launcher-query", "editor")
+	if !panel.WaitFor(result, time.Second).Props.Selected {
+		t.Fatal("后台提取图标前，应用名称应已可搜索并选中")
+	}
+	if len(panel.Find(icon).Ops) == 0 {
+		t.Fatal("图标仍在加载时应使用内置图标")
+	}
+
+	close(releaseIcons)
+	panel.WaitUntil(time.Second, func() bool { return panel.Find(icon).Image.Source.URI == imageURI })
+	if !panel.Find(result).Props.Selected {
+		t.Fatal("补充图标不应重置当前结果的选择")
+	}
+	panel.Find(`role:option "Editor Lite"`)
+}
+
 func TestApplicationCancellationRequestsQuit(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("此用例观察无头应用的退出请求")
@@ -283,10 +494,44 @@ func TestApplicationCancellationRequestsQuit(t *testing.T) {
 	}
 }
 
+func TestApplicationCancellationStopsIconLoading(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例在无头模式控制图标加载的取消时机")
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	started := make(chan struct{})
+	stopped := make(chan error, 1)
+	host := New(nil, func(context.Context) ([]search.Entry, error) {
+		return []search.Entry{{ID: "editor", Title: "Editor"}}, nil
+	}, func(ctx context.Context, entries []search.Entry) []search.Entry {
+		close(started)
+		<-ctx.Done()
+		stopped <- ctx.Err()
+		return entries
+	}, nil, nil)
+	a := nsgotest.StartApp(t, func(cx *core.Scope) { host.start(ctx, cx) }, testDesktopEnvironment())
+	select {
+	case <-started:
+	case <-time.After(time.Second):
+		t.Fatal("图标加载未启动")
+	}
+	cancel()
+	a.WaitUntil(time.Second, func() bool { return a.Quits == 1 })
+	select {
+	case err := <-stopped:
+		if err != context.Canceled {
+			t.Fatalf("图标加载退出原因 = %v，期望 context.Canceled", err)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("应用退出未取消图标加载")
+	}
+}
+
 func startTestApp(t *testing.T, ctx context.Context, settings []search.Entry,
 	load func(context.Context) ([]search.Entry, error), opts ...nsgotest.Option) *nsgotest.App {
 	t.Helper()
-	host := New(settings, load, func(search.Entry) error { return nil },
+	host := New(settings, load, nil, func(search.Entry) error { return nil },
 		slog.New(slog.NewTextHandler(io.Discard, nil)))
 	return nsgotest.StartApp(t, func(cx *core.Scope) { host.start(ctx, cx) },
 		append(opts, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))...)

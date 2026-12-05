@@ -18,6 +18,8 @@ import (
 )
 
 const (
+	surfaceRoot   = "id:launcher-surface"
+	panelRoot     = "id:launcher-panel"
 	queryField    = "id:launcher-query"
 	resultList    = "id:launcher-results"
 	resultOptions = resultList + " >> role:option"
@@ -41,7 +43,7 @@ const (
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
 func TestViewFiltersAndResetsSelection(t *testing.T) {
-	app := startView(t, launcher.Options{Entries: toolEntries})
+	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	requireCompactView(t, app)
 	if app.Exists(brandMark) {
 		t.Fatal("未传入品牌标识时不应显示品牌图标")
@@ -54,32 +56,28 @@ func TestViewFiltersAndResetsSelection(t *testing.T) {
 	requireOptions(t, app, "Tool Alpha", "Tool Atlas", "Tool Beta")
 	requireSelected(t, app, "Tool Alpha")
 
+	// 左右方向键像 ZTools 一样逐项循环，焦点和查询文本都留在搜索框。
+	app.Key("Left")
+	requireSelected(t, app, "Tool Beta")
+	requireQuery(t, app, "tool")
+	app.Key("Right")
+	requireSelected(t, app, "Tool Alpha")
+	app.Key("Right")
+	requireSelected(t, app, "Tool Atlas")
+	app.Key("Left")
+	requireSelected(t, app, "Tool Alpha")
+
 	app.Key("Tab")
 	requireSelected(t, app, "Tool Atlas")
-	for _, key := range []string{"Left", "Right"} {
-		app.Key(key)
-		requireSelected(t, app, "Tool Atlas")
-		requireQuery(t, app, "tool")
-	}
 
 	// 原选中项仍匹配细化后的查询，验证回到首项并非因为旧选中项消失。
 	app.Type(queryField, " a")
 	requireOptions(t, app, "Tool Alpha", "Tool Atlas")
 	requireSelected(t, app, "Tool Alpha")
-
-	// 无头模型不实现方向键移动光标；原生用输入位置确认左右键确实留给搜索框。
-	if nsgotest.Target() == "windows" {
-		app.Key("Left")
-		app.Type(queryField, "x")
-		requireQuery(t, app, "tool xa")
-		app.Key("Right")
-		app.Type(queryField, "z")
-		requireQuery(t, app, "tool xaz")
-	}
 }
 
 func TestViewKeyboardNavigationWraps(t *testing.T) {
-	app := startView(t, launcher.Options{Entries: toolEntries})
+	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	app.Type(queryField, "tool")
 	requireSelected(t, app, "Tool Alpha")
 
@@ -104,7 +102,7 @@ func TestViewNativeHoverKeepsKeyboardHighlight(t *testing.T) {
 	if nsgotest.Target() != "windows" {
 		t.Skip("此用例依赖 Windows 原生鼠标事件")
 	}
-	app := startView(t, launcher.Options{Entries: toolEntries})
+	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	app.Type(queryField, "tool")
 	const beta = resultOptions + " Tool Beta"
 	requireCardInViewport(t, app.Find(beta), app.Find(resultList))
@@ -125,8 +123,19 @@ func TestViewNativeHoverKeepsKeyboardHighlight(t *testing.T) {
 
 func TestViewGridVerticalNavigation(t *testing.T) {
 	entries := gridEntries(20)
-	app := startView(t, launcher.Options{Entries: func() []search.Entry { return entries }})
+	app := startView(t, launcher.Options{Index: staticIndex(entries)})
 	app.Type(queryField, "grid")
+
+	// 左右方向键在可见项列表内首尾循环，折叠时可见范围只有前 18 项。
+	requireSelected(t, app, "Grid 01")
+	app.Key("Left")
+	requireSelected(t, app, "Grid 18")
+	app.Key("Right")
+	requireSelected(t, app, "Grid 01")
+	app.Key("Right")
+	requireSelected(t, app, "Grid 02")
+	app.Key("Left")
+	requireSelected(t, app, "Grid 01")
 
 	app.Key("Tab")
 	requireSelected(t, app, "Grid 02")
@@ -146,6 +155,10 @@ func TestViewGridVerticalNavigation(t *testing.T) {
 	requireSelected(t, app, "Grid 12")
 	app.Key("Down") // 第三行只有两项，第三列落到第二列。
 	requireSelected(t, app, "Grid 20")
+	app.Key("Right") // 末项继续向右循环到首项。
+	requireSelected(t, app, "Grid 01")
+	app.Key("Left")
+	requireSelected(t, app, "Grid 20")
 	app.Key("Down")
 	requireSelected(t, app, "Grid 02")
 	app.Key("Tab")
@@ -161,7 +174,7 @@ func TestViewSearchGridExpandsAndCollapses(t *testing.T) {
 	titles := entryTitles(entries)
 	var opened []string
 	app := startView(t, launcher.Options{
-		Entries: func() []search.Entry { return entries },
+		Index: staticIndex(entries),
 		Open: func(entry search.Entry) error {
 			opened = append(opened, entry.ID)
 			return nil
@@ -232,10 +245,12 @@ func TestViewSearchGridExpandsAndCollapses(t *testing.T) {
 }
 
 func TestViewGridFits720PointWorkArea(t *testing.T) {
-	const width, columns = 720, 8
+	// 工作区扣除两侧阴影留白后才得到视觉内容宽度，再据此计算列数。
+	const width, columns = 720, 7
+	visualWidth := width - 2*launcher.PanelShadowInset
 	entries := gridEntries(20)
 	// 显示器全幅与可用工作区不同，测试窗口按工作区宽度设置。
-	app := startView(t, launcher.Options{Entries: func() []search.Entry { return entries }},
+	app := startView(t, launcher.Options{Index: staticIndex(entries)},
 		nsgotest.Size(width, 600),
 		nsgotest.Environment(core.Environment{
 			OS: core.OSWindows, Idiom: core.IdiomDesktop, DisplayID: "test-display",
@@ -251,8 +266,12 @@ func TestViewGridFits720PointWorkArea(t *testing.T) {
 	app.Find(expandButton + ` >> text:"展开 (20)"`)
 	viewport := app.Find(resultList)
 	gridWidth, viewportWidth := app.Find(resultGrid).Bounds().Size.Width, viewport.Bounds().Size.Width
-	if math.Abs(float64(gridWidth-width)) > layoutTolerance || math.Abs(float64(viewportWidth-width)) > layoutTolerance {
-		t.Fatalf("网格和视口宽度 = %v、%v pt，期望均为 %d pt", gridWidth, viewportWidth, width)
+	if math.Abs(float64(gridWidth-visualWidth)) > layoutTolerance || math.Abs(float64(viewportWidth-visualWidth)) > layoutTolerance {
+		t.Fatalf("网格和视口宽度 = %v、%v pt，期望均为 %v pt", gridWidth, viewportWidth, visualWidth)
+	}
+	// 视觉内容加两侧留白正好占满工作区。
+	if got := app.Find(surfaceRoot).Bounds().Size.Width; math.Abs(float64(got-width)) > layoutTolerance {
+		t.Fatalf("含阴影留白的窗口宽度 = %v pt，期望 %v pt", got, width)
 	}
 	for _, card := range app.Query(resultOptions) {
 		requireCardInViewport(t, card, viewport)
@@ -264,7 +283,7 @@ func TestViewRecentGridResetsExpansionWhenReturningToSearch(t *testing.T) {
 	titles := entryTitles(entries)
 	var opened []string
 	app := startView(t, launcher.Options{
-		Entries: func() []search.Entry { return entries },
+		Index: staticIndex(entries),
 		Open: func(entry search.Entry) error {
 			opened = append(opened, entry.ID)
 			return nil
@@ -318,19 +337,102 @@ func TestViewShowsOptionalBrandBesideSearchField(t *testing.T) {
 	}
 }
 
-func TestViewKeepsKeyboardSelectionWhenIndexArrives(t *testing.T) {
-	var source *core.Signal[[]search.Entry]
+func TestViewPanelDrawsOutlineAndShadow(t *testing.T) {
+	app := startView(t, launcher.Options{})
+	panel := app.Find(panelRoot)
+	surface := app.Find(surfaceRoot)
+	if panel.Style.Outline.Width <= 0 || panel.Style.Outline.Color == 0 {
+		t.Fatalf("视觉卡片应有可见描边：%+v", panel.Style.Outline)
+	}
+	if panel.Style.Effects == nil || len(panel.Style.Effects.Shadows) == 0 {
+		t.Fatal("透明窗口内应绘制卡片阴影")
+	}
+	shadow := panel.Style.Effects.Shadows[0]
+	if shadow.Blur <= 0 || shadow.Color == 0 {
+		t.Fatalf("卡片阴影应有模糊半径和颜色：%+v", shadow)
+	}
+
+	// 视觉内容保持设计宽度，增加的只是容纳阴影的透明窗口留白。
+	if got := panel.Bounds().Size.Width; math.Abs(float64(got-launcher.PanelWidth)) > layoutTolerance {
+		t.Fatalf("视觉卡片宽度 = %v pt，期望 %v pt", got, launcher.PanelWidth)
+	}
+	pb, sb := panel.Bounds(), surface.Bounds()
+	if math.Abs(float64(sb.Size.Width-launcher.PanelOuterWidth)) > layoutTolerance {
+		t.Fatalf("含阴影留白的窗口宽度 = %v pt，期望 %v pt", sb.Size.Width, launcher.PanelOuterWidth)
+	}
+	inset := float64(launcher.PanelShadowInset)
+	if math.Abs(float64(pb.Origin.X-sb.Origin.X)-inset) > layoutTolerance ||
+		math.Abs(float64(pb.Origin.Y-sb.Origin.Y)-inset) > layoutTolerance {
+		t.Fatalf("卡片应距窗口边缘留出阴影空间：卡片 %v，窗口 %v", pb, sb)
+	}
+}
+
+func TestViewHideClearsQueryKeepsRecent(t *testing.T) {
+	var visible *core.Signal[bool]
 	var opened []string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		source = core.NewSignalFunc(cx, toolEntries(), nil)
+		visible = core.NewSignal(cx, true)
 		return launcher.View(cx, launcher.Options{
-			Entries: source.Get,
+			Index:         staticIndex(toolEntries()),
+			WindowVisible: visible.Get,
 			Open: func(entry search.Entry) error {
 				opened = append(opened, entry.ID)
 				return nil
 			},
 		})
-	}, nsgotest.Size(800, 360), nsgotest.Environment(core.Environment{
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop,
+	}))
+
+	app.Type(queryField, "tool")
+	app.Press(resultOptions + " Tool Atlas")
+	if !slices.Equal(opened, []string{"atlas"}) {
+		t.Fatalf("打开结果 = %q，期望 [atlas]", opened)
+	}
+	if text := app.Find(queryField).Text; text != "tool" {
+		t.Fatalf("隐藏前查询 = %q，期望 tool", text)
+	}
+
+	// 模拟宿主的真实可见状态在成功后隐藏：只清空本次输入，不删除最近使用。
+	app.Post(func() { visible.Set(false) })
+	app.Settle()
+	if got := app.Find(queryField).Text; got != "" {
+		t.Fatalf("隐藏后查询 = %q，期望为空", got)
+	}
+	requireSection(t, app, "最近使用")
+	requireOptions(t, app, "Tool Atlas")
+	requireSelected(t, app, "Tool Atlas")
+
+	// 再次唤起仍为空查询，最近使用完整保留。
+	app.Post(func() { visible.Set(true) })
+	app.Settle()
+	requireQuery(t, app, "")
+	requireSection(t, app, "最近使用")
+	requireOptions(t, app, "Tool Atlas")
+
+	// 带着输入隐藏同样清空，但最近使用不变。
+	app.Type(queryField, "tool")
+	app.Post(func() { visible.Set(false) })
+	app.Settle()
+	if got := app.Find(queryField).Text; got != "" {
+		t.Fatalf("带输入隐藏后查询 = %q，期望为空", got)
+	}
+	requireOptions(t, app, "Tool Atlas")
+}
+
+func TestViewKeepsKeyboardSelectionWhenIndexArrives(t *testing.T) {
+	var source *core.Signal[*search.Index]
+	var opened []string
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		source = core.NewSignal(cx, search.NewIndex(toolEntries()))
+		return launcher.View(cx, launcher.Options{
+			Index: source.Get,
+			Open: func(entry search.Entry) error {
+				opened = append(opened, entry.ID)
+				return nil
+			},
+		})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
 		OS: core.OSWindows, Idiom: core.IdiomDesktop,
 	}))
 	app.Type(queryField, "tool")
@@ -339,7 +441,7 @@ func TestViewKeepsKeyboardSelectionWhenIndexArrives(t *testing.T) {
 
 	// 新的精确匹配会改变顺序，但不能让 Enter 打开另一条结果。
 	app.Post(func() {
-		source.Set(append(toolEntries(), search.Entry{ID: "tool", Title: "Tool"}))
+		source.Set(search.NewIndex(append(toolEntries(), search.Entry{ID: "tool", Title: "Tool"})))
 	})
 	app.WaitUntil(time.Second, func() bool { return len(app.Query(resultOptions)) == 4 })
 	requireOptions(t, app, "Tool", "Tool Alpha", "Tool Atlas", "Tool Beta")
@@ -352,18 +454,18 @@ func TestViewKeepsKeyboardSelectionWhenIndexArrives(t *testing.T) {
 
 func TestViewSelectsFirstWhenIndexMovesSelectionOutsideCollapsedGrid(t *testing.T) {
 	entries := gridEntries(collapsed)
-	var source *core.Signal[[]search.Entry]
+	var source *core.Signal[*search.Index]
 	var opened []string
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		source = core.NewSignalFunc(cx, entries, nil)
+		source = core.NewSignal(cx, search.NewIndex(entries))
 		return launcher.View(cx, launcher.Options{
-			Entries: source.Get,
+			Index: source.Get,
 			Open: func(entry search.Entry) error {
 				opened = append(opened, entry.ID)
 				return nil
 			},
 		})
-	}, nsgotest.Size(800, 360), nsgotest.Environment(core.Environment{
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
 		OS: core.OSWindows, Idiom: core.IdiomDesktop,
 	}))
 	app.Type(queryField, "grid")
@@ -373,7 +475,7 @@ func TestViewSelectsFirstWhenIndexMovesSelectionOutsideCollapsedGrid(t *testing.
 	// 新的精确匹配挤到首位，原选中项被移到折叠范围之外。
 	app.Post(func() {
 		next := append(slices.Clone(entries), search.Entry{ID: "grid", Title: "Grid"})
-		source.Set(next)
+		source.Set(search.NewIndex(next))
 	})
 	app.WaitFor(expandButton, time.Second)
 	if app.Exists(resultOptions + " Grid 18") {
@@ -400,7 +502,7 @@ func TestViewOpensSelectionAndShowsRecent(t *testing.T) {
 	var opened []string
 	hidden := 0
 	app := startView(t, launcher.Options{
-		Entries: toolEntries,
+		Index: staticIndex(toolEntries()),
 		Open: func(entry search.Entry) error {
 			opened = append(opened, entry.ID)
 			return nil
@@ -470,21 +572,23 @@ func TestViewEscapeClearsWhitespaceBeforeHiding(t *testing.T) {
 
 func TestViewOpenFailureDoesNotAddRecent(t *testing.T) {
 	const target = `C:\fixtures\private-launch-target.exe`
-	var calls int
+	var calls, hidden int
 	app := startView(t, launcher.Options{
-		Entries: func() []search.Entry {
-			return []search.Entry{{ID: "missing", Title: "Missing Tool", Target: target}}
-		},
+		Index: staticIndex([]search.Entry{{ID: "missing", Title: "Missing Tool", Target: target}}),
 		Open: func(search.Entry) error {
 			calls++
 			return errors.New("cannot open " + target)
 		},
+		Hide: func() { hidden++ },
 	})
 
 	app.Type(queryField, "missing")
 	app.Key("Enter")
 	if calls != 1 {
 		t.Fatalf("Open calls for a failing entry = %d, want 1", calls)
+	}
+	if hidden != 0 {
+		t.Fatalf("打开失败不应隐藏启动器，Hide 被调用 %d 次", hidden)
 	}
 	app.Find(openError + ` >> text:"打开失败，请稍后重试"`)
 	if app.Exists("text:private-launch-target.exe") {
@@ -511,12 +615,12 @@ func TestViewOpenFailureKeepsLastCardInViewport(t *testing.T) {
 	last := entries[len(entries)-1]
 	var opened []string
 	app := startView(t, launcher.Options{
-		Entries: func() []search.Entry { return entries },
+		Index: staticIndex(entries),
 		Open: func(entry search.Entry) error {
 			opened = append(opened, entry.ID)
 			return errors.New("打开入口失败")
 		},
-	}, nsgotest.Size(800, 600))
+	}, nsgotest.Size(launcher.PanelOuterWidth, 600))
 	app.Type(queryField, "grid")
 	app.Press(expandButton)
 	requireSelected(t, app, "Grid 01")
@@ -549,12 +653,18 @@ func TestViewOpenFailureKeepsLastCardInViewport(t *testing.T) {
 func startView(t *testing.T, opts launcher.Options, testOptions ...nsgotest.Option) *nsgotest.App {
 	t.Helper()
 	// 同一组用例可无头运行，也可由 NSGo 挂载到 Windows 原生测试窗口。
-	defaults := []nsgotest.Option{nsgotest.Size(800, 360), nsgotest.Environment(core.Environment{
+	defaults := []nsgotest.Option{nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
 		OS: core.OSWindows, Idiom: core.IdiomDesktop,
 	})}
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return launcher.View(cx, opts)
 	}, append(defaults, testOptions...)...)
+}
+
+// staticIndex 为固定测试数据只建立一次索引。
+func staticIndex(entries []search.Entry) func() *search.Index {
+	index := search.NewIndex(entries)
+	return func() *search.Index { return index }
 }
 
 func toolEntries() []search.Entry {

@@ -1,0 +1,14 @@
+pinyin_data.txt 由 Unicode 17.0.0 Unihan 数据库的 kMandarin 字段生成。
+
+数据来源:
+https://www.unicode.org/Public/17.0.0/ucd/Unihan.zip
+固定成员: Unihan_Readings.txt
+
+Copyright © 2025 Unicode, Inc. Unicode and the Unicode Logo are registered
+trademarks of Unicode, Inc. in the U.S. and other countries.
+
+许可证: Unicode License V3，原文见同目录 LICENSE-UNICODE.txt。
+
+数据仅包含字符到主读音的映射。多音字只取 kMandarin 的第一个读音；
+读音已去除声调，ü 记作 v；不包含释义、变体或其他 Unihan 字段。
+生成命令与复现步骤见 gen_pinyin.go。

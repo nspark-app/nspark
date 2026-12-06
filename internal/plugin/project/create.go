@@ -1,0 +1,319 @@
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+// tsxFormat 是最小原生 TSX 界面模板，不调用任何宿主敏感能力。
+//
+// 显示名称通过 %s 注入为 JavaScript 字符串常量，避免把调用方文本直接拼进
+// JSX 文本节点而产生标签或实体歧义。
+const tsxFormat = `import { mount, Text, View } from "nsgo";
+
+const pluginName = %s;
+
+// 最小原生 TSX 界面：只渲染插件名称，不调用宿主敏感能力。
+function App() {
+  return (
+    <View class="flex-1 gap-3 p-4">
+      <Text>{pluginName}</Text>
+    </View>
+  );
+}
+
+mount(App);
+`
+
+// gitignoreTemplate 只忽略本项目生成物和本地缓存，不修改宿主仓库规则。
+const gitignoreTemplate = `# 本地生成的插件包
+*.nspark
+# 构建与临时产物
+dist/
+nspark-pack-*/
+# 本地缓存与依赖
+.nspark-cache/
+node_modules/
+`
+
+// readmeFormat 说明本地命令与当前未实现边界。
+//
+// 按参数顺序：显示名称、Host API、pack/check/test-install 三个命令的版本。
+const readmeFormat = `# %s
+
+NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
+
+## 文件
+
+- manifest.json：插件清单，entry 为 bundle.js，默认不申请 capability。
+- src/main.tsx：最小原生 TSX 界面源码。
+- bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
+
+## 本地命令
+
+    nspark-dev pack -host-api %d -nsgo 0.5.0 -output <package>.nspark .
+    nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspark
+    nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspark
+
+需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被
+pack 自动收集。
+
+## 当前边界
+
+- 本模板不申请任何能力，也不包含敏感 API 示例。
+- pack 只编译 -source 指定的源入口（默认 src/main.tsx），并显式收集图标与
+  -resource 资源；manifest.json 的 entry 是编译后输出文件名，不是编译源。
+  不会默认打包整个项目、.git 或 .env，但不会识别资源中隐藏的所有秘密。
+- 不执行插件、bundle 或辅助程序，不签名，不生成 manifest.files 或哈希表。
+- TSX 编译通过不等于原生界面运行通过；安装、加载和窗口行为由后续运行模块
+  验收。Host API 数值是调用方选择的开发校验值，不表示宿主已发布该版本。
+`
+
+// Create 在不存在的新目录中创建最小 NSpark 插件项目。
+//
+// 父目录必须已经存在且不是链接，目标即使为空也拒绝覆盖。创建、检查与失败
+// 清理都约束在已打开的父 os.Root 内：目录通过父根独占创建，文件通过子根的
+// O_EXCL 写入；成功后关闭句柄。失败或取消只删除本次独占创建的子目录，清理
+// 失败会与原始错误一起返回。
+//
+// 返回的清单来自 manifest.Parse 的独立解析结果，失败不返回成功清单。
+func Create(ctx context.Context, directory string, options CreateOptions) (_ manifest.Manifest, retErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return manifest.Manifest{}, err
+	}
+
+	target, err := cleanCreateTarget(directory)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	data, parsed, err := createManifest(options)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+
+	parent := filepath.Dir(target)
+	name := filepath.Base(target)
+	// 显式父目录必须存在且不是链接；中间祖先也不得是链接。
+	if err := requireExistingDir(parent); err != nil {
+		return manifest.Manifest{}, err
+	}
+	if err := requireNoLinkComponents(parent); err != nil {
+		return manifest.Manifest{}, fmt.Errorf("%w: parent %q: %w", ErrInvalidTarget, parent, err)
+	}
+	if err := ctx.Err(); err != nil {
+		return manifest.Manifest{}, err
+	}
+
+	// 创建、检查与失败清理都约束在这个已打开的父根内。
+	parentRoot, err := os.OpenRoot(parent)
+	if err != nil {
+		return manifest.Manifest{}, fmt.Errorf("%w: open parent %q: %w", ErrInvalidTarget, parent, err)
+	}
+	parentClosed := false
+	defer func() {
+		if parentClosed {
+			return
+		}
+		if closeErr := parentRoot.Close(); closeErr != nil {
+			retErr = errors.Join(retErr,
+				fmt.Errorf("%w: close parent %q: %w", ErrCleanup, parent, closeErr))
+		}
+	}()
+
+	// 目标已存在（即使为空目录或链接）一律拒绝，不覆盖或接管。
+	if _, statErr := parentRoot.Lstat(name); statErr == nil {
+		return manifest.Manifest{}, fmt.Errorf("%w: %q", ErrTargetExists, target)
+	} else if !errors.Is(statErr, fs.ErrNotExist) {
+		return manifest.Manifest{}, fmt.Errorf("%w: stat %q: %w", ErrInvalidTarget, target, statErr)
+	}
+	if err := parentRoot.Mkdir(name, 0o755); err != nil {
+		if errors.Is(err, fs.ErrExist) {
+			return manifest.Manifest{}, fmt.Errorf("%w: %q", ErrTargetExists, target)
+		}
+
+		return manifest.Manifest{}, fmt.Errorf("%w: create %q: %w", ErrInvalidTarget, target, err)
+	}
+
+	// 从这里开始，任何失败或取消都只回收本次在父根内独占创建的子目录。
+	success := false
+	defer func() {
+		if success {
+			return
+		}
+		if cleanupErr := parentRoot.RemoveAll(name); cleanupErr != nil {
+			retErr = errors.Join(retErr,
+				fmt.Errorf("%w: remove %q: %w", ErrCleanup, target, cleanupErr))
+		}
+	}()
+
+	root, err := parentRoot.OpenRoot(name)
+	if err != nil {
+		return manifest.Manifest{}, fmt.Errorf("%w: open project root: %w", ErrInvalidTarget, err)
+	}
+	rootClosed := false
+	defer func() {
+		if rootClosed {
+			return
+		}
+		if closeErr := root.Close(); closeErr != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("%w: close project root: %w", ErrCleanup, closeErr))
+		}
+	}()
+
+	if err := writeProject(root, data, options); err != nil {
+		return manifest.Manifest{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return manifest.Manifest{}, err
+	}
+
+	// 先显式关闭本次句柄，再宣告成功；关闭失败仍按失败清理新目录。
+	closeErr := root.Close()
+	rootClosed = true
+	if closeErr != nil {
+		return manifest.Manifest{}, fmt.Errorf("%w: close project root: %w", ErrCleanup, closeErr)
+	}
+	success = true
+
+	return parsed.Clone(), nil
+}
+
+// cleanCreateTarget 校验并返回目标目录的绝对清洁路径。
+func cleanCreateTarget(directory string) (string, error) {
+	if strings.TrimSpace(directory) == "" {
+		return "", fmt.Errorf("%w: directory is empty", ErrInvalidTarget)
+	}
+
+	clean := filepath.Clean(directory)
+	if clean == "." || clean == string(filepath.Separator) {
+		return "", fmt.Errorf("%w: %q is not a new child directory", ErrInvalidTarget, directory)
+	}
+
+	abs, err := filepath.Abs(clean)
+	if err != nil {
+		return "", fmt.Errorf("%w: %q: %w", ErrInvalidTarget, directory, err)
+	}
+	// 卷根没有可独占创建的子目录名。
+	if filepath.Dir(abs) == abs {
+		return "", fmt.Errorf("%w: %q is not a new child directory", ErrInvalidTarget, directory)
+	}
+
+	return abs, nil
+}
+
+// requireExistingDir 确认路径是已存在的普通目录，不接受符号链接。
+func requireExistingDir(path string) error {
+	info, err := os.Lstat(path)
+	if err != nil {
+		return fmt.Errorf("%w: parent %q: %w", ErrInvalidTarget, path, err)
+	}
+	if isLinkOrReparse(info) || !info.IsDir() {
+		return fmt.Errorf("%w: parent %q must be a directory, not a link or file", ErrInvalidTarget, path)
+	}
+
+	return nil
+}
+
+// writeProject 在新建根内写入模板文件。
+func writeProject(root *os.Root, manifestData []byte, options CreateOptions) error {
+	if err := root.Mkdir("src", 0o755); err != nil {
+		return fmt.Errorf("%w: create src directory: %w", ErrInvalidTarget, err)
+	}
+
+	readme := fmt.Sprintf(readmeFormat,
+		options.Name,
+		options.HostAPIVersion,
+		options.HostAPIVersion,
+		options.HostAPIVersion,
+		options.HostAPIVersion,
+	)
+
+	// 使用 JSON 字符串字面量而不是 Go 的 strconv.Quote：JSON 转义同时是
+	// JavaScript 兼容的，控制字符、引号、反斜杠与非 BMP 字符都能保持原值。
+	nameLiteral, err := json.Marshal(options.Name)
+	if err != nil {
+		return fmt.Errorf("%w: encode plugin name: %w", ErrInvalidOptions, err)
+	}
+	tsx := fmt.Sprintf(tsxFormat, nameLiteral)
+	files := []struct {
+		name string
+		data []byte
+	}{
+		{manifest.Filename, manifestData},
+		{"src/main.tsx", []byte(tsx)},
+		{"README.md", []byte(readme)},
+		{".gitignore", []byte(gitignoreTemplate)},
+	}
+	for _, file := range files {
+		if err := writeExclusiveFile(root, file.name, file.data); err != nil {
+			return err
+		}
+	}
+
+	return nil
+}
+
+// writeExclusiveFile 在根内以独占方式写入普通文件，并在关闭前 Sync。
+func writeExclusiveFile(root *os.Root, logical string, data []byte) error {
+	local, err := filepath.Localize(logical)
+	if err != nil {
+		return fmt.Errorf("%w: %q: %w", ErrInvalidTarget, logical, err)
+	}
+	if !filepath.IsLocal(local) {
+		return fmt.Errorf("%w: %q is not local", ErrInvalidTarget, logical)
+	}
+
+	file, err := root.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
+	if err != nil {
+		return fmt.Errorf("%w: create %q: %w", ErrInvalidTarget, logical, err)
+	}
+	written, writeErr := file.Write(data)
+	if writeErr == nil && written != len(data) {
+		writeErr = io.ErrShortWrite
+	}
+	syncErr := file.Sync()
+	closeErr := file.Close()
+
+	return errors.Join(writeErr, syncErr, closeErr)
+}
+
+// removeCreatedDir 删除本次独占创建的项目目录。
+func removeCreatedDir(dir string) error {
+	if err := os.RemoveAll(dir); err != nil {
+		return fmt.Errorf("%w: remove %q: %w", ErrCleanup, dir, err)
+	}
+
+	return nil
+}
+
+// marshalManifest 生成带缩进的清单 JSON；解析仍由 manifest.Parse 负责。
+func marshalManifest(m manifest.Manifest) ([]byte, error) {
+	data, err := json.MarshalIndent(m, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+
+	return append(data, '\n'), nil
+}
+
+// fmtUnsupportedNSGo 统一报告不支持的编译器版本。
+func fmtUnsupportedNSGo(version string) error {
+	return fmt.Errorf("%w: got %q, want %q", ErrUnsupportedNSGo, version, SupportedNSGoVersion)
+}
+
+// fmtInvalidOptions 把清单结构错误归入创建参数类别，同时保留原始错误链。
+func fmtInvalidOptions(err error) error {
+	return fmt.Errorf("%w: %w", ErrInvalidOptions, err)
+}

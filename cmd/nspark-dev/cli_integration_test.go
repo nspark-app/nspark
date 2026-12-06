@@ -1,0 +1,273 @@
+//go:build integration
+
+package main
+
+import (
+	"archive/zip"
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/plugin/project"
+)
+
+// runCLI 在同进程内驱动真实命令分发，返回退出码与捕获的 stdout/stderr。
+//
+// 测试只构造临时目录和读取生成物，不执行插件、bundle 或 GUI。
+func runCLI(t *testing.T, args ...string) (int, string, string) {
+	t.Helper()
+
+	var stdout, stderr bytes.Buffer
+	code := run(context.Background(), args, &stdout, &stderr)
+
+	return code, stdout.String(), stderr.String()
+}
+
+// readCLIFile 读取文件并返回文本。
+func readCLIFile(t *testing.T, filename string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(filename)
+	if err != nil {
+		t.Fatalf("ReadFile(%q) error = %v", filename, err)
+	}
+
+	return string(data)
+}
+
+// cliZipMembers 读取 ZIP 全部普通成员内容。
+func cliZipMembers(t *testing.T, filename string) map[string]string {
+	t.Helper()
+
+	reader, err := zip.OpenReader(filename)
+	if err != nil {
+		t.Fatalf("zip.OpenReader(%q) error = %v", filename, err)
+	}
+	defer func() {
+		if err := reader.Close(); err != nil {
+			t.Errorf("zip.Close() error = %v", err)
+		}
+	}()
+
+	members := make(map[string]string)
+	for _, file := range reader.File {
+		if file.FileInfo().IsDir() {
+			continue
+		}
+		body, err := file.Open()
+		if err != nil {
+			t.Fatalf("open ZIP member %q error = %v", file.Name, err)
+		}
+		data, readErr := io.ReadAll(body)
+		closeErr := body.Close()
+		if readErr != nil || closeErr != nil {
+			t.Fatalf("read ZIP member %q error = %v", file.Name, errors.Join(readErr, closeErr))
+		}
+		members[file.Name] = string(data)
+	}
+
+	return members
+}
+
+// assertNoPackStaging 确认输出父目录只留下调用方可见的输出。
+func assertNoPackStaging(t *testing.T, dir string) {
+	t.Helper()
+
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatalf("ReadDir(%q) error = %v", dir, err)
+	}
+	for _, entry := range entries {
+		if strings.HasPrefix(entry.Name(), "nspark-pack-") || strings.HasPrefix(entry.Name(), "nspark-install-") {
+			t.Fatalf("暂存目录 %q 未清理", entry.Name())
+		}
+	}
+}
+
+// TestCLIChainCreatePackCheckTestInstall 用真实文件系统与编译链路驱动
+// create → pack → check → test-install。
+//
+// 断言生成清单、编译入口、源树不变与正式校验通过；TSX 编译成功不等于
+// 原生 UI 运行成功，本测试不启动任何窗口或插件。
+func TestCLIChainCreatePackCheckTestInstall(t *testing.T) {
+	base := t.TempDir()
+	projectDir := filepath.Join(base, "minimal")
+	outputDir := filepath.Join(base, "out")
+	if err := os.Mkdir(outputDir, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q) error = %v", outputDir, err)
+	}
+	output := filepath.Join(outputDir, "minimal.nspark")
+
+	code, stdout, stderr := runCLI(t, "create",
+		"-id", "dev.example.cli", "-name", "CLI 示例", "-host-api", "1", "-nsgo", "0.5.0", projectDir)
+	if code != exitOK {
+		t.Fatalf("create = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "已创建插件项目") || stderr != "" {
+		t.Fatalf("create output = %q / %q", stdout, stderr)
+	}
+
+	manifestData, err := os.ReadFile(filepath.Join(projectDir, manifest.Filename))
+	if err != nil {
+		t.Fatalf("ReadFile(manifest) error = %v", err)
+	}
+	created, err := manifest.Parse(manifestData)
+	if err != nil {
+		t.Fatalf("Parse(manifest) error = %v", err)
+	}
+	if created.ID != "dev.example.cli" || created.Runtime.NSGo != project.SupportedNSGoVersion {
+		t.Fatalf("created manifest = %+v", created)
+	}
+	if len(created.Capabilities) != 0 {
+		t.Fatalf("created capabilities = %v, want empty", created.Capabilities)
+	}
+
+	sourceBefore := readCLIFile(t, filepath.Join(projectDir, "src", "main.tsx"))
+
+	code, stdout, stderr = runCLI(t, "pack",
+		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir)
+	if code != exitOK {
+		t.Fatalf("pack = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
+	}
+	if !strings.Contains(stdout, "已打包插件包") || stderr != "" {
+		t.Fatalf("pack output = %q / %q", stdout, stderr)
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatalf("output package missing: %v", err)
+	}
+	assertNoPackStaging(t, outputDir)
+
+	// 打包不得把生成 bundle 写回源目录，也不得改动源文件。
+	if _, err := os.Lstat(filepath.Join(projectDir, filepath.FromSlash(created.Entry))); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("pack wrote %q into source tree: %v", created.Entry, err)
+	}
+	if got := readCLIFile(t, filepath.Join(projectDir, "src", "main.tsx")); got != sourceBefore {
+		t.Fatal("pack modified src/main.tsx")
+	}
+
+	members := cliZipMembers(t, output)
+	bundle, ok := members[created.Entry]
+	if !ok {
+		t.Fatalf("package missing entry %q; members = %v", created.Entry, members)
+	}
+	if !strings.Contains(bundle, `__require("nsgo")`) {
+		t.Fatalf("compiled bundle missing nsgo runtime import")
+	}
+	if _, ok := members[manifest.Filename]; !ok {
+		t.Fatalf("package missing %s", manifest.Filename)
+	}
+
+	// 只读取包并做结构与兼容性检查，不执行其中任何内容。
+	code, stdout, stderr = runCLI(t, "check", "-host-api", "1", "-nsgo", "0.5.0", output)
+	if code != exitOK || !strings.Contains(stdout, "校验通过") {
+		t.Fatalf("check = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	code, stdout, stderr = runCLI(t, "test-install", "-host-api", "1", "-nsgo", "0.5.0", output)
+	if code != exitOK || !strings.Contains(stdout, "安装演练通过") {
+		t.Fatalf("test-install = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+// TestCLICreateInvalidParametersHaveNoSideEffects 验证真实参数校验在创建前拒绝。
+func TestCLICreateInvalidParametersHaveNoSideEffects(t *testing.T) {
+	tests := []struct {
+		name  string
+		extra []string
+	}{
+		{name: "旧 nsgo 版本", extra: []string{"-nsgo", "0.4.0"}},
+		{name: "非法插件版本", extra: []string{"-version", "1.0"}},
+		{name: "非法插件 ID", extra: []string{"-id", "Invalid"}},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "minimal")
+			args := []string{"create",
+				"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0"}
+			args = append(args, tt.extra...)
+			args = append(args, dir)
+
+			code, stdout, stderr := runCLI(t, args...)
+			if code != exitUsage {
+				t.Fatalf("create = %d, want %d; stdout=%q stderr=%q", code, exitUsage, stdout, stderr)
+			}
+			if stdout != "" {
+				t.Fatalf("stdout = %q, want empty", stdout)
+			}
+			if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("无效参数创建了目录 %q: %v", dir, err)
+			}
+		})
+	}
+}
+
+// TestCLIPackBrokenTSXLeavesNoOutput 验证真实编译器拒绝语法错误且不发布输出。
+func TestCLIPackBrokenTSXLeavesNoOutput(t *testing.T) {
+	base := t.TempDir()
+	projectDir := filepath.Join(base, "minimal")
+	outputDir := filepath.Join(base, "out")
+	if err := os.Mkdir(outputDir, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q) error = %v", outputDir, err)
+	}
+
+	code, _, stderr := runCLI(t, "create",
+		"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0", projectDir)
+	if code != exitOK {
+		t.Fatalf("create = %d; stderr=%q", code, stderr)
+	}
+	if err := os.WriteFile(filepath.Join(projectDir, "src", "main.tsx"), []byte("function broken( {\n"), 0o644); err != nil {
+		t.Fatalf("WriteFile(main.tsx) error = %v", err)
+	}
+
+	output := filepath.Join(outputDir, "broken.nspark")
+	code, stdout, stderr := runCLI(t, "pack",
+		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir)
+	if code != exitFailure {
+		t.Fatalf("pack = %d, want %d; stdout=%q stderr=%q", code, exitFailure, stdout, stderr)
+	}
+	if stdout != "" {
+		t.Fatalf("stdout = %q, want empty", stdout)
+	}
+	if _, err := os.Lstat(output); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("编译失败仍生成了输出 %q: %v", output, err)
+	}
+	assertNoPackStaging(t, outputDir)
+}
+
+// TestCLIPackWriterFailureKeepsOutput 验证真实打包后 stdout 写入失败仍返回 1，
+// 并如实说明包文件可能已经生成。
+func TestCLIPackWriterFailureKeepsOutput(t *testing.T) {
+	base := t.TempDir()
+	projectDir := filepath.Join(base, "minimal")
+	outputDir := filepath.Join(base, "out")
+	if err := os.Mkdir(outputDir, 0o755); err != nil {
+		t.Fatalf("Mkdir(%q) error = %v", outputDir, err)
+	}
+
+	code, _, stderr := runCLI(t, "create",
+		"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0", projectDir)
+	if code != exitOK {
+		t.Fatalf("create = %d; stderr=%q", code, stderr)
+	}
+
+	output := filepath.Join(outputDir, "minimal.nspark")
+	var writeStderr bytes.Buffer
+	code = runPackWith(context.Background(), []string{
+		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir,
+	}, project.Pack, failingWriter{}, &writeStderr)
+	if code != exitFailure {
+		t.Fatalf("pack = %d, want %d", code, exitFailure)
+	}
+	if _, err := os.Stat(output); err != nil {
+		t.Fatalf("包已生成但输出失败时未保留: %v", err)
+	}
+	if !strings.Contains(writeStderr.String(), "可能已经生成") {
+		t.Fatalf("stderr = %q, want side-effect notice", writeStderr.String())
+	}
+}

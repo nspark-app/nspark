@@ -1,0 +1,307 @@
+package project
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+// TestCreateWritesMinimalProject 验证生成目录包含最小合法项目与空能力清单。
+func TestCreateWritesMinimalProject(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "minimal")
+
+	m, err := Create(context.Background(), dir, testCreateOptions())
+	if err != nil {
+		t.Fatalf("Create() error = %v", err)
+	}
+	if m.Format != manifest.Format || m.Target != manifest.Target {
+		t.Fatalf("manifest identity = %q/%q", m.Format, m.Target)
+	}
+	if m.ID != testCreateOptions().ID || m.Name != testCreateOptions().Name || m.Version != testCreateOptions().Version {
+		t.Fatalf("manifest metadata = %+v", m)
+	}
+	if m.Entry != defaultEntry {
+		t.Fatalf("Entry = %q, want %q", m.Entry, defaultEntry)
+	}
+	if m.Icon != "" {
+		t.Fatalf("Icon = %q, want empty", m.Icon)
+	}
+	if len(m.Capabilities) != 0 {
+		t.Fatalf("Capabilities = %v, want empty", m.Capabilities)
+	}
+	if m.Runtime.NSGo != SupportedNSGoVersion {
+		t.Fatalf("Runtime.NSGo = %q, want %q", m.Runtime.NSGo, SupportedNSGoVersion)
+	}
+
+	// 磁盘上的清单必须再次通过严格解析。
+	data, err := os.ReadFile(filepath.Join(dir, manifest.Filename))
+	if err != nil {
+		t.Fatalf("ReadFile(manifest) error = %v", err)
+	}
+	parsed, err := manifest.Parse(data)
+	if err != nil {
+		t.Fatalf("Parse(manifest) error = %v", err)
+	}
+	if parsed.ID != m.ID || parsed.Entry != m.Entry {
+		t.Fatalf("parsed manifest = %+v, want %+v", parsed, m)
+	}
+
+	tsx, err := os.ReadFile(filepath.Join(dir, "src", "main.tsx"))
+	if err != nil {
+		t.Fatalf("ReadFile(src/main.tsx) error = %v", err)
+	}
+	if !strings.Contains(string(tsx), "mount(App)") {
+		t.Fatalf("src/main.tsx missing mount call:\n%s", tsx)
+	}
+	if !strings.Contains(string(tsx), `const pluginName = "示例插件";`) {
+		t.Fatalf("src/main.tsx missing plugin name:\n%s", tsx)
+	}
+
+	readme, err := os.ReadFile(filepath.Join(dir, "README.md"))
+	if err != nil {
+		t.Fatalf("ReadFile(README.md) error = %v", err)
+	}
+	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion} {
+		if !strings.Contains(string(readme), want) {
+			t.Fatalf("README.md missing %q:\n%s", want, readme)
+		}
+	}
+
+	gitignore, err := os.ReadFile(filepath.Join(dir, ".gitignore"))
+	if err != nil {
+		t.Fatalf("ReadFile(.gitignore) error = %v", err)
+	}
+	for _, want := range []string{"*.nspark", "dist/", ".nspark-cache/"} {
+		if !strings.Contains(string(gitignore), want) {
+			t.Fatalf(".gitignore missing %q:\n%s", want, gitignore)
+		}
+	}
+
+	// 只生成约定文件，不额外创建图标或构建产物。
+	var names []string
+	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
+		if walkErr != nil {
+			return walkErr
+		}
+		rel, err := filepath.Rel(dir, path)
+		if err != nil {
+			return err
+		}
+		names = append(names, filepath.ToSlash(rel))
+
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkDir() error = %v", err)
+	}
+	sort.Strings(names)
+	want := []string{".", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx"}
+	if strings.Join(names, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("project files = %v, want %v", names, want)
+	}
+}
+
+// TestCreateNameLiteralRoundTrips 验证生成的 pluginName 字面量是 JSON/JS
+// 兼容字符串，控制字符、引号、反斜杠、非 BMP 与标签实体文本都保持原值。
+func TestCreateNameLiteralRoundTrips(t *testing.T) {
+	names := []string{
+		`plain`,
+		`quote"name`,
+		`back\slash`,
+		"control\x07name",
+		"tab\tnewline\nname",
+		"非BMP:\U0001D173",
+		`<tag attr="x">&entity;</tag>`,
+		"A\x07B",
+		"A\U0001D173B",
+	}
+
+	for i, name := range names {
+		t.Run(fmt.Sprintf("case-%d", i), func(t *testing.T) {
+			dir := filepath.Join(t.TempDir(), "minimal")
+			options := testCreateOptions()
+			options.Name = name
+			if _, err := Create(context.Background(), dir, options); err != nil {
+				t.Fatalf("Create(name=%q) error = %v", name, err)
+			}
+
+			tsx, err := os.ReadFile(filepath.Join(dir, "src", "main.tsx"))
+			if err != nil {
+				t.Fatalf("ReadFile(main.tsx) error = %v", err)
+			}
+			literal := extractPluginNameLiteral(t, tsx)
+			var got string
+			if err := json.Unmarshal([]byte(literal), &got); err != nil {
+				t.Fatalf("Unmarshal(pluginName literal %q) error = %v", literal, err)
+			}
+			if got != name {
+				t.Fatalf("pluginName roundtrip = %q, want %q", got, name)
+			}
+		})
+	}
+}
+
+// extractPluginNameLiteral 提取生成 TSX 中 pluginName 的 JSON 字符串字面量。
+func extractPluginNameLiteral(t *testing.T, source []byte) string {
+	t.Helper()
+
+	const prefix = "const pluginName = "
+	text := string(source)
+	start := strings.Index(text, prefix)
+	if start < 0 {
+		t.Fatalf("source is missing %q:\n%s", prefix, text)
+	}
+	start += len(prefix)
+	end := strings.Index(text[start:], ";\n")
+	if end < 0 {
+		t.Fatalf("source pluginName literal is unterminated:\n%s", text)
+	}
+
+	return text[start : start+end]
+}
+
+// TestCreateRefusesExistingTarget 验证目标已存在时零修改。
+func TestCreateRefusesExistingTarget(t *testing.T) {
+	tests := []struct {
+		name  string
+		setup func(t *testing.T, dir string)
+	}{
+		{
+			name:  "empty directory",
+			setup: func(t *testing.T, dir string) { t.Helper() },
+		},
+		{
+			name: "existing file",
+			setup: func(t *testing.T, dir string) {
+				t.Helper()
+				writeFile(t, dir, "keep.txt", "keep")
+			},
+		},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			target := filepath.Join(t.TempDir(), "minimal")
+			if err := os.Mkdir(target, 0o755); err != nil {
+				t.Fatalf("Mkdir() error = %v", err)
+			}
+			test.setup(t, target)
+			before := snapshotTree(t, target)
+
+			_, err := Create(context.Background(), target, testCreateOptions())
+			if !errors.Is(err, ErrTargetExists) {
+				t.Fatalf("Create() error = %v, want ErrTargetExists", err)
+			}
+			assertTreeEqual(t, before, snapshotTree(t, target))
+		})
+	}
+}
+
+// TestCreateInvalidOptions 验证参数错误不创建目录。
+func TestCreateInvalidOptions(t *testing.T) {
+	tests := []struct {
+		name   string
+		mutate func(*CreateOptions)
+		want   error
+	}{
+		{name: "invalid id", mutate: func(o *CreateOptions) { o.ID = "Invalid" }, want: manifest.ErrInvalidID},
+		{name: "empty name", mutate: func(o *CreateOptions) { o.Name = "" }, want: ErrInvalidOptions},
+		{name: "short version", mutate: func(o *CreateOptions) { o.Version = "1.0" }, want: manifest.ErrInvalidVersion},
+		{name: "zero host api", mutate: func(o *CreateOptions) { o.HostAPIVersion = 0 }, want: ErrInvalidOptions},
+		{name: "old nsgo", mutate: func(o *CreateOptions) { o.NSGoVersion = "0.4.0" }, want: ErrUnsupportedNSGo},
+	}
+
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			options := testCreateOptions()
+			test.mutate(&options)
+			target := filepath.Join(t.TempDir(), "minimal")
+
+			_, err := Create(context.Background(), target, options)
+			if !errors.Is(err, test.want) {
+				t.Fatalf("Create() error = %v, want %v", err, test.want)
+			}
+			mustNotExist(t, target)
+		})
+	}
+}
+
+// TestCreatePreCanceled 验证预取消不创建目标目录。
+func TestCreatePreCanceled(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	target := filepath.Join(t.TempDir(), "minimal")
+
+	_, err := Create(ctx, target, testCreateOptions())
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Create() error = %v, want context.Canceled", err)
+	}
+	mustNotExist(t, target)
+}
+
+// TestCreateMissingParent 验证父目录必须已存在。
+func TestCreateMissingParent(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "missing", "minimal")
+
+	_, err := Create(context.Background(), target, testCreateOptions())
+	if !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("Create() error = %v, want ErrInvalidTarget", err)
+	}
+	mustNotExist(t, target)
+}
+
+// TestCreateRejectsLinkedParent 验证父路径中的链接组件被拒绝。
+func TestCreateRejectsLinkedParent(t *testing.T) {
+	base := t.TempDir()
+	real := filepath.Join(base, "real")
+	if err := os.MkdirAll(filepath.Join(real, "nested"), 0o755); err != nil {
+		t.Fatalf("MkdirAll() error = %v", err)
+	}
+	link := filepath.Join(base, "link")
+	if err := os.Symlink(real, link); err != nil {
+		t.Skipf("creating symlink is unavailable: %v", err)
+	}
+
+	target := filepath.Join(link, "nested", "minimal")
+	_, err := Create(context.Background(), target, testCreateOptions())
+	if !errors.Is(err, ErrInvalidTarget) {
+		t.Fatalf("Create() error = %v, want ErrInvalidTarget", err)
+	}
+	mustNotExist(t, filepath.Join(real, "nested", "minimal"))
+}
+
+// TestWriteExclusiveFileRefusesExisting 验证独占写入不覆盖已有文件。
+func TestWriteExclusiveFileRefusesExisting(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatalf("OpenRoot() error = %v", err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			t.Errorf("Root.Close() error = %v", err)
+		}
+	}()
+
+	if err := writeExclusiveFile(root, "keep.txt", []byte("one")); err != nil {
+		t.Fatalf("writeExclusiveFile(first) error = %v", err)
+	}
+	if err := writeExclusiveFile(root, "keep.txt", []byte("two")); err == nil {
+		t.Fatal("writeExclusiveFile(second) error = nil, want existence error")
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "keep.txt"))
+	if err != nil {
+		t.Fatalf("ReadFile(keep.txt) error = %v", err)
+	}
+	if string(data) != "one" {
+		t.Fatalf("existing file changed to %q", data)
+	}
+}

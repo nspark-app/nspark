@@ -1,7 +1,8 @@
 // Command nspark-dev 是 NSpark 插件开发者的本地工具。
 //
-// check 校验本地包，test-install 在独立临时目录中演练版本提交和更新；
-// 两个命令都不执行包内代码、不联网，也不修改正式用户安装目录。
+// create 创建最小项目，pack 编译并打包为 .nspark，check 校验本地包，
+// test-install 在独立临时目录中演练版本提交和更新。四个命令都不执行包内
+// 代码、不联网，也不修改正式用户安装目录。
 package main
 
 import (
@@ -37,6 +38,10 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	}
 
 	switch args[0] {
+	case "create":
+		return runCreate(ctx, args[1:], stdout, stderr)
+	case "pack":
+		return runPack(ctx, args[1:], stdout, stderr)
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "test-install":
@@ -57,6 +62,8 @@ func printRootUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev <命令> [参数]
 
 命令:
+  create         创建最小 NSpark 插件项目，默认不申请能力
+  pack           编译 TSX 项目并打包为 .nspark，不执行、不联网
   check          校验本地 .nspark 插件包，不安装、不执行、不联网
   test-install   在隔离临时目录演练安装和可选更新，不执行、不联网
   help           显示本帮助

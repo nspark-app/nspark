@@ -146,6 +146,8 @@ const (
 	preparedUncertain
 	// preparedClosed 表示调用方已关闭暂存，不能再提交。
 	preparedClosed
+	// preparedCleanupOnly 表示准备失败但删除未完成，只允许 Close 重试。
+	preparedCleanupOnly
 )
 
 // Store 是安装根的唯一写入者与内存目录视图。
@@ -227,7 +229,8 @@ func OpenStore(ctx context.Context, root string) (*Store, error) {
 //
 // 本方法只固定暂存父目录并调用包级 Prepare，不递归调用自身。成功后返回的
 // Prepared 记录本 Store 所有权、来源文件名与逻辑暂存路径；只有本 Store 的
-// Commit 能转移该目录。
+// Commit 能转移成功准备的目录。错误与非 nil Prepared 并存时只可 Close 重试，
+// 调用方不能丢弃该 owner 或把未验证内容交给 Commit。
 func (s *Store) Prepare(ctx context.Context, filename string, policy Policy) (*Prepared, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -247,29 +250,31 @@ func (s *Store) Prepare(ctx context.Context, filename string, policy Policy) (*P
 	}
 
 	stagingParent := filepath.Join(s.rootPath, stagingDirname)
-	prepared, err := Prepare(ctx, filename, stagingParent, policy)
-	if err != nil {
-		return nil, err
+	prepared, prepareErr := Prepare(ctx, filename, stagingParent, policy)
+	if prepared == nil {
+		return nil, prepareErr
 	}
 
-	rel, err := filepath.Rel(s.rootPath, prepared.Directory())
-	if err != nil {
-		closeErr := prepared.Close()
-
-		return nil, errors.Join(fmt.Errorf("install: compute staging path: %w", err), closeErr)
-	}
-	stagingLogical := filepath.ToSlash(rel)
-	if err := validateStagingLogical(stagingLogical); err != nil {
-		closeErr := prepared.Close()
-
-		return nil, errors.Join(err, closeErr)
-	}
-
+	// 错误返回也必须绑定同一 owner；cleanup-only 状态仍由 Commit 明确拒绝。
 	prepared.owner = s
-	prepared.staging = stagingLogical
 	prepared.source = filepath.Base(filename)
+	rel, err := filepath.Rel(s.rootPath, prepared.Directory())
+	if err == nil {
+		prepared.staging = filepath.ToSlash(rel)
+		err = validateStagingLogical(prepared.staging)
+	}
+	if err != nil {
+		prepared.state = preparedCleanupOnly
+		prepared.value = manifest.Manifest{}
+		closeErr := prepared.Close()
+		if closeErr == nil {
+			return nil, errors.Join(prepareErr, fmt.Errorf("install: bind staging path: %w", err))
+		}
 
-	return prepared, nil
+		return prepared, errors.Join(prepareErr, fmt.Errorf("install: bind staging path: %w", err), closeErr)
+	}
+
+	return prepared, prepareErr
 }
 
 // Commit 把 Prepared 的暂存目录提交为版本并发布 current。

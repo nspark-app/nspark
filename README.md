@@ -1,13 +1,13 @@
 # NSpark
 
-NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置；插件安装、搜索和运行尚未接入图形宿主。
+NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置，也可预览并登记本地 `.nspark` 插件包；插件授权、搜索、加载和运行尚未接入。
 
 ## Windows 开发
 
-当前工程基线为 Go 1.27.4 和 NSGo 0.5.0，以 `go.mod` / `go.sum` 为准；后续 NSGo API 和工具命令均按 0.5.0 核对。在仓库根目录运行：
+当前工程基线为 Go 1.27.4 和 NSGo 0.5.0，以 `go.mod` / `go.sum` 为准；后续 NSGo API 和工具命令均按 0.5.0 核对。使用已安装的 NSGo CLI，先用 `nsgo version` 确认版本，在仓库根目录运行：
 
 ```powershell
-go run github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0 dev -target native -host 127.0.0.1 ./cmd/nspark
+nsgo dev -target native -host 127.0.0.1 ./cmd/nspark
 ```
 
 NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单实例转发。直接 `go build ./cmd/nspark` 适用于编译检查，但不会读取该配置。
@@ -19,6 +19,18 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 启动器使用带描边和阴影的图标网格，默认展示两行，可展开查看更多结果。←/→ 和 Tab/Shift+Tab 逐项循环，↑/↓ 在行间移动并尽量保列。按 Enter 或点击打开。Esc 先清空搜索，再隐藏面板；关闭面板也只隐藏，不退出。隐藏会清空查询，重新唤起时显示本次运行中成功打开过的最近使用。默认用 Alt+Space 唤起；如果快捷键被占用，托盘菜单会提示。
 
 开始菜单应用先按名称参与搜索，再在后台补充从本机提取的实际应用图标。提取不了时使用随应用打包的 [nsgo-iconify](https://github.com/ayangweb/nsgo-iconify) 通用图标；系统设置也使用内置图标。拼音索引基于 [Unicode Unihan 主读音数据](internal/search/NOTICE)，不要求联网，不做短语多音字消歧。
+
+## 本地插件安装预览与确认
+
+打开 NSpark 设置的“插件”分组，通过右上角“更多 → 导入本地插件”选择一个 `.nspark` 包。宿主在后台检查包格式、兼容性及解包边界，展示名称、简介、ID、当前/待装版本、来源文件名和声明能力；点击“安装”只打开风险提示，明确确认后才提交安装登记。
+
+- 当前只接受 NSGo **0.5.0**、`hostApiVersion=1` 且不声明能力的包。该 Host 标记仅用于内部安装登记兼容检查，不代表公开 Host API 或插件运行接口已经发布。
+- 安装记录位于 NSGo 应用数据目录下的 `plugins`。新安装保持未启用；更新保留旧启用状态、旧代码版本和现有数据。同版本不覆盖，预览后的事务冲突必须重新预览。
+- 风险弹层的取消、遮罩和 Esc 只关闭弹层；返回搜索或关闭主面板只隐藏并保留当前预览，选择“结束运行”或退出应用才会取消相关工作并清理本次暂存。准备/提交限时 30 秒，预览闲置 10 分钟后取消；已越过提交点的操作按真实提交结果报告。
+- 一次只保留一个安装预览，重复输入不替换或自动排队。源包不删除，来源只记录文件名；来源信息不证明发布者身份，路径检查也不是 OS 强隔离。
+- 完成页只表示安装登记完成，不授予能力、不执行插件或辅助程序。提交后收尾失败与不确定状态会分别提示；需要恢复时停止继续安装，不猜测删除版本或事务证据。
+
+已接线启动参数与 NSGo `OnOpenFiles` 的共同接收路径，但本轮不注册 Windows 文件关联。生产接收函数测试不等于初次启动、单实例文件转交或真实双击交付已经实测。
 
 ## 本地插件项目与打包
 
@@ -41,7 +53,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 - 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件、大小写冲突及已有输出会被拒绝。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
 - 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用，不自动覆盖旧包。
 
-这是本地项目创建、编译、校验与安装演练工具；`run`、GUI 安装、授权、插件搜索/加载/运行、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
+这是本地项目创建、编译、校验与安装演练工具；图形宿主已接入上述预览与确认流程。`run`、授权、插件搜索/加载/运行、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
 
 ## 本地插件包校验
 
@@ -64,7 +76,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\example.nspark
 go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1.1.0.nspark .\example.nspark
 ```
 
-本命令验证的是内部安装目录、版本指针和事务恢复基础；正式安装确认界面、能力授权、插件搜索、加载和运行尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
+本命令验证的是内部安装目录、版本指针和事务恢复基础，不能替代图形宿主的安装确认测试。能力授权、插件搜索、加载和运行尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
 
 ## 测试
 
@@ -76,15 +88,18 @@ go vet ./...
 真实 TSX 编译、开发者 CLI 链路与 Windows 安装文件系统测试使用 `integration` 标签，不启动插件 UI：
 
 ```powershell
-go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./cmd/nspark-dev
-go vet -mod=readonly -tags integration ./internal/plugin/project ./cmd/nspark-dev
+go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
+go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
 ```
 
-`go test` 中的常规 UI 用例使用 `nsgotest` 无头运行。在 Windows 上，分开运行启动器交互测试和宿主窗口测试，可验证原生输入、窗口尺寸、工作区边界和关闭行为：
+`go test` 中的常规 UI 用例使用 `nsgotest` 无头运行。在 Windows 上使用已安装的 NSGo 0.5.0 CLI，顺序运行启动器、应用面板和设置正文测试，可验证原生输入、实时窗口尺寸、工作区边界和关闭行为：
 
 ```powershell
-go run github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0 test -target windows ./internal/launcher
-go run github.com/nsgo-dev/nsgo/cmd/nsgo@v0.5.0 test -target windows -run 'TestNativeLauncher|TestLauncherOpensHostSettings|TestAppSettings|TestApplySavedAppearance' ./internal/app
+nsgo test -target windows ./internal/launcher
+nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestPluginInstall' ./internal/app
+nsgo test -target windows ./internal/settings
 ```
+
+官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。
 
 真实失焦用例需要 Windows 允许测试窗口取得前台，不适用于仅能注入控件输入的环境。在可切换前台的桌面设置 `$env:NSPARK_TEST_FOREGROUND = '1'` 后，可单独运行 `TestNativeLauncherBlurClearsQuery`。全局快捷键、系统托盘、输入法和多屏缩放仍需实机核验。`demo/` 不参与正式应用构建和测试。

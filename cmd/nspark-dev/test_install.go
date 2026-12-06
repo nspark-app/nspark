@@ -183,14 +183,17 @@ func commitTestPackage(ctx context.Context, store installWriter, filename string
 	expectedTransactionID, expectedPluginID string,
 ) (_ catalog.Record, retErr error) {
 	prepared, err := store.Prepare(ctx, filename, policy)
+	if prepared != nil {
+		// 准备失败也可能交回 cleanup-only owner，必须在检查错误前接住它。
+		defer func() {
+			if err := prepared.Close(); err != nil {
+				retErr = errors.Join(retErr, fmt.Errorf("关闭演练准备结果失败: %w", err))
+			}
+		}()
+	}
 	if err != nil {
 		return catalog.Record{}, fmt.Errorf("准备演练包失败: %w", err)
 	}
-	defer func() {
-		if err := prepared.Close(); err != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("关闭演练准备结果失败: %w", err))
-		}
-	}()
 	if expectedPluginID != "" && prepared.Manifest().ID != expectedPluginID {
 		return catalog.Record{}, errors.New("更新演练包必须与初始包使用同一插件 ID")
 	}

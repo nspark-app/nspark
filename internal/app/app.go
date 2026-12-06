@@ -16,13 +16,18 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/nspark-dev/nspark/internal/launcher"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 const (
 	appName       = "NSpark"
 	hotkey        = "alt+space"
 	appSettingsID = "nspark:settings"
+
+	panelModeLauncher = "launcher"
+	panelModeSettings = "settings"
 )
 
 //go:embed brand.svg
@@ -38,22 +43,33 @@ type Application struct {
 	loadIcons func(context.Context, []search.Entry) []search.Entry
 	open      func(search.Entry) error
 	log       *slog.Logger
+	// pluginInstall 由正式组合根显式启用；未配置时安装界面只报告不可用。
+	pluginInstall installflow.Options
 }
 
-// New 注入静态设置、开始菜单扫描、可选的图标加载、启动操作和日志记录器。
+// New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
+// 安装配置只接受一份，旧调用保留未启用语义，不从插件清单猜测宿主能力。
 func New(settings []search.Entry, loadApplications func(context.Context) ([]search.Entry, error),
 	loadIcons func(context.Context, []search.Entry) []search.Entry, open func(search.Entry) error, log *slog.Logger,
+	pluginOptions ...installflow.Options,
 ) *Application {
+	var plugins installflow.Options
+	if len(pluginOptions) == 1 {
+		plugins = pluginOptions[0]
+		plugins.Policy.Host.Capabilities = slices.Clone(plugins.Policy.Host.Capabilities)
+	}
+
 	return &Application{
 		// 宿主保留自己的稳定入口，且不共享调用方的可变切片。
 		settings: mergeEntries([]search.Entry{{
-			ID: appSettingsID, Title: settingsWindowTitle, Kind: search.HostSetting,
+			ID: appSettingsID, Title: settingsview.Title, Kind: search.HostSetting,
 			Keywords: []string{"应用设置", "通用设置", "主题", "外观", "preferences"},
 		}}, settings),
 		loadApplications: loadApplications,
 		loadIcons:        loadIcons,
 		open:             open,
 		log:              log,
+		pluginInstall:    plugins,
 	}
 }
 
@@ -63,9 +79,9 @@ func (a *Application) Run(ctx context.Context) error {
 		return err
 	}
 
-	// 目前不接收命令行文件，避免在安装流程接入前误处理 .nspark 路径。
-	// 单实例标识由 cmd/nspark/nsgo.yaml 交给 NSGo 构建命令注入。
-	nsgo.Run(func(cx *core.Scope) { a.start(ctx, cx) }, nsgo.LaunchFiles(nil))
+	// 文件 URL、相对路径和单实例交付交给 NSGo；这里只筛选本地插件包。
+	// 单实例标识由 cmd/nspark/nsgo.yaml 构建注入，不在本轮注册系统文件关联。
+	nsgo.Run(func(cx *core.Scope) { a.start(ctx, cx) }, nsgo.LaunchFiles(pluginLaunchFiles))
 	return ctx.Err()
 }
 
@@ -73,14 +89,19 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { cx.Post(cx.Quit) })
 	cx.Cleanup(func() { stop() })
-	applySavedAppearance(cx)
+	settingsview.ApplySavedAppearance(cx)
 
 	// 先发布设置入口，让面板和托盘立即可用；开始菜单随后在后台补齐。
 	index := core.NewSignal(cx, search.NewIndex(a.settings))
+	mode := core.NewSignal(cx, panelModeLauncher)
+	var panel *desktop.Window
+	showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
+	showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
+	settings, receivePackages := pluginSettingsOptions(ctx, cx, a.pluginInstall, a.log, showSettings)
 
-	// 同一个品牌资源用于面板右上角与托盘，不依赖 exe 内的图标资源。
+	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
 	brand := core.MustParseSVG(brandSVG)
-	panel := openLauncherPanel(cx, a.launcherContent(cx, index.Get, brand))
+	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, showSettings, showLauncher))
 	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
 	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 		e.Cancel()
@@ -96,7 +117,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		Menu: func() []desktop.MenuItem {
 			items := []desktop.MenuItem{
 				{Label: "打开 NSpark", OnSelect: panel.Focus},
-				{Label: settingsWindowTitle, OnSelect: func() { openAppSettings(cx).Focus() }},
+				{Label: settingsview.Title, OnSelect: showSettings},
 			}
 			switch key.State() {
 			case desktop.HotKeyTaken:
@@ -111,16 +132,29 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
 	a.loadApplicationsAsync(ctx, cx, index)
 	panel.Focus()
+	// 初次启动的文件会在注册时交付；放在首次面板聚焦之后，避免抢回设置焦点。
+	desktop.OnOpenFiles(cx, func(paths []string) {
+		if len(paths) > 0 {
+			receivePackages(paths)
+		}
+	})
 }
 
 // launcherContent 构建启动器内容，并把宿主的真实窗口可见状态交给视图。
 // 平台自动失焦隐藏不会经过打开回调，视图需要据此清空输入并保留最近使用。
-func (a *Application) launcherContent(cx *core.Scope, index func() *search.Index, brand *core.SVG) func(*core.Scope) core.Node {
+func (a *Application) launcherContent(
+	index func() *search.Index,
+	brand *core.SVG,
+	openSettings func(),
+	content func() *launcher.Content,
+) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
 		return launcher.View(view, launcher.Options{
 			Index:         index,
 			Brand:         brand,
+			OpenSettings:  openSettings,
+			Content:       content,
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {
@@ -128,13 +162,10 @@ func (a *Application) launcherContent(cx *core.Scope, index func() *search.Index
 					if entry.ID != appSettingsID {
 						return errors.New("app: unknown host setting")
 					}
-					// 设置窗随应用而非启动器内容存活，也不经过 Windows Shell。
-					settings := openAppSettings(cx)
-					if settings == nil {
-						return errors.New("app: settings window is unavailable")
+					if openSettings == nil {
+						return errors.New("app: settings panel is unavailable")
 					}
-					window.Hide()
-					settings.Focus()
+					openSettings()
 					return nil
 				}
 				if a.open == nil {
@@ -148,46 +179,6 @@ func (a *Application) launcherContent(cx *core.Scope, index func() *search.Index
 			},
 		})
 	}
-}
-
-// openLauncherPanel 使用原生面板承载启动器，并由 NSGo 按内容调整尺寸。
-// 尺寸上限包含透明窗口的阴影留白，视觉内容仍由 launcher 控制在设计尺寸内。
-func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *desktop.Window {
-	return desktop.OpenPanel(cx, desktop.PanelOptions{
-		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
-		FitContent: true, Transparent: true, HideOnBlur: true,
-		// 透明留白和阴影不挡住面板背后的点击。
-		PointerEvents: desktop.WindowPointerPainted,
-	}, func(view *core.Scope) core.Node {
-		keepLauncherPanelInWorkArea(view)
-		return content(view)
-	})
-}
-
-// keepLauncherPanelInWorkArea 在面板随内容增高越过屏幕工作区时上移窗口，
-// 保持 NSGo 的内容尺寸和默认唤起位置不变。
-func keepLauncherPanelInWorkArea(view *core.Scope) {
-	view.Effect(func() {
-		if !desktop.CurrentWindow(view).Visible() || !desktop.CanPlaceWindows(view) {
-			return
-		}
-
-		frame := desktop.Frame(view)
-		area := view.Env().Display().VisibleFrame
-		// 需要平台报告有效位置、尺寸和显示器工作区才能判断越界。
-		if !frame.Move || frame.Width <= 0 || frame.Height <= 0 ||
-			area.Size.Width <= 0 || area.Size.Height <= 0 {
-			return
-		}
-
-		placed := frame.Within(area)
-		// 已在工作区内时保持原位，避免与默认唤起位置互相干扰。
-		if placed.X == frame.X && placed.Y == frame.Y {
-			return
-		}
-		// 只移动原点；尺寸留给 FitContent，避免覆盖 NSGo 刚按内容设置的宽高。
-		desktop.SetWindowFrame(view, desktop.WindowFrame{X: placed.X, Y: placed.Y, Move: true})
-	})
 }
 
 // loadApplicationsAsync 先发布可搜索的应用名称，再补图标；慢图标不阻塞应用搜索。

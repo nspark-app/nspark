@@ -1,0 +1,239 @@
+package settings
+
+import (
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+// TestPluginPreviewSameVersion 校验同版判断只依赖预览快照，不读写 Store。
+func TestPluginPreviewSameVersion(t *testing.T) {
+	cases := []struct {
+		name      string
+		current   string
+		incoming  string
+		hasCurren bool
+		want      bool
+	}{
+		{name: "首次安装", incoming: "1.0.0", want: false},
+		{name: "版本文本相同", current: "1.0.0", incoming: "1.0.0", hasCurren: true, want: true},
+		{name: "构建元数据不同仍视为同版", current: "1.0.0+build.1", incoming: "1.0.0+build.2", hasCurren: true, want: true},
+		{name: "补丁版本不同", current: "1.0.0", incoming: "1.0.1", hasCurren: true, want: false},
+		{name: "预发布版本不同", current: "1.0.0-rc.1", incoming: "1.0.0", hasCurren: true, want: false},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			preview := install.Preview{
+				Manifest: manifest.Manifest{Version: tc.incoming},
+			}
+			if tc.hasCurren {
+				preview.Current = &catalog.Record{
+					Manifest: manifest.Manifest{Version: tc.current},
+				}
+			}
+
+			if got := pluginPreviewSameVersion(preview); got != tc.want {
+				t.Fatalf("pluginPreviewSameVersion() = %v，期望 %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginPreviewCapabilitiesLabel 确认空能力只显示“未声明能力”。
+func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
+	cases := []struct {
+		name         string
+		capabilities []string
+		want         string
+	}{
+		{name: "未声明", want: "未声明能力"},
+		{name: "空字符串忽略", capabilities: []string{"", "  "}, want: "未声明能力"},
+		{name: "单个能力", capabilities: []string{"clipboard.read"}, want: "clipboard.read"},
+		{name: "多个能力", capabilities: []string{"clipboard.read", "file.write"}, want: "clipboard.read、file.write"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pluginPreviewCapabilitiesLabel(tc.capabilities); got != tc.want {
+				t.Fatalf("pluginPreviewCapabilitiesLabel() = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginPreviewSourceLabel 确认来源只显示本地包文件名，不暴露路径。
+func TestPluginPreviewSourceLabel(t *testing.T) {
+	cases := []struct {
+		name   string
+		source catalog.Source
+		want   string
+	}{
+		{name: "缺失来源", want: "本地文件"},
+		{name: "本地包", source: catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"}, want: "本地文件 · demo.nspark"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pluginPreviewSourceLabel(tc.source); got != tc.want {
+				t.Fatalf("pluginPreviewSourceLabel() = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginPreviewInitial 确认缺图标时使用中性文字标记。
+func TestPluginPreviewInitial(t *testing.T) {
+	cases := []struct {
+		name  string
+		title string
+		id    string
+		want  string
+	}{
+		{name: "中文名称首字", title: "截图助手", id: "example.screenshot", want: "截"},
+		{name: "无名称退回 ID", id: "example.local", want: "e"},
+		{name: "全空", want: "?"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			preview := install.Preview{Manifest: manifest.Manifest{Name: tc.title, ID: tc.id}}
+			if got := pluginPreviewInitial(preview); got != tc.want {
+				t.Fatalf("pluginPreviewInitial() = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginSettingsUnavailableWithoutOptions 确认无注入时插件分组明确不可用，
+// 不出现导入入口。
+func TestPluginSettingsUnavailableWithoutOptions(t *testing.T) {
+	app := nsgotest.StartApp(t, func(scope *core.Scope) {
+		openSettingsTestContent(t, scope, Content(scope))
+	}, testDesktopEnvironment())
+
+	surface := settingsTestSurface(t, app)
+	surface.Press("id:app-settings-nav-plugins")
+	surface.WaitFor("id:plugin-status", time.Second)
+	if surface.Exists("id:plugin-import-more") {
+		t.Fatal("本地安装不可用时不应出现导入菜单")
+	}
+	if surface.Exists("id:plugin-list") {
+		t.Fatal("本地安装不可用时不应出现安装列表")
+	}
+}
+
+// TestPluginSettingsPreviewRiskDialog 是纯展示测试：预览字段可见，点击安装
+// 只打开风险弹层，取消/遮罩不安装，真实确认按钮才调用 Confirm。
+func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
+	preview := install.Preview{
+		Manifest: manifest.Manifest{
+			ID: "example.local", Name: "示例插件", Version: "1.0.0",
+			Description: "仅用于无头展示测试", Capabilities: []string{"clipboard.read"},
+		},
+		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "example.nspark"},
+	}
+	state := installflow.State{Phase: installflow.Previewing, Preview: &preview}
+	confirmed, canceled := 0, 0
+
+	app := nsgotest.StartApp(t, func(scope *core.Scope) {
+		section := core.NewSignal(scope, SectionPlugins)
+		openSettingsTestContent(t, scope, Content(scope, Options{
+			Section: section,
+			Plugins: InstallViewOptions{
+				State:   func() installflow.State { return state },
+				Refresh: func() {},
+				Confirm: func() { confirmed++ },
+				Cancel:  func() { canceled++ },
+				Touch:   func() {},
+			},
+		}))
+	}, testDesktopEnvironment())
+
+	surface := settingsTestSurface(t, app)
+	for _, id := range []string{
+		"plugin-preview", "plugin-preview-name", "plugin-preview-current-version",
+		"plugin-preview-version", "plugin-preview-source", "plugin-preview-capabilities",
+	} {
+		surface.Find("id:" + id)
+	}
+
+	// 安装按钮只打开风险弹层，不提交。
+	surface.Press("id:plugin-risk-open")
+	surface.WaitFor("id:plugin-risk-dialog", time.Second)
+	if confirmed != 0 {
+		t.Fatalf("打开风险弹层即确认了 %d 次", confirmed)
+	}
+
+	// 遮罩覆盖整窗，弹层中心落在右侧内容视口（左菜单以 200 宽占位）。
+	windowSize := surface.Find("id:app-settings").Bounds().Size
+	if backdrop := surface.Find("id:plugin-risk-backdrop").Bounds().Size; backdrop != windowSize {
+		t.Fatalf("风险遮罩仅覆盖 %v，窗口为 %v", backdrop, windowSize)
+	}
+	dialog := surface.Find("id:plugin-risk-dialog").Bounds()
+	gotCenter := float32(dialog.Origin.X) + float32(dialog.Size.Width)/2
+	wantCenter := float32(Width)/2 + float32(SidebarWidth)/2
+	if gotCenter < wantCenter-2 || gotCenter > wantCenter+2 {
+		t.Fatalf("风险弹层中心 X = %.1f，期望右内容视口中心 %.1f", gotCenter, wantCenter)
+	}
+
+	// 取消只关闭弹层，预览仍在，且不调用 Confirm/Cancel。
+	surface.Press("id:plugin-risk-cancel")
+	surface.WaitForGone("id:plugin-risk-dialog", time.Second)
+	if !surface.Exists("id:plugin-preview") {
+		t.Fatal("取消风险弹层后预览不应消失")
+	}
+	if confirmed != 0 || canceled != 0 {
+		t.Fatalf("取消风险弹层产生副作用：confirm=%d cancel=%d", confirmed, canceled)
+	}
+
+	// 真实确认按钮才提交。
+	surface.Press("id:plugin-risk-open")
+	surface.WaitFor("id:plugin-risk-dialog", time.Second)
+	surface.Press("id:plugin-risk-confirm")
+	surface.WaitForGone("id:plugin-risk-dialog", time.Second)
+	if confirmed != 1 {
+		t.Fatalf("确认按钮调用 Confirm %d 次，期望 1 次", confirmed)
+	}
+	if canceled != 0 {
+		t.Fatalf("确认安装不应调用 Cancel，实际 %d 次", canceled)
+	}
+
+	// 预览取消才清理会话资源。
+	surface.Press("id:plugin-preview-cancel")
+	surface.Settle()
+	if canceled != 1 {
+		t.Fatalf("预览取消调用 Cancel %d 次，期望 1 次", canceled)
+	}
+}
+
+// TestPluginSettingsStatusText 确认状态文本优先使用快照 Message 并覆盖恢复态。
+func TestPluginSettingsStatusText(t *testing.T) {
+	cases := []struct {
+		name  string
+		state installflow.State
+		want  string
+	}{
+		{name: "消息优先", state: installflow.State{Phase: installflow.Preparing, Message: "正在校验"}, want: "正在校验"},
+		{name: "准备阶段", state: installflow.State{Phase: installflow.Preparing}, want: "正在准备插件包…"},
+		{name: "恢复优先", state: installflow.State{Phase: installflow.Previewing, RecoveryRequired: true}, want: "安装状态需要恢复，已停止继续安装"},
+		{name: "空闲无记录", state: installflow.State{Phase: installflow.Idle}, want: "尚未安装本地插件"},
+		{name: "空闲有记录", state: installflow.State{Phase: installflow.Idle, Records: make([]catalog.Record, 2)}, want: "已安装 2 个本地插件"},
+	}
+
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pluginSettingsStatusText(tc.state); got != tc.want {
+				t.Fatalf("pluginSettingsStatusText() = %q，期望 %q", got, tc.want)
+			}
+		})
+	}
+}

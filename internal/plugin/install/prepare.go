@@ -116,11 +116,11 @@ func (e *Error) Unwrap() error {
 	return e.Err
 }
 
-// Prepared 是一次准备成功后的暂存资源与清单预览。
+// Prepared 持有一次准备的独占暂存资源，成功时才提供清单预览。
 //
 // 它不表示插件已安装、已授权或可执行；调用方仍需完成来源展示、用户确认和
-// 版本提交。Prepared 持有独占的暂存子目录，必须调用 Close 回收；类型包含
-// 互斥锁，不应复制。
+// 版本提交。失败且清理未完成时只保留 Close 重试所有权，不可提交。即使同时
+// 返回错误，非 nil Prepared 也必须调用 Close 回收；类型包含互斥锁，不应复制。
 type Prepared struct {
 	mu     sync.Mutex
 	parent string
@@ -142,8 +142,8 @@ type Prepared struct {
 
 // Directory 返回本次准备的暂存子目录。
 //
-// 该目录只包含已通过格式、资源和兼容性检查的解包内容；返回值本身不构成
-// 执行授权。Close 成功后返回空字符串。
+// 仅在 Prepare 成功时该目录内容才已通过全部检查；失败返回的目录只用于
+// 精确清理，不可执行或提交。Close 成功后返回空字符串。
 func (p *Prepared) Directory() string {
 	if p == nil {
 		return ""
@@ -158,7 +158,7 @@ func (p *Prepared) Directory() string {
 // Manifest 返回清单预览的深复制。
 //
 // 调用方可以修改返回值的切片而不影响 Prepared 内部状态；Close 之后仍可
-// 读取预览元数据。
+// 读取成功准备的预览元数据。准备失败的 cleanup-only owner 返回零值。
 func (p *Prepared) Manifest() manifest.Manifest {
 	if p == nil {
 		return manifest.Manifest{}
@@ -185,8 +185,8 @@ func (p *Prepared) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
-	// 只有尚未转移所有权的 Prepared 才拥有可删除的暂存目录。
-	if p.state != preparedNew {
+	// 未转移的成功准备和失败 cleanup-only owner 都持有可删除的独占暂存。
+	if p.state != preparedNew && p.state != preparedCleanupOnly {
 		p.dir = ""
 
 		return nil
@@ -212,10 +212,11 @@ func (p *Prepared) Close() error {
 // stagingParent 必须是已存在的绝对目录。整个流程只使用打开后的一只只读文件
 // 句柄完成普通文件检查、ZIP 预检和解包，避免检查与实际读取不同源。
 //
-// 成功后返回的 Prepared 持有唯一暂存子目录；任何失败或取消都会删除该子
-// 目录，且不影响父目录中的已有文件。Prepare 不执行 bundle、辅助程序或资源
-// 解码，也不提供直接运行未完全验证内容的 API。
-func Prepare(ctx context.Context, filename, stagingParent string, policy Policy) (_ *Prepared, retErr error) {
+// 成功后返回的 Prepared 持有唯一暂存子目录；失败或取消只清理该子目录，
+// 不影响父目录中的已有文件。删除失败时同时返回不可提交的非 nil Prepared
+// 与错误，调用方必须保留 owner 供 Close 重试。Prepare 不执行 bundle、辅助
+// 程序或资源解码，也不提供直接运行未完全验证内容的 API。
+func Prepare(ctx context.Context, filename, stagingParent string, policy Policy) (prepared *Prepared, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -283,34 +284,33 @@ func Prepare(ctx context.Context, filename, stagingParent string, policy Policy)
 		return nil, stageError(StageStaging, fmt.Errorf("create staging directory: %w", err))
 	}
 
-	root, err := os.OpenRoot(dir)
-	if err != nil {
-		openErr := stageError(StageStaging, fmt.Errorf("open staging root: %w", err))
-		if cleanupErr := removeStagingDir(dir, parent); cleanupErr != nil {
-			return nil, errors.Join(openErr, cleanupErr)
-		}
-
-		return nil, openErr
-	}
-
-	// 后续任何失败或取消都只回收本事务新建的子目录。
-	success := false
+	// 从创建目录起就建立 owner；只有全部检查与句柄关闭成功后才允许提交。
+	owner := &Prepared{parent: parent, dir: dir, state: preparedCleanupOnly}
+	var root *os.Root
 	rootClosed := false
+	success := false
 	defer func() {
 		if success {
 			return
 		}
-		if !rootClosed {
+		if root != nil && !rootClosed {
 			closeErr := root.Close()
 			rootClosed = true
 			if closeErr != nil {
 				retErr = errors.Join(retErr, stageError(StageStaging, fmt.Errorf("close staging root: %w", closeErr)))
 			}
 		}
-		if cleanupErr := removeStagingDir(dir, parent); cleanupErr != nil {
+		if cleanupErr := owner.Close(); cleanupErr != nil {
+			// return nil, err 不能丢掉清理失败的资源；命名返回值交回原 owner。
+			prepared = owner
 			retErr = errors.Join(retErr, cleanupErr)
 		}
 	}()
+
+	root, err = os.OpenRoot(dir)
+	if err != nil {
+		return nil, stageError(StageStaging, fmt.Errorf("open staging root: %w", err))
+	}
 
 	if err := archiveFile.Extract(ctx, root); err != nil {
 		return nil, stageError(StageExtract, err)
@@ -375,13 +375,11 @@ func Prepare(ctx context.Context, filename, stagingParent string, policy Policy)
 	if sourceCloseErr != nil {
 		return nil, stageError(StageInput, fmt.Errorf("close package: %w", sourceCloseErr))
 	}
+	owner.value = parsed
+	owner.state = preparedNew
 	success = true
 
-	return &Prepared{
-		parent: parent,
-		dir:    dir,
-		value:  parsed,
-	}, nil
+	return owner, nil
 }
 
 // validatePolicy 检查调用方必须显式提供的清单字节上限。

@@ -177,6 +177,12 @@ func pack(
 
 	prepared, err := install.Prepare(ctx, archivePath, outputParent, options.Policy)
 	if err != nil {
+		// 失败返回可能仍持有校验暂存；先按精确 owner 重试清理，不发布输出。
+		if prepared != nil {
+			if closeErr := prepared.Close(); closeErr != nil {
+				err = errors.Join(err, fmt.Errorf("close failed verification staging: %w", closeErr))
+			}
+		}
 		return manifest.Manifest{}, fmt.Errorf("%w: %w", ErrVerify, err)
 	}
 	if err := prepared.Close(); err != nil {

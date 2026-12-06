@@ -1,0 +1,429 @@
+package app
+
+import (
+	stdzip "archive/zip"
+	"bytes"
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"image"
+	"image/png"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
+)
+
+const hostTestPluginID = "dev.fixture.local"
+
+// hostPluginPackage 只生成小型本地夹具，bundle 永远不能被安装流程执行。
+func hostPluginPackage(t *testing.T, name, version string, modify func(*manifest.Manifest)) string {
+	t.Helper()
+
+	value := manifest.Manifest{
+		Format: manifest.Format, FormatVersion: manifest.FormatVersion, Target: manifest.Target,
+		ID: hostTestPluginID, Name: "本地测试插件", Version: version, Entry: "bundle.js",
+		Description: "原生安装预览测试", Icon: "assets/icon.png", Keywords: []string{"本地测试"},
+		HostAPIVersion: 1, Runtime: manifest.Runtime{NSGo: "0.5.0"},
+	}
+	if modify != nil {
+		modify(&value)
+	}
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatalf("encode fixture manifest: %v", err)
+	}
+	var icon bytes.Buffer
+	if err := png.Encode(&icon, image.NewGray(image.Rect(0, 0, 8, 8))); err != nil {
+		t.Fatalf("encode fixture icon: %v", err)
+	}
+	var archive bytes.Buffer
+	writer := stdzip.NewWriter(&archive)
+	for _, entry := range []struct {
+		name string
+		data []byte
+	}{
+		{"manifest.json", data},
+		{"bundle.js", []byte(`throw new Error("installation must not execute this bundle");`)},
+		{"assets/icon.png", icon.Bytes()},
+	} {
+		file, err := writer.CreateHeader(&stdzip.FileHeader{Name: entry.name, Method: stdzip.Store})
+		if err != nil {
+			t.Fatalf("create fixture ZIP entry: %v", err)
+		}
+		if _, err := file.Write(entry.data); err != nil {
+			t.Fatalf("write fixture ZIP entry: %v", err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close fixture ZIP: %v", err)
+	}
+	filename := filepath.Join(t.TempDir(), name)
+	if err := os.WriteFile(filename, archive.Bytes(), 0o600); err != nil {
+		t.Fatalf("write fixture package: %v", err)
+	}
+
+	return filename
+}
+
+// hostInstallHarness 驱动正式设置/接收函数和真实 Store，不模拟事务结果。
+// receive 是生产 OnOpenFiles 与选择器共用回调；它不等同于平台交付已经实测。
+type hostInstallHarness struct {
+	app      *nsgotest.App
+	surface  *nsgotest.Surface
+	panel    *desktop.Window
+	receive  func([]string)
+	settings settingsview.Options
+	root     string
+	opened   chan *install.Store
+}
+
+func startHostInstallHarness(t *testing.T) *hostInstallHarness {
+	t.Helper()
+	requireWindowsStore(t)
+
+	h := &hostInstallHarness{root: t.TempDir(), opened: make(chan *install.Store, 1)}
+	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		mode := core.NewSignal(cx, panelModeLauncher)
+		showSettings := func() { showPanelMode(h.panel, mode, panelModeSettings) }
+		showLauncher := func() { showPanelMode(h.panel, mode, panelModeLauncher) }
+		h.settings, h.receive = pluginSettingsOptions(t.Context(), cx, installflow.Options{
+			Policy: installflow.DefaultPolicy(),
+			OpenStore: func(ctx context.Context, dataDir string) (*install.Store, error) {
+				// 即使被替换的测试根，也检查 NSGo 注入了真实且隔离的 DataDir。
+				if dataDir == "" || !filepath.IsAbs(dataDir) {
+					return nil, installflow.ErrUnavailable
+				}
+				store, err := install.OpenStore(ctx, h.root)
+				if err == nil {
+					h.opened <- store
+				}
+				return store, err
+			},
+		}, nil, showSettings)
+		index := search.NewIndex(nil)
+		brand := core.MustParseSVG(brandSVG)
+		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
+			func() *search.Index { return index }, brand, mode, h.settings, showSettings, showLauncher,
+		))
+		// 与正式宿主一致：窗口关闭只隐藏，只有正文结束或应用退出才销毁。
+		h.panel.OnClosing(cx, func(e *desktop.WindowClosing) {
+			e.Cancel()
+			h.panel.Hide()
+		})
+		h.panel.Focus()
+	}, testDesktopEnvironment())
+	h.surface = launcherPanel(t, h.app)
+
+	return h
+}
+
+func (h *hostInstallHarness) deliver(paths ...string) {
+	h.app.Post(func() { h.receive(paths) })
+	h.app.Settle()
+}
+
+func (h *hostInstallHarness) store(t *testing.T) *install.Store {
+	t.Helper()
+	select {
+	case store := <-h.opened:
+		return store
+	case <-time.After(3 * time.Second):
+		t.Fatal("local Store did not open")
+		return nil
+	}
+}
+
+func (h *hostInstallHarness) state(t *testing.T) installflow.State {
+	t.Helper()
+	value := make(chan installflow.State, 1)
+	h.app.Post(func() { value <- h.settings.Plugins.State() })
+	h.app.Settle()
+	select {
+	case snapshot := <-value:
+		return snapshot
+	default:
+		t.Fatal("could not read graph-owned install state")
+		return installflow.State{}
+	}
+}
+
+func TestPluginPackagePath(t *testing.T) {
+	filename := filepath.Join(t.TempDir(), "local.NSPARK")
+	for _, tc := range []struct {
+		name  string
+		paths []string
+		want  error
+	}{
+		{"one absolute package", []string{filename}, nil},
+		{"none", nil, installflow.ErrManyFiles},
+		{"multiple", []string{filename, filename}, installflow.ErrManyFiles},
+		{"relative", []string{"local.nspark"}, installflow.ErrFile},
+		{"other extension", []string{filepath.Join(t.TempDir(), "local.zip")}, installflow.ErrFile},
+		{"empty path", []string{""}, installflow.ErrFile},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got, err := pluginPackagePath(tc.paths)
+			if !errors.Is(err, tc.want) || tc.want == nil && got != filename {
+				t.Fatalf("pluginPackagePath = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
+	h := startHostInstallHarness(t)
+	filename := hostPluginPackage(t, "demo.nspark", "1.0.0", nil)
+	select {
+	case <-h.opened:
+		t.Fatal("Store opened before viewing/importing plugins")
+	default:
+	}
+	h.deliver(filename)
+	store := h.store(t)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	if len(store.Snapshot()) != 0 {
+		t.Fatal("preview committed before risk confirmation")
+	}
+	if h.surface.Find("id:plugin-preview-name").Text != "本地测试插件" ||
+		h.surface.Find("id:plugin-preview-version").Text != "1.0.0" {
+		t.Fatal("preview does not show manifest identity")
+	}
+	if got := h.surface.Find("id:plugin-preview-source").Text; !strings.Contains(got, "demo.nspark") || strings.Contains(got, filepath.Dir(filename)) {
+		t.Fatalf("preview exposed incorrect source: %q", got)
+	}
+	h.surface.Press("id:plugin-risk-open")
+	h.surface.Find("id:plugin-risk-dialog")
+	if len(store.Snapshot()) != 0 {
+		t.Fatal("opening risk dialog committed the package")
+	}
+	if nsgotest.Target() == "windows" {
+		h.surface.Screenshot("plugin-install/preview-risk")
+		bounds := h.surface.Find("id:plugin-risk-dialog").Bounds()
+		if bounds.Size.Width > 420+1 || bounds.Origin.X < 200 {
+			t.Fatalf("risk dialog escaped right content viewport: %v", bounds)
+		}
+	}
+	h.surface.Key("Escape")
+	h.surface.WaitForGone("id:plugin-risk-dialog", time.Second)
+	h.surface.Find("id:plugin-preview")
+	if len(store.Snapshot()) != 0 {
+		t.Fatal("Escape installed a package")
+	}
+	h.surface.Press("id:plugin-risk-open")
+	h.surface.Press("id:plugin-risk-cancel")
+	h.surface.Find("id:plugin-preview")
+	h.surface.Press("id:plugin-risk-open")
+	h.surface.Press("id:plugin-risk-confirm")
+	h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
+	records := store.Snapshot()
+	if len(records) != 1 || records[0].Manifest.Version != "1.0.0" || records[0].Enabled {
+		t.Fatalf("actual installed snapshot = %+v", records)
+	}
+	if nsgotest.Target() == "windows" {
+		h.surface.Screenshot("plugin-install/completed")
+	}
+	h.surface.Press("id:plugin-install-done")
+	h.surface.WaitFor("id:plugin-list", time.Second)
+}
+
+func TestPluginInstallCancelPreviewAndClose(t *testing.T) {
+	h := startHostInstallHarness(t)
+	filename := hostPluginPackage(t, "demo.nspark", "1.0.0", nil)
+	panelID := h.surface.Config().ID
+	var store *install.Store
+
+	// 两个场景顺序驱动同一宿主，验证正式应用的单主面板生命周期。
+	// 原生 StartApp 的清理不关闭实际宿主，不能为每个子场景再开一个共享绘制设备的应用。
+	// Surface 的断言绑定父 testing.T，因此用阶段日志而非共享它的 t.Run。
+	for _, stage := range []struct {
+		name        string
+		closeWindow bool
+	}{
+		{name: "取消预览"},
+		{name: "关闭隐藏后结束设置", closeWindow: true},
+	} {
+		t.Logf("阶段：%s", stage.name)
+		h.deliver(filename)
+		if store == nil {
+			store = h.store(t)
+		}
+		h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+		if stage.closeWindow {
+			// 正式宿主把关闭请求转换为隐藏；隐藏不应取消预览或清理会话。
+			if h.surface.Close() {
+				t.Fatal("settings close request should be canceled and converted to hide")
+			}
+			h.surface.WaitUntil(time.Second, func() bool { return !h.surface.WindowState().Visible })
+			h.surface.Find("id:plugin-preview")
+			if len(store.Snapshot()) != 0 {
+				t.Fatal("hiding settings committed the package")
+			}
+
+			// 真正结束正文才销毁 Holder，并触发 installflow 的 Cancel 清理。
+			h.app.Post(func() { h.panel.Focus() })
+			h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
+			h.surface.Key("ctrl+q")
+		} else {
+			h.surface.Press("id:plugin-preview-cancel")
+		}
+		h.app.WaitUntil(3*time.Second, func() bool {
+			entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+			state := h.state(t)
+			return err == nil && len(entries) == 0 && state.Preview == nil &&
+				state.Phase == installflow.Idle
+		})
+		if len(store.Snapshot()) != 0 {
+			t.Fatal("cancel, hide or end committed the package")
+		}
+		if current := launcherPanel(t, h.app); current.Config().ID != panelID {
+			t.Fatal("取消、隐藏或结束设置不应替换主面板")
+		}
+	}
+}
+
+// TestPluginInstallCancelThenReimport 使用生产接收函数与设置按钮验证取消后可重新导入。
+// 旧请求晚到的确定性交错由 worker 回归覆盖；这里验证真实宿主的正常交互路径。
+func TestPluginInstallCancelThenReimport(t *testing.T) {
+	h := startHostInstallHarness(t)
+	var store *install.Store
+	for _, fixture := range []struct {
+		name    string
+		version string
+	}{
+		{name: "first.nspark", version: "1.0.0"},
+		{name: "second.nspark", version: "2.0.0"},
+	} {
+		h.deliver(hostPluginPackage(t, fixture.name, fixture.version, nil))
+		if store == nil {
+			store = h.store(t)
+		}
+		h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+		state := h.state(t)
+		if state.Phase != installflow.Previewing || state.Preview == nil ||
+			state.Preview.Manifest.Version != fixture.version ||
+			h.surface.Find("id:plugin-preview-version").Text != fixture.version {
+			t.Fatalf("重新导入没有保留正确预览: %+v", state)
+		}
+		if len(store.Snapshot()) != 0 {
+			t.Fatal("预览或取消意外提交了插件")
+		}
+		h.surface.Press("id:plugin-preview-cancel")
+		h.surface.WaitUntil(3*time.Second, func() bool {
+			state := h.state(t)
+			return state.Phase == installflow.Idle && state.Preview == nil
+		})
+		entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+		if err != nil || len(entries) != 0 || len(store.Snapshot()) != 0 {
+			t.Fatalf("取消后未清理暂存或意外提交: entries=%v, error=%v", entries, err)
+		}
+	}
+}
+
+func TestPluginInstallFilePickerAndDuplicateInputs(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("文件选择器 hook 只验证回调；原生视图使用生产接收函数，系统选择器需独立实测")
+	}
+	h := startHostInstallHarness(t)
+	first := hostPluginPackage(t, "first.nspark", "1.0.0", nil)
+	second := hostPluginPackage(t, "second.nspark", "2.0.0", nil)
+	h.surface.Press("id:launcher-brand")
+	h.surface.Press("id:app-settings-nav-plugins")
+	store := h.store(t)
+	h.surface.WaitFor("id:plugin-list", 3*time.Second)
+
+	// 用户取消选择无安装副作用，选择器选项也确实是单个专用包。
+	h.surface.Press("id:plugin-import-more")
+	h.surface.Press("id:plugin-import-local")
+	if len(h.app.FilePicks) != 1 || h.app.FilePicks[0].Limit != 1 ||
+		!slices.Equal(h.app.FilePicks[0].Types, []string{install.Extension}) {
+		t.Fatalf("file picker options = %+v", h.app.FilePicks)
+	}
+	if len(store.Snapshot()) != 0 || h.surface.Exists("id:plugin-preview") {
+		t.Fatal("picker cancellation changed installation")
+	}
+	// 选择器请求已声明 Limit=1，NSGo 会在回调前截断多余文件；
+	// 多路径拒绝由生产接收函数直接验证，避免把第一个包误当成单选结果。
+	h.deliver(first, second)
+	if state := h.state(t); state.Phase != installflow.Idle || len(store.Snapshot()) != 0 ||
+		h.surface.Exists("id:plugin-preview") {
+		t.Fatalf("multiple selected files changed install state: %+v", state)
+	}
+	h.app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: first}} }
+	h.surface.Press("id:plugin-import-more")
+	h.surface.Press("id:plugin-import-local")
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	h.deliver(second)
+	if got := h.surface.Find("id:plugin-preview-version").Text; got != "1.0.0" {
+		t.Fatalf("duplicate input replaced pending preview: %q", got)
+	}
+	if len(store.Snapshot()) != 0 {
+		t.Fatal("duplicate inputs committed a package")
+	}
+	h.surface.Press("id:plugin-preview-cancel")
+}
+
+func TestPluginInstallCompatibilityRejected(t *testing.T) {
+	h := startHostInstallHarness(t)
+	var store *install.Store
+
+	// 拒绝后的安装器可继续接收下一包；各阶段复用同一原生宿主与 Store。
+	for _, stage := range []struct {
+		name   string
+		modify func(*manifest.Manifest)
+	}{
+		{"host API", func(m *manifest.Manifest) { m.HostAPIVersion = 2 }},
+		{"runtime", func(m *manifest.Manifest) { m.Runtime.NSGo = "0.4.0" }},
+		{"capability", func(m *manifest.Manifest) { m.Capabilities = []string{"filesystem.read"} }},
+	} {
+		t.Logf("阶段：%s", stage.name)
+		before := h.state(t).Revision
+		h.deliver(hostPluginPackage(t, "incompatible.nspark", "1.0.0", stage.modify))
+		if store == nil {
+			store = h.store(t)
+		}
+		// 必须观察本次请求的新快照，不能把上次的错误误当作本次校验完成。
+		h.surface.WaitUntil(3*time.Second, func() bool {
+			state := h.state(t)
+			return state.Revision > before && state.Phase == installflow.Idle && state.Error
+		})
+		if h.surface.Exists("id:plugin-preview") || len(store.Snapshot()) != 0 {
+			t.Fatal("incompatible package reached preview or installation")
+		}
+		entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("拒绝包后未释放暂存: entries=%v, error=%v", entries, err)
+		}
+	}
+}
+
+func TestPluginInstallPreviewSurvivesThemeChange(t *testing.T) {
+	h := startHostInstallHarness(t)
+	h.deliver(hostPluginPackage(t, "demo.nspark", "1.0.0", nil))
+	store := h.store(t)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	h.surface.Press("id:app-settings-nav-appearance")
+	h.surface.Focus("id:app-settings-theme")
+	h.surface.Key("down")
+	h.surface.Key("down")
+	h.surface.Key("down")
+	h.surface.Key("enter")
+	h.surface.Press("id:app-settings-nav-plugins")
+	h.surface.Find("id:plugin-preview")
+	if h.state(t).Preview.Manifest.Version != "1.0.0" || len(store.Snapshot()) != 0 {
+		t.Fatal("theme change reset or committed pending preview")
+	}
+	h.surface.Press("id:plugin-preview-cancel")
+}

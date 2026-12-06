@@ -36,8 +36,23 @@ type Options struct {
 	// WindowVisible 返回宿主窗口当前是否真实可见。它读取宿主的实际可见状态，
 	// 让平台自动失焦隐藏也能清空输入；nil 时不监听。
 	WindowVisible func() bool
-	// Brand 是搜索栏右侧的品牌标识；nil 时完全不显示，也不承担任何点击行为。
+	// Brand 是搜索栏右侧的品牌标识；nil 时完全不显示。
 	Brand *core.SVG
+	// OpenSettings 打开同一主面板中的设置模式；nil 时品牌只作展示。
+	OpenSettings func()
+	// Content 返回当前嵌入内容；nil 表示搜索模式。内容由宿主管理生命周期，
+	// 启动器只复用卡片和顶部栏，不拥有安装事务或插件运行资源。
+	Content func() *Content
+}
+
+// Content 是主面板当前展示的正文及其顶部导航，不表示第三方插件已经运行。
+// Body 可使用宿主稳定 Scope 中的 Holder，返回搜索不会销毁正文状态。
+type Content struct {
+	Title   string
+	Body    core.Node
+	Actions core.Node
+	Back    func()
+	End     func()
 }
 
 // state 保存启动器视图运行期间的可变状态。
@@ -81,22 +96,54 @@ func View(cx *core.Scope, opts Options) core.Node {
 		queryRef: &core.Ref{},
 	}
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
-	s.bindKeys()
 	s.watchVisibility()
 
 	// 外观与显示器信息变化时重建整体布局；选中项等交互状态不在此依赖内，
 	// 因此选中变化只会更新对应 Tile 的样式，不会重建结果元素。
 	return core.Dynamic(func(*core.Scope) core.Node {
 		s.layout()
-		return s.render()
+		var content *Content
+		if s.opts.Content != nil {
+			content = s.opts.Content()
+		}
+		return s.render(content)
 	})
 }
 
 // render 构建透明窗口内的视觉卡片。
 // 外层用留白容纳描边与阴影，内层视觉内容仍保持设计尺寸；透明 panel 没有
 // 系统 DWM 阴影，因此阴影必须由公开内容在窗口范围内绘制。
-func (s *state) render() core.Node {
+func (s *state) render(content *Content) core.Node {
 	colors := s.colors()
+	header := core.Dynamic(func(cx *core.Scope) core.Node {
+		if content != nil {
+			// 返回事件先交给菜单、下拉和其它覆盖层；只有它们没有消费 Escape
+			// 时才离开当前正文。KeyAlways 会抢在 NSGo 的 Overlay.OnCancel 之前。
+			cx.OnBackPress(func() bool {
+				if content.Back == nil {
+					return false
+				}
+				content.Back()
+				return true
+			})
+			cx.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, func() {
+				if content.End != nil {
+					content.End()
+				}
+			})
+			return s.contentBar(colors, content)
+		}
+		s.bindKeys(cx)
+		return s.searchBar(colors)
+	})
+	// 按键属于实际显示的头栏，而不是一直存活的启动器 Scope。设置正文的
+	// 方向键和 Tab 交给控件处理；风险弹层、菜单打开时沿用 NSGo 的模态优先级。
+	var body core.Node
+	if content != nil {
+		body = content.Body
+	} else {
+		body = core.Group{s.errorLine(), core.Dynamic(s.results)}
+	}
 	return core.View{
 		TestID: "launcher-surface",
 		Style: core.Style{
@@ -122,11 +169,7 @@ func (s *state) render() core.Node {
 					}},
 					Overflow: core.Hidden,
 				},
-				Children: []core.Node{
-					s.searchBar(colors),
-					s.errorLine(),
-					core.Dynamic(s.results),
-				},
+				Children: []core.Node{header, body},
 			},
 		},
 	}
@@ -135,16 +178,16 @@ func (s *state) render() core.Node {
 // bindKeys 注册结果导航与 Esc 按键。
 // 四方向像 ZTools 一样在网格内导航并允许长按；文本输入控件保持焦点，
 // 由 KeyAlways 保证方向键不会先被输入框的光标移动消费。
-func (s *state) bindKeys() {
+func (s *state) bindKeys(cx *core.Scope) {
 	always := core.KeyOptions{When: core.KeyAlways}
 	repeat := core.KeyOptions{When: core.KeyAlways, Repeat: true}
-	s.cx.OnKeyWith("left", repeat, func() { s.move(-1) })
-	s.cx.OnKeyWith("right", repeat, func() { s.move(1) })
-	s.cx.OnKeyWith("down", repeat, func() { s.moveVertical(1) })
-	s.cx.OnKeyWith("up", repeat, func() { s.moveVertical(-1) })
-	s.cx.OnKeyWith("tab", always, func() { s.move(1) })
-	s.cx.OnKeyWith("shift+tab", always, func() { s.move(-1) })
-	s.cx.OnKeyWith("escape", always, s.escape)
+	cx.OnKeyWith("left", repeat, func() { s.move(-1) })
+	cx.OnKeyWith("right", repeat, func() { s.move(1) })
+	cx.OnKeyWith("down", repeat, func() { s.moveVertical(1) })
+	cx.OnKeyWith("up", repeat, func() { s.moveVertical(-1) })
+	cx.OnKeyWith("tab", always, func() { s.move(1) })
+	cx.OnKeyWith("shift+tab", always, func() { s.move(-1) })
+	cx.OnKeyWith("escape", always, s.escape)
 }
 
 // watchVisibility 监听宿主窗口的真实可见状态：窗口一旦隐藏就清空输入并收起结果，

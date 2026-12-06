@@ -163,6 +163,43 @@ func TestTestInstallInPrepareFailure(t *testing.T) {
 	assertDirEmpty(t, base)
 }
 
+// TestCommitTestPackageReleasesFailedPrepared 验证错误返回中的资源也会被释放，不进入 Commit。
+func TestCommitTestPackageReleasesFailedPrepared(t *testing.T) {
+	t.Parallel()
+
+	parent := t.TempDir()
+	prepareErr := errors.New("injected preparation failure")
+	var prepared *install.Prepared
+	var directory string
+	store := &fakeInstallStore{
+		prepare: func(ctx context.Context, filename string, policy install.Policy) (*install.Prepared, error) {
+			owner, err := install.Prepare(ctx, filename, parent, policy)
+			if err != nil {
+				return owner, err
+			}
+			prepared, directory = owner, owner.Directory()
+			t.Cleanup(func() {
+				if err := owner.Close(); err != nil {
+					t.Errorf("释放隔离 Prepared: %v", err)
+				}
+			})
+
+			return owner, prepareErr
+		},
+	}
+	record, err := commitTestPackage(context.Background(), store, validTestPackage(t), newDevPolicy(1, "0.5.0", nil), "", "")
+	if !errors.Is(err, prepareErr) || record.TransactionID != "" || prepared == nil {
+		t.Fatalf("准备失败未原样报告: record=%+v error=%v owner=%v", record, err, prepared != nil)
+	}
+	if prepared.Directory() != "" {
+		t.Fatalf("准备失败返回的资源未释放: %q", prepared.Directory())
+	}
+	if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("准备失败后隔离暂存仍存在: %v", err)
+	}
+	assertDirEmpty(t, parent)
+}
+
 func TestTestInstallInCancellation(t *testing.T) {
 	t.Parallel()
 

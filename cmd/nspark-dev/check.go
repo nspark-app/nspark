@@ -54,11 +54,11 @@ type prepareFunc func(ctx context.Context, filename, stagingParent string, polic
 // prepareInstall 直接调用正式安装准备流程。
 func prepareInstall(ctx context.Context, filename, stagingParent string, policy install.Policy) (preparedPackage, error) {
 	prepared, err := install.Prepare(ctx, filename, stagingParent, policy)
-	if err != nil {
-		// 不把空指针装进接口，否则释放时会误认为存在暂存对象。
+	if prepared == nil {
+		// 不把空指针装进接口；失败时非 nil owner 仍交给外层释放。
 		return nil, err
 	}
-	return prepared, nil
+	return prepared, err
 }
 
 // checkOptions 是 check 子命令解析后的输入。

@@ -17,6 +17,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 // TestMain 为 Windows 原生面板用例注册 NSGo 测试入口。
@@ -47,8 +48,8 @@ func TestLauncherTrayAndQuit(t *testing.T) {
 	}
 
 	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
-	a.ChoosePopup(settingsWindowTitle)
-	a.Surface("title:" + settingsWindowTitle).Find("id:app-settings-theme")
+	a.ChoosePopup(settingsview.Title)
+	panel.Find("id:app-settings-theme")
 
 	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
 	a.ChoosePopup("退出 NSpark")
@@ -96,7 +97,7 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 		index := search.NewIndex(entries)
 		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			h.scope = view
-			return host.launcherContent(cx, func() *search.Index { return index }, nil)(view)
+			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil)(view)
 		})
 		panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()
@@ -386,18 +387,62 @@ func TestSettingsRemainSearchableWhenAppScanReturnsPartialResults(t *testing.T) 
 	panel.Find("role:option 声音设置")
 }
 
+func TestLauncherSettingsEscapeClosesOverlayBeforeLeaving(t *testing.T) {
+	a := startTestApp(t, t.Context(), nil, noApplications)
+	panel := launcherPanel(t, a)
+
+	panel.Press("id:launcher-brand")
+	panel.Find("id:app-settings-theme")
+
+	// 内容菜单是普通 Overlay；Escape 应先关闭菜单，不能跳回搜索模式。
+	panel.Press("id:panel-content-actions")
+	panel.WaitFor("id:panel-action-end", time.Second)
+	panel.Key("Escape")
+	panel.WaitForGone("id:panel-action-end", time.Second)
+	panel.Find("id:app-settings-theme")
+	if panel.Exists("id:launcher-query") {
+		t.Fatal("关闭设置操作菜单时不应返回启动器")
+	}
+
+	// 第二次 Escape 才离开设置正文。
+	panel.Key("Escape")
+	panel.Find("id:launcher-query")
+}
+
+func TestLauncherSettingsEscapeClosesThemeSelectBeforeLeaving(t *testing.T) {
+	a := startTestApp(t, t.Context(), nil, noApplications)
+	panel := launcherPanel(t, a)
+
+	panel.Press("id:launcher-brand")
+	panel.Find("id:app-settings-theme")
+	panel.Focus("id:app-settings-theme")
+	panel.Key("Enter")
+	panel.WaitFor("role:listbox", time.Second)
+	panel.Key("Escape")
+	panel.WaitForGone("role:listbox", time.Second)
+	panel.Find("id:app-settings-theme")
+	if panel.Exists("id:launcher-query") {
+		t.Fatal("关闭主题下拉时不应返回启动器")
+	}
+
+	panel.Key("Escape")
+	panel.Find("id:launcher-query")
+}
+
 func TestLauncherOpensHostSettings(t *testing.T) {
 	const query = "id:launcher-query"
 	const result = `role:option "NSpark 设置"`
 	var scope *core.Scope
-	host := New(nil, noApplications, nil, func(search.Entry) error {
-		t.Error("宿主设置不应交给 Windows Shell")
+	host := New(nil, noApplications, nil, func(entry search.Entry) error {
+		if entry.Kind == search.HostSetting {
+			t.Error("宿主设置不应交给 Windows Shell")
+		}
 		return nil
 	}, nil)
 	a := nsgotest.StartApp(t, func(cx *core.Scope) {
 		scope = cx
 		host.start(t.Context(), cx)
-	}, testDesktopEnvironment(), nsgotest.Storage(map[string]string{appearanceStorageKey: appearanceLightValue}))
+	}, testDesktopEnvironment(), nsgotest.Storage(map[string]string{"appearance": "light"}))
 	if got := appAppearance(t, a, scope); got != core.AppearanceLight {
 		t.Fatalf("启动时的应用主题 = %v，期望浅色", got)
 	}
@@ -408,21 +453,33 @@ func TestLauncherOpensHostSettings(t *testing.T) {
 		panel.Key("Escape")
 	}
 
+	// Surfaces 也包含托盘图标；验证打开前后身份与种类，不把托盘误算成设置窗。
+	before := a.Surfaces()
+	for _, surface := range before {
+		t.Logf("打开设置前 surface: %+v", surface.Config())
+		if kind := surface.Config().Kind; kind != nsgotest.SurfacePanel && kind != nsgotest.SurfaceTrayIcon {
+			t.Fatalf("应用不应创建额外窗口，surface = %+v", surface.Config())
+		}
+	}
 	panel.Type(query, "shez")
 	panel.Key("Enter")
-	settings := a.Surface("title:" + settingsWindowTitle)
-	settings.Find("id:app-settings-theme")
-	if nsgotest.Target() == "windows" {
-		panel.WaitUntil(2*time.Second, func() bool { return !panel.WindowState().Visible })
+	panel.Find("id:app-settings-theme")
+	after := a.Surfaces()
+	if len(after) != len(before) {
+		t.Fatalf("打开设置改变了 surface 数量：打开前 %d，打开后 %d", len(before), len(after))
 	}
-	a.Post(func() { openAppSettings(scope) })
-	if got := a.Surface("title:" + settingsWindowTitle); got != settings {
-		t.Fatal("从启动器打开的设置应与宿主复用同一窗口")
+	for i, surface := range after {
+		t.Logf("打开设置后 surface: %+v", surface.Config())
+		if got, want := surface.Config(), before[i].Config(); got.ID != want.ID || got.Kind != want.Kind || got.Main != want.Main {
+			t.Fatalf("打开设置改变了 surface 身份：打开前 %+v，打开后 %+v", want, got)
+		}
 	}
-	panel.Find("id:launcher-section-title")
-	if got := panel.Find(query).Text; got != "" {
-		t.Fatalf("打开设置并隐藏启动器后，查询 = %q，期望清空", got)
+	if launcherPanel(t, a) != panel {
+		t.Fatal("设置应复用原来的唯一主面板")
 	}
+	panel.Find("id:panel-content-back")
+	panel.Press("id:panel-content-back")
+	panel.Find("id:launcher-query")
 	panel.Find(result)
 }
 

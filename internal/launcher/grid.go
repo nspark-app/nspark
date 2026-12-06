@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nspark-dev/nspark/internal/search"
@@ -127,17 +128,32 @@ func (s *state) searchBar(colors palette) core.Node {
 		},
 	}
 
-	// 品牌只作为标识显示，nil 时完全不占位，也不伪装成设置按钮。
+	// 品牌位于搜索栏右侧；组合根提供回调时，它同时作为设置入口。
 	if s.opts.Brand != nil {
-		children = append(children, core.SVGView{
-			SVG:    s.opts.Brand,
-			TestID: "launcher-brand",
-			Label:  "NSpark",
-			Style:  core.Style{Width: core.Pt(brandSize), Height: core.Pt(brandSize)},
-		})
+		brand := core.SVGView{
+			SVG:   s.opts.Brand,
+			Style: core.Style{Width: core.Pt(brandSize), Height: core.Pt(brandSize)},
+		}
+		if s.opts.OpenSettings == nil {
+			brand.TestID = "launcher-brand"
+			brand.Label = "NSpark"
+			children = append(children, brand)
+		} else {
+			children = append(children, base.Button{
+				TestID: "launcher-brand", Label: "打开 NSpark 设置",
+				Style: core.Style{
+					Width: core.Pt(brandSize), Height: core.Pt(brandSize),
+					CornerRadius: 4,
+					FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text},
+				},
+				OnPress:  func(core.PressEvent) { s.opts.OpenSettings() },
+				Children: []core.Node{brand},
+			})
+		}
 	}
 
 	return core.View{
+		TestID: "launcher-header",
 		Style: core.Style{
 			Height:     core.Pt(searchBarHeight),
 			Direction:  core.Row,

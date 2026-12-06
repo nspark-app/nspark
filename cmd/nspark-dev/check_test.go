@@ -421,6 +421,28 @@ func TestCheckPackageRemovesParentOnPrepareError(t *testing.T) {
 	assertDirEmpty(t, base)
 }
 
+// TestCheckPackageReleasesOwnerOnPrepareError 验证失败非 nil owner 不会被检查流程忽略。
+func TestCheckPackageReleasesOwnerOnPrepareError(t *testing.T) {
+	base := t.TempDir()
+	prepareErr := errors.New("injected prepare error")
+	var owner *fakePrepared
+	prepare := func(_ context.Context, _, stagingParent string, _ install.Policy) (preparedPackage, error) {
+		owner = &fakePrepared{parent: stagingParent}
+		return owner, prepareErr
+	}
+	var output bytes.Buffer
+	err := checkPackageIn(context.Background(), checkOptions{
+		filename: "fixture.nspark", hostAPIVersion: 1, nsgoVersion: "0.5.0",
+	}, prepare, &output, base)
+	if !errors.Is(err, prepareErr) || owner == nil || !owner.closed || !owner.parentExistedAtClose {
+		t.Fatalf("准备失败资源未按顺序释放: owner=%+v error=%v", owner, err)
+	}
+	if output.Len() != 0 {
+		t.Fatalf("准备失败却报告成功: %q", output.String())
+	}
+	assertDirEmpty(t, base)
+}
+
 // TestCheckPackageReportsCloseError 验证关闭失败会传达，且仍尝试删除父目录。
 func TestCheckPackageReportsCloseError(t *testing.T) {
 	base := t.TempDir()

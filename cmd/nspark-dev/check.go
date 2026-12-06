@@ -126,7 +126,7 @@ func parseLocalPackageFlags(command string, args []string, stderr io.Writer) (lo
 
 	var (
 		hostAPI = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
-		nsgo    = fs.String("nsgo", "", "调用方提供的宿主 NSGo 版本（必填，例如 0.4.0）")
+		nsgo    = fs.String("nsgo", "", "调用方提供的宿主 NSGo 版本（必填，例如 0.5.0）")
 		caps    stringList
 		update  string
 	)
@@ -297,7 +297,7 @@ func printCheckUsage(w io.Writer) {
         调用方提供的宿主 Host API 版本，必须显式给出。示例中的 1
         只是调用者输入，不代表当前宿主支持该版本
   -nsgo string
-        调用方提供的宿主 NSGo 版本，例如 0.4.0
+        调用方提供的宿主 NSGo 版本，例如 0.5.0
   -capability name
         调用方声明宿主支持的能力，可重复；默认不声明任何能力
 

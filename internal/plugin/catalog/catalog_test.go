@@ -14,7 +14,7 @@ import (
 const validTx = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
 
 // validManifestJSON 是最小的合法插件清单；保持单行便于在记录 JSON 中定位替换。
-const validManifestJSON = `{"format":"nspark-plugin","formatVersion":1,"target":"nspark","id":"dev.example.minimal","name":"Minimal","version":"0.1.0","entry":"bundle.js","hostApiVersion":1,"runtime":{"nsgo":"0.4.0"}}`
+const validManifestJSON = `{"format":"nspark-plugin","formatVersion":1,"target":"nspark","id":"dev.example.minimal","name":"Minimal","version":"0.1.0","entry":"bundle.js","hostApiVersion":1,"runtime":{"nsgo":"0.5.0"}}`
 
 // validDirectory 是合法记录对应的规范版本目录。
 const validDirectory = "dev.example.minimal/versions/0.1.0-" + validTx
@@ -72,7 +72,7 @@ func testRecord(id, version, transactionID string, enabled bool) Record {
 			Entry:          "bundle.js",
 			Keywords:       []string{"keyword"},
 			HostAPIVersion: 1,
-			Runtime:        manifest.Runtime{NSGo: "0.4.0"},
+			Runtime:        manifest.Runtime{NSGo: "0.5.0"},
 		},
 	}
 }

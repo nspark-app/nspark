@@ -29,7 +29,7 @@ func testManifestJSON(capabilities ...string) string {
 		"version":        "1.0.0",
 		"entry":          "bundle.js",
 		"hostApiVersion": 1,
-		"runtime":        map[string]any{"nsgo": "0.4.0"},
+		"runtime":        map[string]any{"nsgo": "0.5.0"},
 	}
 	if len(capabilities) > 0 {
 		manifest["capabilities"] = capabilities
@@ -101,7 +101,7 @@ func TestRunCheckSuccess(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := run(context.Background(), []string{
-		"check", "-host-api", "1", "-nsgo", "0.4.0", pkg,
+		"check", "-host-api", "1", "-nsgo", "0.5.0", pkg,
 	}, &stdout, &stderr)
 
 	if code != exitOK {
@@ -146,7 +146,7 @@ func TestRunCheckRejectsInvalidPackages(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
 			code := run(context.Background(), []string{
-				"check", "-host-api", tt.hostAPI, "-nsgo", "0.4.0", tt.pkg,
+				"check", "-host-api", tt.hostAPI, "-nsgo", "0.5.0", tt.pkg,
 			}, &stdout, &stderr)
 
 			if code != exitFailure {
@@ -162,7 +162,7 @@ func TestRunCheckRejectsInvalidPackages(t *testing.T) {
 // TestPrepareInstallDoesNotReturnTypedNil 验证真实准备失败时没有待释放对象。
 func TestPrepareInstallDoesNotReturnTypedNil(t *testing.T) {
 	parent := t.TempDir()
-	prepared, err := prepareInstall(context.Background(), validTestPackage(t), parent, newDevPolicy(2, "0.4.0", nil))
+	prepared, err := prepareInstall(context.Background(), validTestPackage(t), parent, newDevPolicy(2, "0.5.0", nil))
 	if !errors.Is(err, manifest.ErrIncompatibleHostAPI) || prepared != nil {
 		t.Fatalf("prepareInstall() = (%v, %v), want (nil, ErrIncompatibleHostAPI)", prepared, err)
 	}
@@ -179,7 +179,7 @@ func TestCheckPackageWithCanceledContext(t *testing.T) {
 	err := checkPackageIn(ctx, checkOptions{
 		filename:       validTestPackage(t),
 		hostAPIVersion: 1,
-		nsgoVersion:    "0.4.0",
+		nsgoVersion:    "0.5.0",
 	}, prepareInstall, &stdout, base)
 	if !errors.Is(err, context.Canceled) || stdout.Len() != 0 {
 		t.Fatalf("checkPackageIn() error = %v, output = %q; want context.Canceled and no output", err, stdout.String())
@@ -201,12 +201,12 @@ func TestRunCheckCapabilitySupport(t *testing.T) {
 	}{
 		{
 			name: "默认能力集为空时拒绝",
-			args: []string{"check", "-host-api", "1", "-nsgo", "0.4.0", pkg},
+			args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", pkg},
 			want: exitFailure,
 		},
 		{
 			name: "显式声明能力后通过",
-			args: []string{"check", "-host-api", "1", "-nsgo", "0.4.0", "-capability", "network", pkg},
+			args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "-capability", "network", pkg},
 			want: exitOK,
 		},
 	}
@@ -230,13 +230,13 @@ func TestRunCheckUsageErrors(t *testing.T) {
 		args []string
 	}{
 		{name: "缺少文件参数", args: []string{"check"}},
-		{name: "缺少 host-api", args: []string{"check", "-nsgo", "0.4.0", "fixture.nspark"}},
-		{name: "host-api 为 0", args: []string{"check", "-host-api", "0", "-nsgo", "0.4.0", "fixture.nspark"}},
+		{name: "缺少 host-api", args: []string{"check", "-nsgo", "0.5.0", "fixture.nspark"}},
+		{name: "host-api 为 0", args: []string{"check", "-host-api", "0", "-nsgo", "0.5.0", "fixture.nspark"}},
 		{name: "缺少 nsgo", args: []string{"check", "-host-api", "1", "fixture.nspark"}},
-		{name: "多个文件参数", args: []string{"check", "-host-api", "1", "-nsgo", "0.4.0", "a.nspark", "b.nspark"}},
+		{name: "多个文件参数", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "a.nspark", "b.nspark"}},
 		{name: "未知选项", args: []string{"check", "-unknown"}},
-		{name: "非法 host-api", args: []string{"check", "-host-api", "abc", "-nsgo", "0.4.0", "fixture.nspark"}},
-		{name: "空能力名", args: []string{"check", "-host-api", "1", "-nsgo", "0.4.0", "-capability", "", "fixture.nspark"}},
+		{name: "非法 host-api", args: []string{"check", "-host-api", "abc", "-nsgo", "0.5.0", "fixture.nspark"}},
+		{name: "空能力名", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspark"}},
 	}
 
 	for _, tt := range tests {
@@ -319,7 +319,7 @@ func TestNewDevPolicy(t *testing.T) {
 
 // TestNewDevPolicyDefaultCapabilities 验证未显式声明时能力集为空。
 func TestNewDevPolicyDefaultCapabilities(t *testing.T) {
-	policy := newDevPolicy(1, "0.4.0", nil)
+	policy := newDevPolicy(1, "0.5.0", nil)
 	if len(policy.Host.Capabilities) != 0 {
 		t.Fatalf("Host.Capabilities = %v, want empty", policy.Host.Capabilities)
 	}
@@ -374,7 +374,7 @@ func TestCheckPackageReleasesBeforeRemovingParent(t *testing.T) {
 	if err := checkPackageIn(context.Background(), checkOptions{
 		filename:       "fixture.nspark",
 		hostAPIVersion: 1,
-		nsgoVersion:    "0.4.0",
+		nsgoVersion:    "0.5.0",
 	}, prepare, &stdout, base); err != nil {
 		t.Fatalf("checkPackageIn() error = %v", err)
 	}
@@ -407,7 +407,7 @@ func TestCheckPackageRemovesParentOnPrepareError(t *testing.T) {
 	err := checkPackageIn(context.Background(), checkOptions{
 		filename:       "fixture.nspark",
 		hostAPIVersion: 1,
-		nsgoVersion:    "0.4.0",
+		nsgoVersion:    "0.5.0",
 	}, prepare, io.Discard, base)
 
 	if err == nil {
@@ -431,7 +431,7 @@ func TestCheckPackageReportsCloseError(t *testing.T) {
 	err := checkPackageIn(context.Background(), checkOptions{
 		filename:       "fixture.nspark",
 		hostAPIVersion: 1,
-		nsgoVersion:    "0.4.0",
+		nsgoVersion:    "0.5.0",
 	}, prepare, io.Discard, base)
 
 	if err == nil {
@@ -455,7 +455,7 @@ func TestCheckPackageReportsOutputError(t *testing.T) {
 	err := checkPackageIn(context.Background(), checkOptions{
 		filename:       "fixture.nspark",
 		hostAPIVersion: 1,
-		nsgoVersion:    "0.4.0",
+		nsgoVersion:    "0.5.0",
 	}, prepare, failingWriter{}, base)
 
 	if err == nil {
@@ -477,7 +477,7 @@ func TestRunCheckAddsDeadline(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runCheckWithPrepare(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.4.0", "fixture.nspark",
+		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspark",
 	}, prepare, &stdout, &stderr)
 
 	if code != exitOK {
@@ -501,7 +501,7 @@ func TestRunCheckPropagatesCancellation(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runCheckWithPrepare(ctx, []string{
-		"-host-api", "1", "-nsgo", "0.4.0", "fixture.nspark",
+		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspark",
 	}, prepare, &stdout, &stderr)
 
 	if code != exitFailure {

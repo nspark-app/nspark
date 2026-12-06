@@ -45,7 +45,7 @@ func manifestJSON(target, entry, icon string, hostAPI uint32, nsgo string) strin
 
 // validManifest 返回与默认宿主匹配的合法无签名清单。
 func validManifest() string {
-	return manifestJSON("nspark", "bundle.js", "assets/icon.png", 1, "0.4.0")
+	return manifestJSON("nspark", "bundle.js", "assets/icon.png", 1, "0.5.0")
 }
 
 // validEntries 返回合法包内容，附带的辅助文件只用于验证保存而非执行。
@@ -127,7 +127,7 @@ func testPolicy() Policy {
 		ManifestBytes: 1 << 16,
 		Host: manifest.Host{
 			APIVersion:   1,
-			NSGoVersion:  "0.4.0",
+			NSGoVersion:  "0.5.0",
 			Capabilities: []string{"clipboard.read"},
 		},
 	}
@@ -370,7 +370,7 @@ func TestPrepareRejectsInvalidManifest(t *testing.T) {
 	}{
 		{
 			name:      "wrong target",
-			manifest:  manifestJSON("other", "bundle.js", "assets/icon.png", 1, "0.4.0"),
+			manifest:  manifestJSON("other", "bundle.js", "assets/icon.png", 1, "0.5.0"),
 			wantIs:    manifest.ErrUnsupportedTarget,
 			wantStage: StageManifest,
 		},
@@ -448,7 +448,7 @@ func TestPrepareRequiresExactEntryAndIconNames(t *testing.T) {
 			sourceDir := t.TempDir()
 			stagingParent := t.TempDir()
 			entries := []zipEntry{
-				{name: "manifest.json", data: []byte(manifestJSON("nspark", tt.entry, tt.icon, 1, "0.4.0"))},
+				{name: "manifest.json", data: []byte(manifestJSON("nspark", tt.entry, tt.icon, 1, "0.5.0"))},
 				{name: "bundle.js", data: []byte("console.log('demo');")},
 				{name: "assets/icon.png", data: []byte("PNG")},
 			}
@@ -554,25 +554,25 @@ func TestPrepareCompatibility(t *testing.T) {
 	}{
 		{
 			name:    "host api mismatch",
-			host:    manifest.Host{APIVersion: 2, NSGoVersion: "0.4.0", Capabilities: []string{"clipboard.read"}},
+			host:    manifest.Host{APIVersion: 2, NSGoVersion: "0.5.0", Capabilities: []string{"clipboard.read"}},
 			wantIs:  manifest.ErrIncompatibleHostAPI,
 			wantAPI: 2,
 		},
 		{
 			name:    "host api not configured",
-			host:    manifest.Host{NSGoVersion: "0.4.0", Capabilities: []string{"clipboard.read"}},
+			host:    manifest.Host{NSGoVersion: "0.5.0", Capabilities: []string{"clipboard.read"}},
 			wantIs:  manifest.ErrIncompatibleHostAPI,
 			wantAPI: 0,
 		},
 		{
-			name:    "nsgo mismatch",
-			host:    manifest.Host{APIVersion: 1, NSGoVersion: "0.5.0", Capabilities: []string{"clipboard.read"}},
+			name:    "old nsgo does not match current fixture",
+			host:    manifest.Host{APIVersion: 1, NSGoVersion: "0.4.0", Capabilities: []string{"clipboard.read"}},
 			wantIs:  manifest.ErrIncompatibleNSGo,
 			wantAPI: 1,
 		},
 		{
 			name:    "capability missing",
-			host:    manifest.Host{APIVersion: 1, NSGoVersion: "0.4.0"},
+			host:    manifest.Host{APIVersion: 1, NSGoVersion: "0.5.0"},
 			wantIs:  manifest.ErrUnsupportedCapability,
 			wantAPI: 1,
 		},

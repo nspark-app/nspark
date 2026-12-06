@@ -74,14 +74,14 @@ func TestRunTestInstallUsage(t *testing.T) {
 		args []string
 	}{
 		{name: "missing package"},
-		{name: "missing host API", args: []string{"-nsgo", "0.4.0", "fixture.nspark"}},
-		{name: "zero host API", args: []string{"-host-api", "0", "-nsgo", "0.4.0", "fixture.nspark"}},
-		{name: "host API overflow", args: []string{"-host-api", "4294967296", "-nsgo", "0.4.0", "fixture.nspark"}},
+		{name: "missing host API", args: []string{"-nsgo", "0.5.0", "fixture.nspark"}},
+		{name: "zero host API", args: []string{"-host-api", "0", "-nsgo", "0.5.0", "fixture.nspark"}},
+		{name: "host API overflow", args: []string{"-host-api", "4294967296", "-nsgo", "0.5.0", "fixture.nspark"}},
 		{name: "missing NSGo", args: []string{"-host-api", "1", "fixture.nspark"}},
-		{name: "multiple packages", args: []string{"-host-api", "1", "-nsgo", "0.4.0", "a.nspark", "b.nspark"}},
-		{name: "empty capability", args: []string{"-host-api", "1", "-nsgo", "0.4.0", "-capability", "", "fixture.nspark"}},
-		{name: "empty update", args: []string{"-host-api", "1", "-nsgo", "0.4.0", "-update", "", "fixture.nspark"}},
-		{name: "blank update", args: []string{"-host-api", "1", "-nsgo", "0.4.0", "-update", "  ", "fixture.nspark"}},
+		{name: "multiple packages", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "a.nspark", "b.nspark"}},
+		{name: "empty capability", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspark"}},
+		{name: "empty update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "", "fixture.nspark"}},
+		{name: "blank update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "  ", "fixture.nspark"}},
 		{name: "unknown option", args: []string{"-root", "unused"}},
 	}
 	for _, tt := range tests {

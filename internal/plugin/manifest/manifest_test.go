@@ -22,7 +22,7 @@ const fullManifestJSON = `{
   "icon": "assets/icon.png",
   "keywords": ["timestamp", "unix", "时间戳", "日期"],
   "hostApiVersion": 1,
-  "runtime": {"nsgo": "0.4.0"},
+  "runtime": {"nsgo": "0.5.0"},
   "capabilities": ["clipboard.read", "clipboard.write"]
 }`
 
@@ -35,7 +35,7 @@ const minimalManifestJSON = `{
   "version": "0.1.0",
   "entry": "bundle.js",
   "hostApiVersion": 1,
-  "runtime": {"nsgo": "0.4.0"}
+  "runtime": {"nsgo": "0.5.0"}
 }`
 
 // parseValid 解析必须成功的清单，失败时终止测试。
@@ -82,7 +82,7 @@ func TestParseValid(t *testing.T) {
 		if len(m.Keywords) != 4 || len(m.Capabilities) != 2 {
 			t.Fatalf("unexpected collections: %+v", m)
 		}
-		if m.HostAPIVersion != 1 || m.Runtime.NSGo != "0.4.0" {
+		if m.HostAPIVersion != 1 || m.Runtime.NSGo != "0.5.0" {
 			t.Fatalf("unexpected compatibility fields: %+v", m)
 		}
 	})
@@ -111,7 +111,7 @@ func TestParseValid(t *testing.T) {
 
 		m := parseValid(t, minimalManifestJSON)
 		m.Version = "1.0.0-beta.1+build.5"
-		m.Runtime.NSGo = "0.4.0-rc.1+meta"
+		m.Runtime.NSGo = "0.5.0-rc.1+meta"
 		if err := parseManifest(t, m); err != nil {
 			t.Fatalf("Parse() error = %v", err)
 		}
@@ -165,14 +165,14 @@ func TestParseStrictJSON(t *testing.T) {
 		{name: "trailing document", data: []byte(minimalManifestJSON + `{}`)},
 		{name: "top-level array", data: []byte(`[]`)},
 		{name: "top-level null", data: []byte(`null`)},
-		{name: "invalid utf8", data: []byte("{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"target\":\"nspark\",\"id\":\"dev.example.x\",\"name\":\"\xff\",\"version\":\"1.0.0\",\"entry\":\"bundle.js\",\"hostApiVersion\":1,\"runtime\":{\"nsgo\":\"0.4.0\"}}")},
-		{name: "unpaired surrogate", data: []byte(`{"format":"nspark-plugin","formatVersion":1,"target":"nspark","id":"dev.example.x","name":"\ud800","version":"1.0.0","entry":"bundle.js","hostApiVersion":1,"runtime":{"nsgo":"0.4.0"}}`)},
+		{name: "invalid utf8", data: []byte("{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"target\":\"nspark\",\"id\":\"dev.example.x\",\"name\":\"\xff\",\"version\":\"1.0.0\",\"entry\":\"bundle.js\",\"hostApiVersion\":1,\"runtime\":{\"nsgo\":\"0.5.0\"}}")},
+		{name: "unpaired surrogate", data: []byte(`{"format":"nspark-plugin","formatVersion":1,"target":"nspark","id":"dev.example.x","name":"\ud800","version":"1.0.0","entry":"bundle.js","hostApiVersion":1,"runtime":{"nsgo":"0.5.0"}}`)},
 		{name: "missing required entry", data: []byte(strings.Replace(minimalManifestJSON, `"entry": "bundle.js",`, ``, 1))},
 		{name: "wrong type formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": "1"`, 1))},
 		{name: "null required name", data: []byte(strings.Replace(minimalManifestJSON, `"name": "Minimal"`, `"name": null`, 1))},
 		{name: "negative formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": -1`, 1))},
 		{name: "host api version negative", data: []byte(strings.Replace(minimalManifestJSON, `"hostApiVersion": 1`, `"hostApiVersion": -1`, 1))},
-		{name: "unknown runtime field", data: []byte(strings.Replace(minimalManifestJSON, `"nsgo": "0.4.0"`, `"nsgo": "0.4.0", "extra": true`, 1))},
+		{name: "unknown runtime field", data: []byte(strings.Replace(minimalManifestJSON, `"nsgo": "0.5.0"`, `"nsgo": "0.5.0", "extra": true`, 1))},
 		{name: "empty description is valid", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "description": "",`, 1))},
 	}
 
@@ -272,8 +272,8 @@ func TestParseSemanticErrors(t *testing.T) {
 		{name: "version empty build", mutate: func(m *Manifest) { m.Version = "1.2.3+" }, want: ErrInvalidVersion, field: "version"},
 		{name: "version non numeric", mutate: func(m *Manifest) { m.Version = "1.2.x" }, want: ErrInvalidVersion, field: "version"},
 		{name: "version trailing space", mutate: func(m *Manifest) { m.Version = "1.2.3 " }, want: ErrInvalidVersion, field: "version"},
-		{name: "runtime nsgo two segments", mutate: func(m *Manifest) { m.Runtime.NSGo = "0.4" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
-		{name: "runtime nsgo leading v", mutate: func(m *Manifest) { m.Runtime.NSGo = "v0.4.0" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
+		{name: "runtime nsgo two segments", mutate: func(m *Manifest) { m.Runtime.NSGo = "0.5" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
+		{name: "runtime nsgo leading v", mutate: func(m *Manifest) { m.Runtime.NSGo = "v0.5.0" }, want: ErrInvalidVersion, field: "runtime.nsgo"},
 
 		{name: "entry absolute", mutate: func(m *Manifest) { m.Entry = "/bundle.js" }, want: ErrInvalidPath, field: "entry"},
 		{name: "entry drive", mutate: func(m *Manifest) { m.Entry = "C:/bundle.js" }, want: ErrInvalidPath, field: "entry"},
@@ -338,7 +338,7 @@ func TestCheckCompatibility(t *testing.T) {
 	t.Parallel()
 
 	base := parseValid(t, minimalManifestJSON)
-	host := Host{APIVersion: 1, NSGoVersion: "0.4.0"}
+	host := Host{APIVersion: 1, NSGoVersion: "0.5.0"}
 
 	t.Run("exact match", func(t *testing.T) {
 		t.Parallel()
@@ -374,7 +374,7 @@ func TestCheckCompatibility(t *testing.T) {
 		t.Parallel()
 
 		other := host
-		other.NSGoVersion = "0.4.1"
+		other.NSGoVersion = "0.5.1"
 		if err := CheckCompatibility(base, other); !errors.Is(err, ErrIncompatibleNSGo) {
 			t.Fatalf("CheckCompatibility() error = %v, want ErrIncompatibleNSGo", err)
 		}

@@ -277,7 +277,7 @@ func printTestInstallUsage(w io.Writer) {
   -host-api uint
         调用方提供的宿主 Host API 正整数版本，必须显式给出
   -nsgo string
-        调用方提供的精确 NSGo 版本，必须显式给出，例如 0.4.0
+        调用方提供的精确 NSGo 版本，必须显式给出，例如 0.5.0
   -capability name
         宿主支持的能力，可重复；默认空集合，不代表授权
   -update package.nspark

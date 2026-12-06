@@ -1,0 +1,394 @@
+package install
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// storeTestTxAlt 是第二个合法事务 ID，全部由允许字符 B 组成。
+const storeTestTxAlt = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+
+func TestRecoverRollsBackFirstInstall(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	record := storeRecord(t, "1.0.0", storeTestTx, false)
+	staging := writeStagingTree(t, root, "first", "1.0.0")
+	writeVersionTree(t, root, record)
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTx,
+		PreviousTransactionID: "",
+		Staging:               staging,
+		Record:                record,
+	})
+
+	store := openStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	assertPathMissing(t, filepath.Join(root, filepath.FromSlash(record.Directory)))
+	assertPathMissing(t, filepath.Join(root, filepath.FromSlash(staging)))
+	assertPathMissing(t, journalPath)
+	assertPathMissing(t, filepath.Join(root, storeTestID, currentFilename))
+	if snapshot := store.Snapshot(); len(snapshot) != 0 {
+		t.Fatalf("Snapshot() after first-install rollback = %+v", snapshot)
+	}
+}
+
+func TestRecoverRollsBackUpdate(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	oldRecord := storeRecord(t, "1.0.0", storeTestTx, true)
+	writeVersionTree(t, root, oldRecord)
+	writeCurrentFile(t, root, oldRecord)
+
+	newRecord := storeRecord(t, "2.0.0", storeTestTxAlt, true)
+	staging := writeStagingTree(t, root, "update", "2.0.0")
+	writeVersionTree(t, root, newRecord)
+	previousRecord := oldRecord.Clone()
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTxAlt,
+		PreviousTransactionID: storeTestTx,
+		PreviousRecord:        &previousRecord,
+		Staging:               staging,
+		Record:                newRecord,
+	})
+
+	store := openStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	assertPathMissing(t, filepath.Join(root, filepath.FromSlash(newRecord.Directory)))
+	assertPathMissing(t, filepath.Join(root, filepath.FromSlash(staging)))
+	assertPathMissing(t, journalPath)
+
+	// 旧 current 与旧版本保持不变。
+	if got := readCurrentRecord(t, root, storeTestID); got.TransactionID != oldRecord.TransactionID {
+		t.Fatalf("current transaction = %q, want %q", got.TransactionID, oldRecord.TransactionID)
+	}
+	if data, err := os.ReadFile(filepath.Join(versionDir(root, oldRecord), "bundle.js")); err != nil || string(data) != "console.log('1.0.0');" {
+		t.Fatalf("old version content = %q, %v", data, err)
+	}
+	got, ok := store.Lookup(storeTestID)
+	if !ok || got.TransactionID != oldRecord.TransactionID {
+		t.Fatalf("Lookup() = %+v, %v", got, ok)
+	}
+}
+
+func TestRecoverRejectsCurrentWithMatchingTransactionButDifferentRecord(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	journalRecord := storeRecord(t, "2.0.0", storeTestTxAlt, true)
+	currentRecord := journalRecord.Clone()
+	currentRecord.Enabled = false
+	writeVersionTree(t, root, journalRecord)
+	writeCurrentFile(t, root, currentRecord)
+	staging := writeStagingTree(t, root, "same-tx-different-record", "2.0.0")
+	previousRecord := storeRecord(t, "1.0.0", storeTestTx, true)
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTxAlt,
+		PreviousTransactionID: storeTestTx,
+		PreviousRecord:        &previousRecord,
+		Staging:               staging,
+		Record:                journalRecord,
+	})
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("journal removed: %v", err)
+	}
+	if _, err := os.Stat(versionDir(root, journalRecord)); err != nil {
+		t.Fatalf("version removed: %v", err)
+	}
+	if got := readCurrentRecord(t, root, storeTestID); got.Enabled {
+		t.Fatal("current record changed during recovery")
+	}
+}
+
+func TestRecoverKeepsPublishedVersion(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	oldRecord := storeRecord(t, "1.0.0", storeTestTx, true)
+	newRecord := storeRecord(t, "2.0.0", storeTestTxAlt, true)
+	writeVersionTree(t, root, newRecord)
+	writeCurrentFile(t, root, newRecord)
+	staging := writeStagingTree(t, root, "published", "2.0.0")
+	previousRecord := oldRecord.Clone()
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTxAlt,
+		PreviousTransactionID: storeTestTx,
+		PreviousRecord:        &previousRecord,
+		Staging:               staging,
+		Record:                newRecord,
+	})
+
+	tempPath := filepath.Join(root, storeTestID, currentFilename+"."+storeTestTxAlt+".tmp")
+	if err := os.WriteFile(tempPath, []byte("temp"), 0o644); err != nil {
+		t.Fatalf("write temp error = %v", err)
+	}
+
+	store := openStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	// current 指向目标：保留版本，清理暂存、临时文件与日志。
+	if _, err := os.Stat(versionDir(root, newRecord)); err != nil {
+		t.Fatalf("published version removed: %v", err)
+	}
+	assertPathMissing(t, filepath.Join(root, filepath.FromSlash(staging)))
+	assertPathMissing(t, tempPath)
+	assertPathMissing(t, journalPath)
+
+	got, ok := store.Lookup(storeTestID)
+	if !ok || got.TransactionID != newRecord.TransactionID {
+		t.Fatalf("Lookup() = %+v, %v", got, ok)
+	}
+	_ = oldRecord
+}
+
+func TestRecoverRejectsCorruptCurrent(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	record := storeRecord(t, "1.0.0", storeTestTx, false)
+	writeVersionTree(t, root, record)
+	currentPath := filepath.Join(root, storeTestID, currentFilename)
+	if err := os.WriteFile(currentPath, []byte("{broken"), 0o644); err != nil {
+		t.Fatalf("write corrupt current error = %v", err)
+	}
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+
+	// 损坏证据保留，不误删版本目录。
+	if _, err := os.Stat(versionDir(root, record)); err != nil {
+		t.Fatalf("version directory removed: %v", err)
+	}
+	if data, err := os.ReadFile(currentPath); err != nil || string(data) != "{broken" {
+		t.Fatalf("corrupt current changed: %q, %v", data, err)
+	}
+}
+
+func TestRecoverRejectsContradictoryJournal(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	oldRecord := storeRecord(t, "1.0.0", storeTestTx, true)
+	writeVersionTree(t, root, oldRecord)
+	writeCurrentFile(t, root, oldRecord)
+
+	newRecord := storeRecord(t, "2.0.0", storeTestTxAlt, true)
+	staging := writeStagingTree(t, root, "contradiction", "2.0.0")
+	writeVersionTree(t, root, newRecord)
+	previousRecord := oldRecord.Clone()
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTxAlt,
+		PreviousTransactionID: storeTestTx,
+		PreviousRecord:        &previousRecord,
+		Staging:               staging,
+		Record:                newRecord,
+	})
+
+	// current 指向第三个事务，既不等于目标也不等于前一个引用。
+	otherRecord := storeRecord(t, "3.0.0", "DDDDDDDDDDDDDDDDDDDDDDDDDD", true)
+	writeCurrentFile(t, root, otherRecord)
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+
+	if _, err := os.Stat(versionDir(root, newRecord)); err != nil {
+		t.Fatalf("new version removed: %v", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("journal removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(staging))); err != nil {
+		t.Fatalf("staging removed: %v", err)
+	}
+}
+
+func TestRecoverRejectsCorruptJournal(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	journalDir := filepath.Join(root, storeTestID, transactionsDirname)
+	if err := os.MkdirAll(journalDir, 0o755); err != nil {
+		t.Fatalf("create journal dir error = %v", err)
+	}
+	journalPath := filepath.Join(journalDir, storeTestTx+".json")
+	if err := os.WriteFile(journalPath, []byte("{broken"), 0o644); err != nil {
+		t.Fatalf("write corrupt journal error = %v", err)
+	}
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("corrupt journal removed: %v", err)
+	}
+}
+
+func TestRecoverRejectsStagingTraversal(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	record := storeRecord(t, "1.0.0", storeTestTx, false)
+	staging := writeStagingTree(t, root, "traversal", "1.0.0")
+	data, err := encodeJournal(transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTx,
+		PreviousTransactionID: "",
+		Staging:               staging,
+		Record:                record,
+	})
+	if err != nil {
+		t.Fatalf("encodeJournal() error = %v", err)
+	}
+	bad := strings.Replace(string(data), `"staging":"`+staging+`"`,
+		`"staging":"staging/../escape"`, 1)
+	if bad == string(data) {
+		t.Fatal("failed to craft traversal staging path")
+	}
+
+	journalDir := filepath.Join(root, storeTestID, transactionsDirname)
+	if err := os.MkdirAll(journalDir, 0o755); err != nil {
+		t.Fatalf("create journal dir error = %v", err)
+	}
+	journalPath := filepath.Join(journalDir, storeTestTx+".json")
+	if err := os.WriteFile(journalPath, []byte(bad), 0o644); err != nil {
+		t.Fatalf("write journal error = %v", err)
+	}
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("journal with traversal staging removed: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(staging))); err != nil {
+		t.Fatalf("staging removed: %v", err)
+	}
+}
+
+func TestRecoverRejectsVersionManifestMismatch(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	record := storeRecord(t, "2.0.0", storeTestTx, false)
+	writeCurrentFile(t, root, record)
+
+	// 目标版本目录存在，但实际清单仍是旧版本。
+	full := versionDir(root, record)
+	for name, data := range map[string]string{
+		"manifest.json":   storeManifest("1.0.0"),
+		"bundle.js":       "console.log('1.0.0');",
+		"assets/icon.png": "PNG-1.0.0",
+	} {
+		path := filepath.Join(full, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+			t.Fatalf("create mismatch tree error = %v", err)
+		}
+		if err := os.WriteFile(path, []byte(data), 0o644); err != nil {
+			t.Fatalf("write mismatch file error = %v", err)
+		}
+	}
+	journalPath := writeJournalFile(t, root, transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTx,
+		PreviousTransactionID: "",
+		Staging:               stagingDirname + "/" + stagingPattern + "mismatch",
+		Record:                record,
+	})
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Stat(full); err != nil {
+		t.Fatalf("mismatched version removed: %v", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("journal removed: %v", err)
+	}
+}
+
+func TestRecoverLeavesUnknownEvidence(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	journalDir := filepath.Join(root, storeTestID, transactionsDirname)
+	if err := os.MkdirAll(journalDir, 0o755); err != nil {
+		t.Fatalf("create journal dir error = %v", err)
+	}
+	notePath := filepath.Join(journalDir, "notes.txt")
+	if err := os.WriteFile(notePath, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write note error = %v", err)
+	}
+	topPath := filepath.Join(root, "README.txt")
+	if err := os.WriteFile(topPath, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("write top note error = %v", err)
+	}
+
+	store := openStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	if snapshot := store.Snapshot(); len(snapshot) != 0 {
+		t.Fatalf("Snapshot() = %+v, want empty", snapshot)
+	}
+	for _, path := range []string{notePath, topPath} {
+		if data, err := os.ReadFile(path); err != nil || string(data) != "keep" {
+			t.Fatalf("unknown evidence %q = %q, %v", path, data, err)
+		}
+	}
+}
+
+func TestRecoverRejectsSymlinkCurrent(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	target := filepath.Join(root, "outside.json")
+	if err := os.WriteFile(target, []byte("{}"), 0o644); err != nil {
+		t.Fatalf("write target error = %v", err)
+	}
+	currentPath := filepath.Join(root, storeTestID, currentFilename)
+	if err := os.MkdirAll(filepath.Dir(currentPath), 0o755); err != nil {
+		t.Fatalf("create plugin dir error = %v", err)
+	}
+	if err := os.Symlink(target, currentPath); err != nil {
+		t.Skipf("symlink unavailable: %v", err)
+	}
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Lstat(currentPath); err != nil {
+		t.Fatalf("symlink current removed: %v", err)
+	}
+}

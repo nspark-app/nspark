@@ -126,6 +126,18 @@ type Prepared struct {
 	parent string
 	dir    string
 	value  manifest.Manifest
+
+	// 以下字段只由 Store 管理：owner 标识暂存目录所属的写入 Store，
+	// staging 是安装根内的逻辑暂存路径，source 是本地包文件名。
+	owner   *Store
+	staging string
+	source  string
+
+	// state、result 与 commitErr 记录提交所有权状态；Close 与 Commit 都通过
+	// mu 串行。重复提交已成功的 Prepared 返回原结果与原错误。
+	state     preparedState
+	result    CommitResult
+	commitErr error
 }
 
 // Directory 返回本次准备的暂存子目录。
@@ -162,6 +174,9 @@ func (p *Prepared) Manifest() manifest.Manifest {
 //
 // 成功删除后重复调用返回 nil。删除失败时保留目录和状态，返回包装 ErrCleanup
 // 的 *Error，调用方可以重试；不会删除暂存父目录或其他现有内容。
+//
+// 一旦提交已经把暂存目录转移为版本目录，Close 不再拥有该目录，也不会删除
+// 已发布或待恢复的版本；此时 Close 是幂等的无操作。
 func (p *Prepared) Close() error {
 	if p == nil {
 		return nil
@@ -170,13 +185,23 @@ func (p *Prepared) Close() error {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 
+	// 只有尚未转移所有权的 Prepared 才拥有可删除的暂存目录。
+	if p.state != preparedNew {
+		p.dir = ""
+
+		return nil
+	}
 	if p.dir == "" {
+		p.state = preparedClosed
+
 		return nil
 	}
 	if err := removeStagingDir(p.dir, p.parent); err != nil {
 		return err
 	}
 	p.dir = ""
+	p.staging = ""
+	p.state = preparedClosed
 
 	return nil
 }

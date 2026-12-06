@@ -1,7 +1,7 @@
 // Command nspark-dev 是 NSpark 插件开发者的本地工具。
 //
-// 当前只提供 check 子命令：在不安装、不执行包内代码、不联网的前提下，
-// 校验本地 .nspark 包的结构、清单与宿主兼容性。
+// check 校验本地包，test-install 在独立临时目录中演练版本提交和更新；
+// 两个命令都不执行包内代码、不联网，也不修改正式用户安装目录。
 package main
 
 import (
@@ -39,6 +39,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "check":
 		return runCheck(ctx, args[1:], stdout, stderr)
+	case "test-install":
+		return runTestInstall(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printRootUsage(stdout)
 		return exitOK
@@ -55,9 +57,10 @@ func printRootUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev <命令> [参数]
 
 命令:
-  check   校验本地 .nspark 插件包，不安装、不执行、不联网
-  help    显示本帮助
+  check          校验本地 .nspark 插件包，不安装、不执行、不联网
+  test-install   在隔离临时目录演练安装和可选更新，不执行、不联网
+  help           显示本帮助
 
-使用 "nspark-dev check -h" 查看 check 的完整选项。
+使用 "nspark-dev <命令> -h" 查看对应命令的完整选项。
 `)
 }

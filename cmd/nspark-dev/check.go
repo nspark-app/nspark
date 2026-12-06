@@ -101,11 +101,26 @@ func runCheckWithPrepare(ctx context.Context, args []string, prepare prepareFunc
 	return exitOK
 }
 
-// parseCheckFlags 解析 check 子命令参数。帮助请求返回 flag.ErrHelp；
-// 其它解析或用法错误已输出说明和用法，并返回 errUsage。
+// parseCheckFlags 沿用本地包命令的兼容参数校验；check 不接受更新演练参数。
 func parseCheckFlags(args []string, stderr io.Writer) (checkOptions, error) {
-	fs := flag.NewFlagSet("check", flag.ContinueOnError)
-	// 不使用 flag 自带的输出，改为在下方统一转义后输出，避免控制字符直达终端。
+	opts, err := parseLocalPackageFlags("check", args, stderr)
+	return opts.checkOptions, err
+}
+
+// localPackageOptions 共享本地检查与安装演练的输入，更新包只用于 test-install。
+type localPackageOptions struct {
+	checkOptions
+	update string
+}
+
+// parseLocalPackageFlags 统一处理显式宿主参数，避免两个命令的默认能力或版本规则漂移。
+func parseLocalPackageFlags(command string, args []string, stderr io.Writer) (localPackageOptions, error) {
+	usage := printCheckUsage
+	if command == "test-install" {
+		usage = printTestInstallUsage
+	}
+	fs := flag.NewFlagSet(command, flag.ContinueOnError)
+	// flag 错误可能包含输入的控制字符，统一转义后再写终端。
 	fs.SetOutput(io.Discard)
 	fs.Usage = func() {}
 
@@ -113,41 +128,53 @@ func parseCheckFlags(args []string, stderr io.Writer) (checkOptions, error) {
 		hostAPI = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
 		nsgo    = fs.String("nsgo", "", "调用方提供的宿主 NSGo 版本（必填，例如 0.4.0）")
 		caps    stringList
+		update  string
 	)
 	fs.Var(&caps, "capability", "调用方声明宿主支持的能力，可重复；默认空集合")
+	if command == "test-install" {
+		fs.StringVar(&update, "update", "", "在临时安装根中继续演练同一插件的新版本")
+	}
 
+	fail := func(message string) (localPackageOptions, error) {
+		fmt.Fprintf(stderr, "nspark-dev %s: %s\n\n", command, sanitizeTerminal(message))
+		usage(stderr)
+		return localPackageOptions{}, errUsage
+	}
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			printCheckUsage(stderr)
-			return checkOptions{}, flag.ErrHelp
+			usage(stderr)
+			return localPackageOptions{}, flag.ErrHelp
 		}
-		fmt.Fprintf(stderr, "nspark-dev check: %s\n\n", sanitizeTerminal(err.Error()))
-		printCheckUsage(stderr)
-		return checkOptions{}, errUsage
+		return fail(err.Error())
 	}
-
 	if fs.NArg() != 1 {
-		fmt.Fprintf(stderr, "nspark-dev check: 需要且只能提供一个 .nspark 文件，实际收到 %d 个参数\n\n", fs.NArg())
-		printCheckUsage(stderr)
-		return checkOptions{}, errUsage
+		return fail(fmt.Sprintf("需要且只能提供一个 .nspark 文件，实际收到 %d 个参数", fs.NArg()))
 	}
-	// host-api 必须由调用者显式给出，不能把 0 或示例值当成宿主支持版本。
+	// 正整数要求同时保证参数被显式提供，示例值不能成为隐含宿主版本。
 	if *hostAPI == 0 || *hostAPI > math.MaxUint32 {
-		fmt.Fprintf(stderr, "nspark-dev check: -host-api 必须是 1..%d 的整数\n\n", uint64(math.MaxUint32))
-		printCheckUsage(stderr)
-		return checkOptions{}, errUsage
+		return fail(fmt.Sprintf("-host-api 必须是 1..%d 的整数", uint64(math.MaxUint32)))
 	}
 	if strings.TrimSpace(*nsgo) == "" {
-		fmt.Fprint(stderr, "nspark-dev check: 必须提供 -nsgo 宿主运行时版本\n\n")
-		printCheckUsage(stderr)
-		return checkOptions{}, errUsage
+		return fail("必须提供 -nsgo 宿主运行时版本")
+	}
+	var emptyUpdate bool
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "update" && strings.TrimSpace(update) == "" {
+			emptyUpdate = true
+		}
+	})
+	if emptyUpdate {
+		return fail("-update 必须提供更新包路径")
 	}
 
-	return checkOptions{
-		filename:       fs.Arg(0),
-		hostAPIVersion: uint32(*hostAPI),
-		nsgoVersion:    *nsgo,
-		capabilities:   caps,
+	return localPackageOptions{
+		checkOptions: checkOptions{
+			filename:       fs.Arg(0),
+			hostAPIVersion: uint32(*hostAPI),
+			nsgoVersion:    *nsgo,
+			capabilities:   caps,
+		},
+		update: update,
 	}, nil
 }
 

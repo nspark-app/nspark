@@ -28,7 +28,18 @@ go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.4.0 .\example.nspark
 
 `-host-api` 和 `-nsgo` 必填，当前与清单值精确匹配；上述值仅用于示例，不代表图形宿主已发布 Host API。能力支持集默认为空，可用重复的 `-capability <name>` 声明宿主支持哪些能力。这不授予插件权限。直接运行编译后的 `nspark-dev` 时，退出码 `0` 表示通过，`1` 表示校验、I/O 或清理失败，`2` 表示用法错误。
 
-当前检查的是暂行格式，不验证插件代码的行为，也不解码图标。安装确认、版本提交与插件运行尚未接入；开发校验限额不是正式安装配额。
+当前检查的是暂行格式，不验证插件代码的行为，也不解码图标；开发校验限额不是正式安装配额。
+
+## 本地安装演练
+
+`nspark-dev test-install` 在新建的临时安装根中演练首次版本提交、目录重新读取，以及可选的同一插件版本更新。它会保留旧版本、要求显式提供宿主兼容性参数，不授予能力、不执行插件或辅助程序、不联网，也不接触正式用户安装目录。只有临时 Store 关闭且文件清理成功后才报告通过。
+
+```powershell
+ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.4.0 .\example.nspark
+ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.4.0 -update .\example-1.1.0.nspark .\example.nspark
+```
+
+本命令验证的是内部安装目录、版本指针和事务恢复基础；正式安装确认界面、能力授权、插件搜索、加载和运行尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
 
 ## 测试
 

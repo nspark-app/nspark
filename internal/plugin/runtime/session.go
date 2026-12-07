@@ -1,0 +1,389 @@
+// Package runtime 为已安装的 .nspark bundle 提供宿主内部的原生 TSX 会话。
+//
+// 当前只接收已启用、固定事务且不声明能力的版本，不提供启用、授权、搜索、
+// Host API、持久化或窗口入口。进程内运行与 capability 约束不是 OS 沙箱。
+// NSGo 默认媒体 asset、WebView、字体和日志边界尚未收紧，禁止据此开放真实包入口。
+package runtime
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/tsx"
+	"github.com/nsgo-dev/nsgo/tsx/pkg"
+
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+var (
+	// ErrInvalidContext 表示调用方没有提供会话的生命周期 context。
+	ErrInvalidContext = errors.New("plugin runtime: context is required")
+	// ErrInvalidOwner 表示正文没有可用的原生视图 Scope。
+	ErrInvalidOwner = errors.New("plugin runtime: a live view scope is required")
+	// ErrAlreadyMounted 表示同一会话已经绑定了正文，不能重复运行或跨 tree 搬移。
+	ErrAlreadyMounted = errors.New("plugin runtime: session is already mounted")
+	// ErrClosed 表示会话已关闭或正在关闭，不可重新挂载。
+	ErrClosed = errors.New("plugin runtime: session is closed")
+)
+
+const maxErrorSnapshotBytes = 4096
+
+// errorSnapshot 故意不提供 Unwrap，只保留文本，不引用脚本异常或其运行时。
+type errorSnapshot string
+
+func (e errorSnapshot) Error() string { return string(e) }
+
+// snapshotError 只保留标准取消 sentinel 或最多 4 KiB 的有效 UTF-8 文本。
+// 清理无效字节也处理截断的尾部字符；Clone 避免小切片保留整段原始错误字符串。
+func snapshotError(err error) error {
+	if err == nil {
+		return nil
+	}
+	switch {
+	case errors.Is(err, ErrClosed), errors.Is(err, tsx.ErrViewClosed):
+		return nil
+	case errors.Is(err, context.Canceled):
+		return context.Canceled
+	case errors.Is(err, context.DeadlineExceeded):
+		return context.DeadlineExceeded
+	}
+
+	message := err.Error()
+	message = message[:min(len(message), maxErrorSnapshotBytes)]
+	return errorSnapshot(strings.Clone(strings.ToValidUTF8(message, "")))
+}
+
+// Options 只配置安装入口的读取上限；正数与工程上界沿用 ReadBundle 的校验。
+// 本模块的宿主兼容标记、空能力集合和运行限制不由插件或调用方扩大。
+type Options struct {
+	ManifestBytes int64
+	BundleBytes   int64
+}
+
+// Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
+// PluginID、Version、TransactionID 来自实际安装记录，InstanceID 由宿主随机生成。
+type Identity struct {
+	PluginID      string
+	InstanceID    string
+	Version       string
+	TransactionID string
+}
+
+// Phase 仅描述内部正文的生命周期，不代表窗口可见、隐藏或分离状态。
+type Phase uint8
+
+const (
+	PhaseUnknown Phase = iota
+	PhaseReady
+	PhaseStarting
+	PhaseRunning
+	PhaseClosing
+	PhaseClosed
+)
+
+// State 是并发安全的会话快照。Err 只供宿主诊断，脚本和自定义取消错误为有界文本，
+// 不可原样展示或记录；正常关闭为 nil，标准 context 取消保留 errors.Is 语义。
+type State struct {
+	Phase Phase
+	Err   error
+}
+
+// Session 只能由 New 创建，不应复制。Mount 在图线程调用一次；Close、State、
+// Identity 和 Done 可从任意 goroutine 调用。Close 不等待图线程，Done 才确认回收。
+//
+// 生命周期 context 专属于本会话，故与 cancel 一起持有；不复用为后续请求 context。
+// 没有常驻 worker、后台队列或轮询任务，只有一个可停止的 context 取消回调。
+type Session struct {
+	mu       sync.Mutex
+	identity Identity
+	state    State
+	source   string
+	life     context.Context
+	cancel   context.CancelCauseFunc
+	stop     func() bool
+	done     chan struct{}
+	isBound  bool
+
+	// owner 只用于线程安全的 Post；Dispose 一律在其图线程执行。
+	owner *core.Scope
+	view  *tsx.ViewRuntime
+}
+
+// New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
+// ctx 同时约束读取及随后会话的整个存活期，调用方不可在读取后立即取消它。
+//
+// 只允许内部安装兼容标记 1、NSGo 0.5.0 和空能力；标记 1 不是公开 Host API。
+// 所有输入均经 Store.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
+func New(
+	ctx context.Context,
+	store *install.Store,
+	id, expectedTransactionID string,
+	options Options,
+) (*Session, error) {
+	if ctx == nil {
+		return nil, ErrInvalidContext
+	}
+	bundle, err := store.ReadBundle(ctx, id, expectedTransactionID, install.BundlePolicy{
+		ManifestBytes: options.ManifestBytes,
+		BundleBytes:   options.BundleBytes,
+		Host: manifest.Host{
+			APIVersion: 1, NSGoVersion: "0.5.0", Capabilities: []string{},
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("plugin runtime: read installed entry: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+
+	life, cancel := context.WithCancelCause(ctx)
+	s := &Session{
+		identity: Identity{
+			PluginID: bundle.Record.Manifest.ID, InstanceID: rand.Text(),
+			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
+		},
+		state: State{Phase: PhaseReady}, source: bundle.Source,
+		life: life, cancel: cancel, done: make(chan struct{}),
+	}
+	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
+	s.mu.Lock()
+	if s.state.Phase != PhaseClosed {
+		s.stop = stop
+		stop = nil
+	}
+	s.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+
+	return s, nil
+}
+
+// Identity 返回宿主身份的值复制，修改返回值不改变会话。
+func (s *Session) Identity() Identity { return s.identity }
+
+// State 返回内部生命周期与错误的同步快照。
+func (s *Session) State() State {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.state
+}
+
+// Done 在未挂载内容已丢弃，或图线程真正销毁正文及其运行时后关闭。
+// 不可在图线程同步等待本通道，否则会阻止待执行的 Dispose。
+func (s *Session) Done() <-chan struct{} { return s.done }
+
+// Mount 将会话绑定到一个视图 tree，返回同 tree 内的正文占位，不访问磁盘。
+// 必须在图线程、稳定的宿主 Scope 下调用；一次会话最多挂载一次，不用于跨窗迁移。
+// 不放置返回的 Node 不会执行脚本，但关闭/销毁 owner 仍会回收会话。
+func (s *Session) Mount(cx *core.Scope) (core.Node, error) {
+	if s == nil || s.done == nil {
+		return nil, ErrClosed
+	}
+	if cx == nil || cx.Disposed() || !cx.HasTree() {
+		return nil, ErrInvalidOwner
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosing || s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if s.isBound {
+		s.mu.Unlock()
+		return nil, ErrAlreadyMounted
+	}
+	s.isBound = true
+	s.state.Phase = PhaseStarting
+	s.mu.Unlock()
+
+	owner := cx.Child()
+	// Cleanup 在子树全部释放后完成确认；Holder 负责真正移除原生节点。
+	owner.Run(func() { owner.Cleanup(s.finish) })
+	holder := core.NewHolder(owner, func(body *core.Scope) core.Node {
+		return core.Catch{
+			Try: s.render,
+			Fallback: func(_ *core.Scope, err error, _ func()) core.Node {
+				s.requestClose(err)
+				return nil
+			},
+		}
+	})
+	s.mu.Lock()
+	s.owner = owner
+	closing := s.state.Phase == PhaseClosing
+	s.mu.Unlock()
+	if closing {
+		owner.Dispose()
+	}
+
+	return holder.Place(), nil
+}
+
+// render 只在首次放置正文时调用，Catch 将入口和子树错误收敛到当前会话。
+func (s *Session) render(cx *core.Scope) core.Node {
+	s.mu.Lock()
+	if s.state.Phase != PhaseStarting {
+		s.mu.Unlock()
+		return nil
+	}
+	source, life := s.source, s.life
+	s.source = ""
+	s.mu.Unlock()
+
+	content := tsx.Sandboxed(s.identity.PluginID+"/"+s.identity.InstanceID, source, s.sandbox())(cx)
+	if life.Err() != nil {
+		s.requestClose(context.Cause(life))
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseStarting && s.view != nil && !s.view.Stopped() {
+		s.state.Phase = PhaseRunning
+	}
+	s.mu.Unlock()
+	return content
+}
+
+// sandbox 显式切断 capability 与 Host 继承。运行限额沿用 NSGo 0.5.0 默认数值，
+// 但使用独立值，不共享其可变全局配置；这些是工程保护，不是性能达标结论。
+func (s *Session) sandbox() tsx.Sandbox {
+	return tsx.Sandbox{
+		Capabilities: &pkg.Capabilities{}, Grant: &pkg.Capabilities{},
+		Host: nil, Storage: s.identity.PluginID, DisableStorage: true,
+		Limits: &tsx.Limits{
+			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
+			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
+			Body: 64 << 20, Memory: 64 << 20, Storage: 1 << 20,
+		},
+		OnViewRuntime: s.publishRuntime,
+		OnStop: func(err error) {
+			// Catch 释放失败分支时也会正常 Dispose；Fallback 只保存错误快照。
+			if !errors.Is(err, tsx.ErrViewClosed) {
+				s.requestClose(err)
+			}
+		},
+	}
+}
+
+// publishRuntime 在入口执行前登记句柄，补上取消先于句柄发布的交错。
+func (s *Session) publishRuntime(view *tsx.ViewRuntime) {
+	s.mu.Lock()
+	if s.state.Phase != PhaseClosed {
+		s.view = view
+	}
+	closing := s.state.Phase == PhaseClosing || s.state.Phase == PhaseClosed
+	reason, life := s.state.Err, s.life
+	s.mu.Unlock()
+	if life != nil && life.Err() != nil {
+		reason = context.Cause(life)
+		s.requestClose(reason)
+		closing = true
+	}
+	if closing {
+		view.Interrupt(stopReason(reason))
+	}
+}
+
+// Close 请求正常关闭，幂等且不等待图线程。中断 JS 后仍必须 Dispose owner；
+// 调用方通过 Done 确认完成，不能把 Close 返回当成资源已释放。
+func (s *Session) Close() {
+	if s != nil && s.done != nil {
+		s.requestClose(nil)
+	}
+}
+
+// requestClose 只同步生命周期及句柄，错误取文、中断、取消和投递均在锁外。
+func (s *Session) requestClose(reason error) {
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return
+	}
+	needsDiagnostic := s.state.Err == nil
+	s.mu.Unlock()
+
+	var diagnostic error
+	if needsDiagnostic {
+		diagnostic = snapshotError(reason)
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return
+	}
+	if s.state.Err == nil {
+		s.state.Err = diagnostic
+	}
+	if s.state.Phase == PhaseClosing {
+		s.mu.Unlock()
+		return
+	}
+	s.state.Phase = PhaseClosing
+	owner, view, bound, cancel := s.owner, s.view, s.isBound, s.cancel
+	s.mu.Unlock()
+
+	cause := diagnostic
+	if cause == nil {
+		cause = ErrClosed
+	}
+	cancel(cause)
+	if view != nil {
+		view.Interrupt(stopReason(reason))
+	}
+	if owner != nil {
+		owner.Post(owner.Dispose)
+	} else if !bound {
+		// 未绑定图资源时无需等待图线程，直接丢弃尚未执行的源码。
+		s.finish()
+	}
+}
+
+// stopReason 仅把主动关闭映射为 TSX 的正常 Dispose 原因，其余保留原始错误。
+func stopReason(reason error) error {
+	if reason == nil || errors.Is(reason, ErrClosed) {
+		return tsx.ErrViewClosed
+	}
+	return reason
+}
+
+// finish 在 owner 的末尾清理（或从未绑定时）发布终态并断开会话引用。
+func (s *Session) finish() {
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return
+	}
+	life, needsDiagnostic := s.life, s.state.Err == nil
+	s.mu.Unlock()
+
+	var diagnostic error
+	if needsDiagnostic {
+		diagnostic = snapshotError(context.Cause(life))
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return
+	}
+	if s.state.Err == nil {
+		s.state.Err = diagnostic
+	}
+	s.state.Phase = PhaseClosed
+	s.owner, s.view, s.source = nil, nil, ""
+	stop, cancel := s.stop, s.cancel
+	s.life, s.cancel, s.stop = nil, nil, nil
+	s.mu.Unlock()
+
+	if stop != nil {
+		stop()
+	}
+	// owner 可在未调用 Close 时销毁；仍须解除派生 context 与父级的关联。
+	cancel(ErrClosed)
+	close(s.done)
+}

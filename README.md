@@ -41,7 +41,18 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 - 清单和 bundle 的字节上限由调用方显式传入，分别不得超过 1 MiB 和 128 MiB 的工程上界；同时检查句柄大小和实际读取量。成功只返回固定版本记录的深复制及非空、有效 UTF-8 源码，句柄在返回前关闭。
 - 不解析或执行 JavaScript，不创建 TSX 运行时、不授予能力、不改变安装或用户数据。启用状态与宿主支持能力都不代表用户授权；读取检查不证明代码可信，也不消除同一用户并发篡改或提供 OS 强隔离。
 
-新安装仍保持未启用，当前没有启用或运行按钮。实际运行所需的会话身份、权限、资源访问和关闭合同将在后续模块实现。
+新安装仍保持未启用，当前没有启用或运行按钮。
+
+## 内部原生运行会话基础
+
+`internal/plugin/runtime` 新增仅供宿主内部使用的会话适配，**尚未接入正式应用入口**。它不是公开 SDK，也不代表已满足开放真实插件运行所需的安全边界：
+
+- `New` 在图线程外调用 `Store.ReadBundle`，只接收固定事务、已启用、内部安装兼容标记 1、NSGo 0.5.0 且无声明能力的版本；构造阶段不执行代码。宿主绑定插件 ID、版本、事务及随机实例 ID，不从插件传参取得身份。
+- `Mount` 在图线程绑定同一 tree 内的正文，一次会话只挂载一次；`tsx.Sandboxed` 使用显式非 nil 空 Capabilities/Grant、空 Host，并按插件 ID 设置存储分区、禁用 Storage。Secrets 依靠能力拒绝，不能把禁用 Storage 当成禁用 Secrets。该分区未开放存储操作，也不声称 NSGo 异步 KV 满足立即原子提交要求。
+- `Close` 只发起关闭：取消会话、可跨 goroutine 中断 JS，再在图线程销毁正文；`Done` 才表示会话资源清理完成，不可在图线程同步等待它。加载或未处理的视图错误只关闭当前会话，并保留宿主正文。诊断错误只保存最多 4 KiB 的文本快照或标准 context 取消 sentinel，不保留脚本异常链；关闭时也释放生命周期 context。文本仍可能含插件自造内容，不直接展示或记录。
+- 当前没有授权桥接、隐藏恢复期、分离、插件子窗口或包内资源加载协议。运行限制沿用 NSGo 0.5.0 默认工程数值，不代表性能验收结果；已启用和无能力声明都不等于用户授权或代码可信。
+
+**开放生产运行前仍有阻断项：** NSGo 0.5.0 默认导出 WebView；媒体 `asset:` 路径不受普通 capability 检查，不能证明只读取当前插件资源；字体注册及 `console` 还有宿主级副作用或原文日志。空能力并不等于完整的资源、网络或日志隔离。当前没有通过源码过滤、修改全局模块表或替换 NSGo 后端来绕过这些边界，也不自动启用或执行任何真实用户插件。
 
 ## 本地插件项目与打包
 
@@ -96,7 +107,7 @@ go test ./...
 go vet ./...
 ```
 
-真实 TSX 编译、开发者 CLI 链路与 Windows 安装文件系统测试使用 `integration` 标签，不启动插件 UI：
+真实 TSX 编译、开发者 CLI 链路与 Windows 安装文件系统测试使用 `integration` 标签，下面这组命令不启动插件 UI：
 
 ```powershell
 go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
@@ -112,5 +123,23 @@ nsgo test -target windows ./internal/settings
 ```
 
 官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。
+
+内部运行会话另有受控 TSX 测试，**会执行测试文件内自制的代码**，不读取或运行真实用户包。它们使用临时 Store，在无头模式验证合同，并可经官方 CLI 验证原生视图、错误、加载取消与关闭：
+
+```powershell
+go test -mod=readonly -tags integration ./internal/plugin/runtime
+go vet -mod=readonly -tags integration ./internal/plugin/runtime
+$previousGoFlags = $env:GOFLAGS
+try {
+    $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
+    nsgo test -target windows -run '^TestSession' ./internal/plugin/runtime
+} finally {
+    $env:GOFLAGS = $previousGoFlags
+}
+```
+
+如已有 `-tags`，应将 `integration` 合并到原标签中而不是用重复选项覆盖。该测试路径不是正式应用中的运行命令，也不证明 WebView、媒体资源或日志隔离已经完成。
+
+原生计数模型断言与截图分别核对：曾观察到插件模型已更新而截图仍为旧帧；最近复跑中仅插件变化的截图已显示新值，但尚未定位先前差异的原因，不能据此宣称原生重绘问题已修复或全面验收。
 
 真实失焦用例需要 Windows 允许测试窗口取得前台，不适用于仅能注入控件输入的环境。在可切换前台的桌面设置 `$env:NSPARK_TEST_FOREGROUND = '1'` 后，可单独运行 `TestNativeLauncherBlurClearsQuery`。全局快捷键、系统托盘、输入法和多屏缩放仍需实机核验。`demo/` 不参与正式应用构建和测试。

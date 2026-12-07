@@ -186,3 +186,116 @@ func TestPluginInstallFailureStateUncertainBlocksWrites(t *testing.T) {
 			phase, message, isError, blocked)
 	}
 }
+
+// TestPluginInstallFailureStateRecoveryPrecedence 固定包装及 Join 后的分类优先级。
+// 恢复失败不能伪装成可重试的预览冲突，但已提交和不确定结果仍拥有更高优先级。
+func TestPluginInstallFailureStateRecoveryPrecedence(t *testing.T) {
+	t.Parallel()
+
+	privatePath := `D:\private\plugins\current.json`
+	cases := []struct {
+		name    string
+		err     error
+		phase   Phase
+		message string
+		blocked bool
+	}{
+		{
+			name: "recovery", err: install.ErrRecovery,
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name: "manifest conflict remains retryable", err: install.ErrManifestMismatch,
+			phase: Idle, message: MessageConflict,
+		},
+		{
+			name: "transaction conflict remains retryable", err: install.ErrTransactionConflict,
+			phase: Idle, message: MessageConflict,
+		},
+		{
+			name:  "recovery wraps manifest conflict",
+			err:   fmt.Errorf("%w: installed version: %w", install.ErrRecovery, install.ErrManifestMismatch),
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name:  "recovery joins manifest conflict",
+			err:   errors.Join(install.ErrRecovery, install.ErrManifestMismatch),
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name:  "recovery follows transaction conflict",
+			err:   errors.Join(install.ErrTransactionConflict, install.ErrRecovery),
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name: "recovery beats cleanup", err: errors.Join(install.ErrCleanup, install.ErrRecovery),
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name: "recovery beats cancellation", err: errors.Join(context.Canceled, install.ErrRecovery),
+			phase: Unavailable, message: MessageUnavailable,
+		},
+		{
+			name:  "uncertain beats recovery",
+			err:   errors.Join(install.ErrRecovery, install.ErrUncertainCommit, install.ErrManifestMismatch),
+			phase: Unavailable, message: MessageUncertain, blocked: true,
+		},
+		{
+			name:  "needs recovery beats recovery failure",
+			err:   errors.Join(install.ErrRecovery, install.ErrNeedsRecovery, install.ErrTransactionConflict),
+			phase: Unavailable, message: MessageUncertain, blocked: true,
+		},
+		{
+			name: "published beats recovery",
+			err: &install.CommitError{
+				State: install.CommitPublished, Committed: true,
+				Err: errors.Join(install.ErrRecovery, install.ErrManifestMismatch, context.Canceled),
+			},
+			phase: Complete, message: MessageCommittedFinalize, blocked: true,
+		},
+		{
+			name: "uncertain commit error beats recovery",
+			err: &install.CommitError{
+				State: install.CommitUncertain,
+				Err:   errors.Join(install.ErrRecovery, install.ErrTransactionConflict),
+			},
+			phase: Unavailable, message: MessageUncertain, blocked: true,
+		},
+		{
+			name: "uncommitted recovery failure stays unavailable",
+			err: &install.CommitError{
+				State: install.CommitNotCommitted,
+				Err:   errors.Join(install.ErrRecovery, install.ErrManifestMismatch),
+			},
+			phase: Unavailable, message: MessageUnavailable,
+		},
+	}
+	wrappers := []struct {
+		name string
+		wrap func(error) error
+	}{
+		{name: "direct", wrap: func(err error) error { return err }},
+		{name: "wrapped", wrap: func(err error) error { return fmt.Errorf("%s: %w", privatePath, err) }},
+		{name: "joined", wrap: func(err error) error { return errors.Join(errors.New(privatePath), err) }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			for _, wrapper := range wrappers {
+				t.Run(wrapper.name, func(t *testing.T) {
+					err := wrapper.wrap(tc.err)
+					phase, message, isError, blocked := failureState(err)
+					if phase != tc.phase || message != tc.message {
+						t.Fatalf("failure state = %q, %q; want %q, %q", phase, message, tc.phase, tc.message)
+					}
+					if !isError || blocked != tc.blocked {
+						t.Fatalf("failure flags = error %v, blocked %v; want true, %v", isError, blocked, tc.blocked)
+					}
+					if got := ErrorMessage(err); got != tc.message || strings.Contains(got, "private") {
+						t.Fatalf("ErrorMessage() = %q, want fixed reason %q", got, tc.message)
+					}
+				})
+			}
+		})
+	}
+}

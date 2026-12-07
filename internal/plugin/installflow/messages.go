@@ -150,6 +150,9 @@ func failureState(err error) (Phase, string, bool, bool) {
 	case errors.Is(err, install.ErrUncertainCommit),
 		errors.Is(err, install.ErrNeedsRecovery):
 		return Unavailable, MessageUncertain, true, true
+	case errors.Is(err, install.ErrRecovery):
+		// 安装根恢复失败优先于内部原因，不能伪装成可重试的预览冲突。
+		return Unavailable, MessageUnavailable, true, false
 	case errors.Is(err, install.ErrCleanup):
 		return Idle, MessageCleanup, true, false
 	case errors.Is(err, context.DeadlineExceeded):
@@ -174,7 +177,6 @@ func failureState(err error) (Phase, string, bool, bool) {
 		errors.Is(err, install.ErrInvalidRoot),
 		errors.Is(err, install.ErrStoreLocked),
 		errors.Is(err, install.ErrStoreClosed),
-		errors.Is(err, install.ErrRecovery),
 		errors.Is(err, install.ErrInvalidMetadata),
 		errors.Is(err, install.ErrUnsafeMetadata),
 		errors.Is(err, install.ErrMetadataLimit),

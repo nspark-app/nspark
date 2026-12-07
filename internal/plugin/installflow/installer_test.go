@@ -230,6 +230,149 @@ func TestPluginWorkerUnconfiguredIsUnavailable(t *testing.T) {
 	}
 }
 
+// TestPluginWorkerRecoveryManifestMismatchIsUnavailable 复验真实恢复失败的状态与证据保留。
+// 已安装清单与 current 不一致时，刷新或准备都不能误报预览冲突或继续接受安装。
+func TestPluginWorkerRecoveryManifestMismatchIsUnavailable(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	dataDir := t.TempDir()
+	sourceDir := t.TempDir()
+	installedPackage := testPackage(t, sourceDir, "installed.nspark", "1.0.0", true)
+	incomingPackage := testPackage(t, sourceDir, "incoming.nspark", "2.0.0", true)
+	seed, _ := newTestInstaller(t, t.Context(), dataDir, testOptions())
+	if err := seed.Prepare(installedPackage); err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	waitForState(t, seed, "预览待安装夹具", func(state State) bool { return state.Phase == Previewing })
+	if err := seed.Confirm(); err != nil {
+		t.Fatalf("Confirm() error = %v", err)
+	}
+	completed := waitForState(t, seed, "登记隔离夹具", func(state State) bool { return state.Phase == Complete })
+	if completed.Error || len(completed.Records) != 1 {
+		t.Fatalf("夹具安装未完成: %+v", completed)
+	}
+	record := completed.Records[0]
+	if err := seed.Close(); err != nil {
+		t.Fatalf("关闭夹具安装器: %v", err)
+	}
+
+	root := filepath.Join(dataDir, storeDirname)
+	versionDir := filepath.Join(root, filepath.FromSlash(record.Directory))
+	manifestPath := filepath.Join(versionDir, manifest.Filename)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatalf("读取已安装清单: %v", err)
+	}
+	// 保持 ID、版本与清单结构合法，只改变名称，固定与 current 记录不一致的恢复路径。
+	changed := bytes.Replace(data, []byte(`"name": "Worker Demo"`), []byte(`"name": "Changed Worker Demo"`), 1)
+	if bytes.Equal(data, changed) {
+		t.Fatal("未找到待修改的夹具名称")
+	}
+	if _, err := manifest.Parse(changed); err != nil {
+		t.Fatalf("修改后清单应保持合法: %v", err)
+	}
+	if err := os.WriteFile(manifestPath, changed, 0o644); err != nil {
+		t.Fatalf("修改隔离版本清单: %v", err)
+	}
+
+	// 固定真实 OpenStore 错误链，避免用输入无效或其它根错误代替恢复冲突。
+	store, openErr := OpenLocalStore(t.Context(), dataDir)
+	if store != nil {
+		if err := store.Close(); err != nil {
+			t.Fatalf("关闭意外打开的 Store: %v", err)
+		}
+		t.Fatal("损坏记录不应成功打开 Store")
+	}
+	if !errors.Is(openErr, install.ErrRecovery) || !errors.Is(openErr, install.ErrManifestMismatch) {
+		t.Fatalf("OpenLocalStore() error = %v, want recovery and manifest mismatch", openErr)
+	}
+
+	evidence := make(map[string][]byte)
+	for _, filename := range []string{
+		filepath.Join(root, testID, "current.json"),
+		manifestPath,
+		filepath.Join(versionDir, "bundle.js"),
+		filepath.Join(versionDir, "assets", "icon.png"),
+		incomingPackage,
+	} {
+		data, err := os.ReadFile(filename)
+		if err != nil {
+			t.Fatalf("读取隔离证据: %v", err)
+		}
+		evidence[filename] = data
+	}
+	assertEvidence := func(t *testing.T) {
+		t.Helper()
+		for filename, expected := range evidence {
+			got, err := os.ReadFile(filename)
+			if err != nil || !bytes.Equal(got, expected) {
+				t.Fatalf("恢复失败改变或删除了证据 %q: %v", filename, err)
+			}
+		}
+		versions, err := os.ReadDir(filepath.Join(root, testID, "versions"))
+		if err != nil || len(versions) != 1 {
+			t.Fatalf("恢复失败改变版本目录: entries=%v, error=%v", versions, err)
+		}
+		entries, err := os.ReadDir(filepath.Join(root, "staging"))
+		if err != nil || len(entries) != 0 {
+			t.Fatalf("恢复失败后不应新增暂存: entries=%v, error=%v", entries, err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		start func(*Installer) error
+	}{
+		{name: "refresh", start: func(p *Installer) error { return p.Refresh() }},
+		{name: "prepare", start: func(p *Installer) error { return p.Prepare(incomingPackage) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			installer, _ := newTestInstaller(t, t.Context(), dataDir, testOptions())
+			if err := tc.start(installer); err != nil {
+				t.Fatalf("首次请求应进入后台恢复检查: %v", err)
+			}
+			failed := waitForState(t, installer, "恢复失败", func(state State) bool {
+				// 打开与失败各发布一次，等待失败快照真正发布后再接收后续动作。
+				return state.Revision >= 2 && state.Error && !state.Busy()
+			})
+			if failed.Phase != Unavailable || failed.Message != MessageUnavailable {
+				t.Fatalf("恢复失败应报告不可用而非预览冲突: %+v", failed)
+			}
+			if failed.Preview != nil || failed.RecoveryRequired || len(failed.Records) != 0 {
+				t.Fatalf("恢复失败不应发布安装结果或伪造提交不确定: %+v", failed)
+			}
+			if err := installer.Prepare(incomingPackage); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("后续 Prepare() error = %v, want ErrUnavailable", err)
+			}
+			if err := installer.Confirm(); !errors.Is(err, ErrNoPreview) {
+				t.Fatalf("后续 Confirm() error = %v, want ErrNoPreview", err)
+			}
+			if err := installer.SetEnabled(record, true); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("后续 SetEnabled() error = %v, want ErrUnavailable", err)
+			}
+			if state := installer.Snapshot(); state.Revision != failed.Revision {
+				t.Fatalf("被拒绝的动作不应发布新状态: %+v", state)
+			}
+			assertEvidence(t)
+
+			// 显式刷新仍允许重试打开根；证据未修复时继续保持不可用。
+			if err := installer.Refresh(); err != nil {
+				t.Fatalf("重试 Refresh() error = %v", err)
+			}
+			retried := waitForState(t, installer, "重试恢复失败", func(state State) bool {
+				return state.Revision > failed.Revision && state.Error && !state.Busy()
+			})
+			if retried.Phase != Unavailable || retried.Message != MessageUnavailable {
+				t.Fatalf("重试恢复仍应保持不可用: %+v", retried)
+			}
+			if err := installer.Close(); err != nil {
+				t.Fatalf("Installer.Close() error = %v", err)
+			}
+			assertEvidence(t)
+		})
+	}
+}
+
 // TestPluginWorkerPrepareConfirmAndCancel 覆盖真实小包预览、确认与取消。
 func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 	t.Parallel()

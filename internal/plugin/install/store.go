@@ -53,7 +53,7 @@ var (
 	ErrForeignPrepared = errors.New("install: prepared does not belong to this store")
 	// ErrPreparedClosed 表示 Prepared 已关闭、已提交或已转移所有权。
 	ErrPreparedClosed = errors.New("install: prepared is closed or no longer owns staging")
-	// ErrTransactionConflict 表示 expectedTransactionID 与当前引用不一致。
+	// ErrTransactionConflict 表示调用方的预期事务或完整记录与当前引用不一致。
 	ErrTransactionConflict = errors.New("install: expected transaction id does not match current")
 	// ErrVersionExists 表示同一插件版本已安装，拒绝静默覆盖。
 	ErrVersionExists = errors.New("install: plugin version is already installed")
@@ -73,11 +73,11 @@ var (
 	ErrUncertainCommit = errors.New("install: commit result is uncertain")
 )
 
-// CommitState 描述一次 Commit 调用在提交点前后的确定状态。
+// CommitState 描述安装或启用状态提交在发布点前后的确定状态。
 type CommitState string
 
 const (
-	// CommitNotCommitted 表示提交点未到达，且本事务新建内容已回收。
+	// CommitNotCommitted 表示确定未发布；状态临时文件收尾失败时仍可能需要恢复。
 	CommitNotCommitted CommitState = "not_committed"
 	// CommitUncertain 表示无法确定提交点是否到达，或回滚未完成；必须恢复。
 	CommitUncertain CommitState = "uncertain"
@@ -85,11 +85,11 @@ const (
 	CommitPublished CommitState = "published"
 )
 
-// CommitResult 是一次提交的结果。
+// CommitResult 是一次安装或启用状态提交的结果。
 //
-// Committed 为 true 表示 current 已发布到本事务目标；此时即使同时返回 error，
-// 也不代表完全回滚。Committed 为 false 且 error 非 nil 表示没有发布；调用方
-// 应使用 errors.As 取出 *CommitError 判断 State 与是否仍需恢复。
+// Committed 为 true 表示 current 已发布到本次目标；此时即使同时返回 error，
+// 也不代表完全回滚。false 只表示未确认发布，不排除 CommitUncertain；调用方
+// 应取出 *CommitError 判断提交状态。同值启用状态请求返回记录和 false，不发生写入。
 type CommitResult struct {
 	Record    catalog.Record
 	Committed bool

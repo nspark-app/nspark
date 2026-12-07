@@ -114,7 +114,7 @@ type installedVersionPolicy struct {
 // withInstalledVersion 在串行令牌内复核固定已安装版本，并负责关闭版本根。
 // 回调仅在本次调用期间借用句柄；前后 current 复核和关闭全部成功后才能返回内容。
 func (s *Store) withInstalledVersion(ctx context.Context, id, expectedTransactionID string,
-	policy installedVersionPolicy, read func(*os.Root, catalog.Record) error) (retErr error) {
+	policy installedVersionPolicy, read func(*os.Root, catalog.Record) error) error {
 	release, err := s.acquire(ctx)
 	if err != nil {
 		return err
@@ -151,6 +151,20 @@ func (s *Store) withInstalledVersion(ctx context.Context, id, expectedTransactio
 		return err
 	}
 
+	if err := s.inspectInstalledVersion(ctx, record, policy, read); err != nil {
+		return err
+	}
+	if err := s.checkBundleCurrent(ctx, record); err != nil {
+		return err
+	}
+
+	return ctx.Err()
+}
+
+// inspectInstalledVersion 只复核固定版本，不取得串行令牌，也不判断 Enabled。
+// 调用方必须持有 Store 令牌并在需要的边界核对 current；启用前复核和读取共用此路径。
+func (s *Store) inspectInstalledVersion(ctx context.Context, record catalog.Record,
+	policy installedVersionPolicy, inspect func(*os.Root, catalog.Record) error) (retErr error) {
 	expectedDirectory, err := catalog.VersionDirectory(record.Manifest.ID, record.Manifest.Version, record.TransactionID)
 	if err != nil {
 		return err
@@ -207,17 +221,11 @@ func (s *Store) withInstalledVersion(ctx context.Context, id, expectedTransactio
 			return fmt.Errorf("install: close bundle icon: %w", err)
 		}
 	}
-	if err := read(versionRoot, record); err != nil {
-		return err
-	}
-	if err := s.checkBundleCurrent(ctx, record); err != nil {
-		return err
-	}
-	if err := ctx.Err(); err != nil {
+	if err := inspect(versionRoot, record); err != nil {
 		return err
 	}
 
-	return nil
+	return ctx.Err()
 }
 
 // resolveBundlePolicySchema 只构建并解析一次只读策略 schema。

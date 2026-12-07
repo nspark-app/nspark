@@ -17,23 +17,25 @@ import (
 // 这些函数只接收安装根内的逻辑路径；默认实现先做本地化与根约束。测试可
 // 替换单个函数以稳定注入故障，而不新增公开的移动/删除接口。
 type storeOperations struct {
-	writeFile func(root *os.Root, logical string, data []byte) error
-	syncTree  func(ctx context.Context, root *os.Root, logical string) error
-	rename    func(root *os.Root, oldLogical, newLogical string) error
-	replace   func(root *os.Root, tempLogical, currentLogical string) error
-	remove    func(root *os.Root, logical string) error
-	removeAll func(root *os.Root, logical string) error
+	writeFile  func(root *os.Root, logical string, data []byte) error
+	createFile func(root *os.Root, logical string, data []byte) (bool, error)
+	syncTree   func(ctx context.Context, root *os.Root, logical string) error
+	rename     func(root *os.Root, oldLogical, newLogical string) error
+	replace    func(root *os.Root, tempLogical, currentLogical string) error
+	remove     func(root *os.Root, logical string) error
+	removeAll  func(root *os.Root, logical string) error
 }
 
 // defaultStoreOperations 返回真实文件系统实现。
 func defaultStoreOperations() storeOperations {
 	return storeOperations{
-		writeFile: writeMetadataFile,
-		syncTree:  syncStagingTree,
-		rename:    renameEntry,
-		replace:   replaceCurrentFile,
-		remove:    removeEntry,
-		removeAll: removeTree,
+		writeFile:  writeMetadataFile,
+		createFile: createMetadataFile,
+		syncTree:   syncStagingTree,
+		rename:     renameEntry,
+		replace:    replaceCurrentFile,
+		remove:     removeEntry,
+		removeAll:  removeTree,
 	}
 }
 
@@ -69,11 +71,8 @@ func readMetadataFile(root *os.Root, logical string) ([]byte, error) {
 	if err != nil {
 		return nil, err
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return nil, fmt.Errorf("%w: %q is a symlink", ErrUnsafeMetadata, logical)
-	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("%w: %q is not a regular file", ErrUnsafeMetadata, logical)
+	if iconPathUnsafe(info) || !info.Mode().IsRegular() {
+		return nil, fmt.Errorf("%w: %q is not a safe regular file", ErrUnsafeMetadata, logical)
 	}
 	if info.Size() < 0 || info.Size() > maxMetadataFileBytes {
 		return nil, fmt.Errorf("%w: %q has %d bytes", ErrMetadataLimit, logical, info.Size())
@@ -128,20 +127,27 @@ func readDirLimited(root *os.Root, logical string, limit int) ([]os.DirEntry, er
 //
 // 失败时调用方负责按精确路径回收本事务文件；本函数不做模式匹配删除。
 func writeMetadataFile(root *os.Root, logical string, data []byte) error {
+	_, err := createMetadataFile(root, logical, data)
+	return err
+}
+
+// createMetadataFile 同时返回独占创建结果；创建失败时调用方不得删除同名已有文件。
+// 已创建后的写入、同步或关闭失败仍返回 true，供调用方按精确路径清理自己的文件。
+func createMetadataFile(root *os.Root, logical string, data []byte) (bool, error) {
 	local, err := localizeLogical(logical)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	file, err := root.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
 	if err != nil {
-		return err
+		return false, err
 	}
 	_, writeErr := file.Write(data)
 	syncErr := file.Sync()
 	closeErr := file.Close()
 
-	return errors.Join(writeErr, syncErr, closeErr)
+	return true, errors.Join(writeErr, syncErr, closeErr)
 }
 
 // syncStagingTree 同步暂存目录中的普通文件，并拒绝符号链接或特殊文件。

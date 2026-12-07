@@ -1,6 +1,6 @@
 # NSpark
 
-NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置，可预览并登记本地 `.nspark` 插件包，并从已有启用记录静态发现插件；插件授权、内容匹配、加载和运行尚未接入。
+NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置，可预览并登记本地 `.nspark` 插件包，在设置中管理启用状态，并静态搜索已启用插件；插件授权、内容匹配、加载和运行尚未接入。
 
 ## Windows 开发
 
@@ -33,9 +33,16 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 已接线启动参数与 NSGo `OnOpenFiles` 的共同接收路径，但本轮不注册 Windows 文件关联。生产接收函数测试不等于初次启动、单实例文件转交或真实双击交付已经实测。
 
-## 已安装插件启用状态（内部）
+## 已安装插件详情与启用状态
 
-`Store.SetEnabled` 为后续宿主状态管理提供内部持久化能力，**未接入设置页或安装工作流**，当前仍没有启用、禁用或运行按钮：
+设置“插件”列表项可进入右侧详情，从详情右上角“插件设置”下拉切换“启用插件”。层级与操作参考 ZTools：详情覆盖当前右侧内容，保留设置侧栏，复用同一主面板的宽度与位置，不新开设置窗口；不提供尚未接入的运行、卸载或数据管理操作。
+
+- 详情展示名称、简介、ID、版本、来源、声明能力及已确认的启用状态。启用只影响搜索发现，不会执行入口或授予能力；点击搜索结果仍提示插件运行尚未接入。
+- 状态动作复用安装器的唯一后台 worker；图线程只提交用户看到的完整记录和明确目标值，不打开文件。开关不乐观更新，后台确认后才同步详情、列表和搜索；忙碌或需要恢复时拒绝继续更改。
+- 未提交失败或不确定结果保留原记录和最后一次有效搜索；已确认发布但收尾失败仍应用新状态，并提示重启检查，不把成功禁用误报为回滚或继续保留搜索入口。展示状态与有效搜索候选各自按 Revision 前进，后续忙碌或失败快照不会吞掉已确认的搜索更新，旧候选也不会覆盖新索引。
+- Esc 先关闭下拉，再从详情返回插件列表，之后才返回搜索。宿主的返回或隐藏保留当前详情；“结束运行”才销毁正文。主题重绘和主面板重新挂载不会重置详情选择。
+
+底层 `Store.SetEnabled` 仍是宿主内部合同，不是公开 Host API：
 
 - 调用方必须提供明确读取的完整安装记录；与内存快照及磁盘 `current.json` 任一字段不一致都拒绝，不按 ID 或事务 ID 自动切换版本。只改变 `enabled`，保留版本、目录、事务、清单、来源和数据；事务 ID 不是状态修订号，不能识别完全相同记录的往返变化。
 - 启用前复核实际清单、宿主兼容性、安全版本路径、非空普通入口（至多 128 MiB）和可选普通图标；不读取或执行入口正文，也不解码图标。禁用可在已打开的 Store 中绕过损坏版本内容，但记录、current、安装根与版本目录仍需合法。
@@ -53,7 +60,7 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 - 清单和 bundle 的字节上限由调用方显式传入，分别不得超过 1 MiB 和 128 MiB 的工程上界；同时检查句柄大小和实际读取量。成功只返回固定版本记录的深复制及非空、有效 UTF-8 源码，句柄在返回前关闭。
 - 不解析或执行 JavaScript，不创建 TSX 运行时、不授予能力、不改变安装或用户数据。启用状态与宿主支持能力都不代表用户授权；读取检查不证明代码可信，也不消除同一用户并发篡改或提供 OS 强隔离。
 
-新安装仍保持未启用，当前没有启用或运行按钮。
+新安装仍保持未启用；用户可在设置详情中显式启用，但没有插件运行按钮。
 
 ## 已安装包内资源只读基础
 
@@ -141,7 +148,7 @@ go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plug
 
 ```powershell
 nsgo test -target windows ./internal/launcher
-nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestPluginInstall|TestPluginSearch' ./internal/app
+nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestPluginInstall|TestPluginSearch|TestPluginEnabled' ./internal/app
 nsgo test -target windows ./internal/settings
 ```
 

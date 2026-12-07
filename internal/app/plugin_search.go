@@ -2,6 +2,7 @@ package app
 
 import (
 	"errors"
+	"reflect"
 	"slices"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -40,12 +41,12 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 	return mergeEntries(nil, entries), nil
 }
 
-// pluginSearchIndex 仅为完整且稳定的安装记录快照构建可发布索引。
-// nil 表示保留现有 last-good 索引，而非清空搜索结果。
+// pluginSearchIndex 仅为稳定的安装快照或已确认的状态结果构建索引。
+// 状态已发布但收尾失败时仍需应用禁用结果；未知结果保留 last-good，不猜测成功。
 func pluginSearchIndex(state installflow.State) *search.Index {
 	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
 	failed := state.Error || state.RecoveryRequired
-	if !stable || failed {
+	if !stable || (failed && !pluginEnabledResultMatches(state)) {
 		return nil
 	}
 
@@ -54,4 +55,18 @@ func pluginSearchIndex(state installflow.State) *search.Index {
 		return nil
 	}
 	return search.NewIndex(entries)
+}
+
+// pluginEnabledResultMatches 要求确认记录完整地存在于同一快照，不凭一个 bool 放宽失败门槛。
+func pluginEnabledResultMatches(state installflow.State) bool {
+	if state.EnabledResult == nil {
+		return false
+	}
+	for _, record := range state.Records {
+		if reflect.DeepEqual(record, *state.EnabledResult) {
+			return true
+		}
+	}
+
+	return false
 }

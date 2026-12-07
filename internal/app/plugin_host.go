@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
@@ -23,25 +24,14 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
 	section := core.NewSignal(cx, settingsview.SectionAppearance)
+	publishSnapshot := pluginSnapshotPublisher(state, publishSearch)
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
 		candidate := pluginSearchIndex(snapshot)
-		cx.Post(func() {
-			// 非阻塞动作和工作完成可能从不同 goroutine 发布，旧结果不覆盖新状态。
-			if snapshot.Revision < state.GetUntracked().Revision {
-				return
-			}
-			state.Set(&snapshot)
-			if candidate != nil && publishSearch != nil {
-				publishSearch(candidate)
-			}
-		})
+		cx.Post(func() { publishSnapshot(snapshot, candidate) })
 	})
 	initial := installer.Snapshot()
-	state.Set(&initial)
-	if candidate := pluginSearchIndex(initial); candidate != nil && publishSearch != nil {
-		publishSearch(candidate)
-	}
+	publishSnapshot(initial, pluginSearchIndex(initial))
 	cx.Cleanup(func() {
 		err := installer.Close()
 		if err != nil {
@@ -74,6 +64,14 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			Confirm: func() { action(installer.Confirm) },
 			Cancel:  func() { action(installer.Cancel) },
 			Touch:   installer.Touch,
+			SetEnabled: func(expected catalog.Record, enabled bool) {
+				// 状态动作使用专属固定原因，底层路径和安装错误文本不交给界面。
+				err := installer.SetEnabled(expected.Clone(), enabled)
+				if cx.Disposed() {
+					return
+				}
+				notice.Set(installflow.EnabledErrorMessage(err))
+			},
 		},
 	}
 	receive := func(paths []string) {
@@ -160,6 +158,23 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 
 	return settings, receive, startupRefresh
+}
+
+// pluginSnapshotPublisher 只在图线程消费独立快照，展示状态与有效搜索各自单调前进。
+// 更新的忙碌/失败快照没有候选索引，不能吞掉较晚抵达的已确认搜索更新。
+func pluginSnapshotPublisher(state *core.Signal[*installflow.State], publishSearch func(*search.Index),
+) func(installflow.State, *search.Index) {
+	var searchRevision uint64
+
+	return func(snapshot installflow.State, candidate *search.Index) {
+		if snapshot.Revision >= state.GetUntracked().Revision {
+			state.Set(&snapshot)
+		}
+		if candidate != nil && publishSearch != nil && snapshot.Revision >= searchRevision {
+			searchRevision = snapshot.Revision
+			publishSearch(candidate)
+		}
+	}
 }
 
 // pluginPackagePath 只筛选交付形态，不在图线程访问磁盘或打开用户文件。

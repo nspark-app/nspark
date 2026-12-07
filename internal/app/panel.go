@@ -32,6 +32,8 @@ func (a *Application) panelContent(
 			return size
 		}
 		var holder *core.Holder
+		settingsBack := &settingsview.BackHandler{}
+		settings.Back = settingsBack
 		end := func() {
 			// 真正结束会销毁正文 Scope，触发安装取消与 picker owner 失效。
 			// 该动作不是退出应用；后台提交仍按实际 CommitResult 报告。
@@ -49,7 +51,8 @@ func (a *Application) panelContent(
 				holder = core.NewHolder(view, settingsview.Content(view, settings))
 			}
 			return &launcher.Content{
-				Title: "设置", Body: holder.Place(), Back: showLauncher, End: end,
+				Title: "设置", Body: holder.Place(), BackPress: settingsBack.Handle,
+				Back: showLauncher, End: end,
 				Actions: settingsPanelActions(brand, settings, showLauncher, end),
 			}
 		}

@@ -118,6 +118,7 @@ func TestPluginSearchIndexEligibleStates(t *testing.T) {
 		{name: "preparing", state: installflow.State{Phase: installflow.Preparing}},
 		{name: "preview", state: installflow.State{Phase: installflow.Previewing}},
 		{name: "committing", state: installflow.State{Phase: installflow.Committing}},
+		{name: "changing enabled", state: installflow.State{Phase: installflow.ChangingEnabled}},
 		{name: "cleaning", state: installflow.State{Phase: installflow.Cleaning}},
 		{name: "cleanup failed", state: installflow.State{Phase: installflow.CleanupFailed}},
 		{name: "unavailable", state: installflow.State{Phase: installflow.Unavailable}},
@@ -165,6 +166,79 @@ func TestPluginSearchIndexReplacesWholeSnapshot(t *testing.T) {
 	}
 	if rejected := pluginSearchIndex(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{{}}}); rejected != nil {
 		t.Fatal("invalid snapshot must not replace last-good index")
+	}
+}
+
+// TestPluginSearchIndexConfirmedEnabledResult 验证已确认发布与未知失败的边界，不把收尾错误当作回滚。
+func TestPluginSearchIndexConfirmedEnabledResult(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		name := map[bool]string{false: "disabled", true: "enabled"}[enabled]
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			for _, tc := range []struct {
+				name         string
+				phase        installflow.Phase
+				error        bool
+				recovery     bool
+				confirmation string
+				valid        bool
+			}{
+				{name: "confirmed error", phase: installflow.Idle, error: true, valid: true},
+				{name: "confirmed recovery", phase: installflow.Idle, recovery: true, valid: true},
+				{name: "confirmed error and recovery", phase: installflow.Idle, error: true, recovery: true, valid: true},
+				{name: "confirmed complete", phase: installflow.Complete, error: true, valid: true},
+				{name: "nil confirmation", phase: installflow.Idle, error: true, confirmation: "nil"},
+				{name: "different state", phase: installflow.Idle, error: true, confirmation: "state"},
+				{name: "different metadata", phase: installflow.Idle, recovery: true, confirmation: "metadata"},
+				{name: "missing record", phase: installflow.Idle, error: true, confirmation: "missing"},
+				{name: "invalid other record", phase: installflow.Idle, error: true, confirmation: "invalid"},
+				{name: "duplicate record", phase: installflow.Idle, error: true, confirmation: "duplicate"},
+				{name: "changing", phase: installflow.ChangingEnabled, error: true},
+				{name: "unavailable", phase: installflow.Unavailable, recovery: true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					t.Parallel()
+					record := pluginSearchRecord(t, hostTestPluginID, enabled)
+					confirmed := record.Clone()
+					other := pluginSearchRecord(t, "dev.fixture.other", true)
+					state := installflow.State{
+						Phase: tc.phase, Error: tc.error, RecoveryRequired: tc.recovery,
+						Records: []catalog.Record{record, other}, EnabledResult: &confirmed,
+					}
+					switch tc.confirmation {
+					case "nil":
+						state.EnabledResult = nil
+					case "state":
+						confirmed.Enabled = !enabled
+					case "metadata":
+						confirmed.Manifest.Keywords[0] = "not-the-confirmed-snapshot"
+					case "missing":
+						state.Records = []catalog.Record{other}
+					case "invalid":
+						state.Records[1].Manifest.Name = ""
+					case "duplicate":
+						state.Records = append(state.Records, record.Clone())
+					}
+					before := state.Clone()
+					idx := pluginSearchIndex(state)
+					if (idx != nil) != tc.valid {
+						t.Fatalf("accepted index = %v, want %v", idx != nil, tc.valid)
+					}
+					if !reflect.DeepEqual(state, before) {
+						t.Fatal("index construction mutated the confirmed result or records")
+					}
+					if idx == nil {
+						return
+					}
+					if found := len(idx.Match(hostTestPluginID)) == 1; found != enabled {
+						t.Fatalf("confirmed record discoverable = %v, want %v", found, enabled)
+					}
+					if len(idx.Match(other.Manifest.ID)) != 1 {
+						t.Fatal("confirmed state change discarded an unrelated enabled plugin")
+					}
+				})
+			}
+		})
 	}
 }
 

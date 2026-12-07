@@ -8,20 +8,21 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 )
 
-// Phase 仅表示本地安装登记流程，不表示插件已授权或正在运行。
+// Phase 仅表示本地插件登记及状态更改流程，不表示插件已授权或正在运行。
 type Phase string
 
 const (
-	Idle          Phase = "idle"
-	Opening       Phase = "opening"
-	Preparing     Phase = "preparing"
-	Previewing    Phase = "preview"
-	Committing    Phase = "committing"
-	Cleaning      Phase = "cleaning"
-	CleanupFailed Phase = "cleanup_failed"
-	Complete      Phase = "complete"
-	Unavailable   Phase = "unavailable"
-	Closed        Phase = "closed"
+	Idle            Phase = "idle"
+	Opening         Phase = "opening"
+	Preparing       Phase = "preparing"
+	Previewing      Phase = "preview"
+	Committing      Phase = "committing"
+	ChangingEnabled Phase = "changing_enabled"
+	Cleaning        Phase = "cleaning"
+	CleanupFailed   Phase = "cleanup_failed"
+	Complete        Phase = "complete"
+	Unavailable     Phase = "unavailable"
+	Closed          Phase = "closed"
 )
 
 var (
@@ -35,10 +36,13 @@ var (
 // State 是后台发布给图线程的独立展示快照，不含 Store/Session owner。
 // Revision 单调递增，让多个 goroutine 的 Post 到达顺序不影响最新状态。
 type State struct {
-	Revision         uint64
-	Phase            Phase
-	Records          []catalog.Record
-	Preview          *install.Preview
+	Revision uint64
+	Phase    Phase
+	Records  []catalog.Record
+	Preview  *install.Preview
+	// EnabledResult 只包含本次启用动作已确认的精确记录，不表示能力已授权或插件已运行。
+	// 同值成功也会设置；未提交失败或结果不确定时保持 nil。
+	EnabledResult    *catalog.Record
 	Message          string
 	Error            bool
 	RecoveryRequired bool
@@ -54,6 +58,10 @@ func (s State) Clone() State {
 		preview := s.Preview.Clone()
 		s.Preview = &preview
 	}
+	if s.EnabledResult != nil {
+		record := s.EnabledResult.Clone()
+		s.EnabledResult = &record
+	}
 
 	return s
 }
@@ -61,7 +69,7 @@ func (s State) Clone() State {
 // busy 对应有界后台操作，预览仍允许风险弹层和取消，但不能接收另一包。
 func (s State) Busy() bool {
 	switch s.Phase {
-	case Opening, Preparing, Committing, Cleaning:
+	case Opening, Preparing, Committing, ChangingEnabled, Cleaning:
 		return true
 	default:
 		return false

@@ -50,11 +50,13 @@ type Options struct {
 // Content 是主面板当前展示的正文及其顶部导航，不表示第三方插件已经运行。
 // Body 可使用宿主稳定 Scope 中的 Holder，返回搜索不会销毁正文状态。
 type Content struct {
-	Title   string
-	Body    core.Node
-	Actions core.Node
-	Back    func()
-	End     func()
+	Title string
+	Body  core.Node
+	// BackPress 先处理当前正文的内层 Escape；返回 false 后再调用 Back 离开正文。
+	BackPress func() bool
+	Actions   core.Node
+	Back      func()
+	End       func()
 }
 
 // state 保存启动器视图运行期间的可变状态。
@@ -120,8 +122,11 @@ func (s *state) render(content *Content) core.Node {
 	header := core.Dynamic(func(cx *core.Scope) core.Node {
 		if content != nil {
 			// 返回事件先交给菜单、下拉和其它覆盖层；只有它们没有消费 Escape
-			// 时才离开当前正文。KeyAlways 会抢在 NSGo 的 Overlay.OnCancel 之前。
+			// 时先转交正文内层导航，再离开正文；不使用会抢走覆盖层 Escape 的 KeyAlways。
 			cx.OnBackPress(func() bool {
+				if content.BackPress != nil && content.BackPress() {
+					return true
+				}
 				if content.Back == nil {
 					return false
 				}

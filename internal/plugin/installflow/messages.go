@@ -5,6 +5,7 @@ import (
 	"errors"
 
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
@@ -32,6 +33,85 @@ const (
 	MessagePreviewTimeout    = "预览已超时，安装已取消"
 	MessageFailure           = "插件安装失败"
 )
+
+// 启用状态使用独立用语，避免把状态登记误报为安装、授权或运行。
+const (
+	MessageEnabled              = "插件已启用，未授予能力或运行插件"
+	MessageDisabled             = "插件已禁用"
+	MessageEnabledChanging      = "正在更改插件启用状态"
+	MessageEnabledBusy          = "请先完成或取消当前插件操作"
+	MessageEnabledUnavailable   = "插件启用状态暂不可更改"
+	MessageEnabledClosed        = "插件管理已关闭，无法更改启用状态"
+	MessageEnabledCanceled      = "启用状态更改已取消"
+	MessageEnabledTimeout       = "启用状态更改超时，请重试"
+	MessageEnabledConflict      = "插件记录已发生变化，请刷新后重试"
+	MessageEnabledCompatibility = "插件与当前宿主版本或支持能力不兼容"
+	MessageEnabledDamaged       = "插件文件或入口已损坏，无法更改启用状态"
+	MessageEnabledFinalize      = "插件启用状态已更改，但收尾失败，请重启后检查"
+	MessageEnabledUncertain     = "插件启用状态尚未确认，请重启后检查"
+	MessageEnabledRecovery      = "插件状态需要恢复，请重启后再更改启用状态"
+	MessageEnabledFailure       = "插件启用状态更改失败"
+)
+
+// EnabledErrorMessage 将启用状态错误映射为不包含底层路径的固定中文说明。
+func EnabledErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	message, _, _ := enabledFailureState(err)
+
+	return message
+}
+
+// enabledFailureState 优先确认发布点，再区分不确定、待恢复与普通失败。
+// 已发布错误不能被底层取消覆盖；不确定或待恢复错误必须阻断后续写入。
+func enabledFailureState(err error) (message string, isError, blocked bool) {
+	if commitErr, ok := errors.AsType[*install.CommitError](err); ok && commitErr != nil {
+		if commitErr.Committed {
+			return MessageEnabledFinalize, true, true
+		}
+		if commitErr.State == install.CommitUncertain {
+			return MessageEnabledUncertain, true, true
+		}
+	}
+
+	switch {
+	case errors.Is(err, install.ErrUncertainCommit):
+		return MessageEnabledUncertain, true, true
+	case errors.Is(err, install.ErrNeedsRecovery), errors.Is(err, install.ErrRecovery):
+		return MessageEnabledRecovery, true, true
+	case errors.Is(err, install.ErrStoreClosed):
+		return MessageEnabledClosed, true, false
+	case errors.Is(err, context.DeadlineExceeded):
+		return MessageEnabledTimeout, true, false
+	case errors.Is(err, context.Canceled):
+		return MessageEnabledCanceled, false, false
+	case errors.Is(err, ErrBusy):
+		return MessageEnabledBusy, false, false
+	case errors.Is(err, install.ErrTransactionConflict),
+		errors.Is(err, install.ErrManifestMismatch),
+		errors.Is(err, install.ErrPluginNotInstalled):
+		return MessageEnabledConflict, true, false
+	case pluginInstallIsCompatibilityError(err):
+		return MessageEnabledCompatibility, true, false
+	case errors.Is(err, ErrUnavailable),
+		errors.Is(err, install.ErrUnsupportedPlatform),
+		errors.Is(err, install.ErrInvalidRoot),
+		errors.Is(err, install.ErrStoreLocked),
+		errors.Is(err, install.ErrInvalidPolicy):
+		return MessageEnabledUnavailable, true, false
+	case errors.Is(err, catalog.ErrInvalidRecord),
+		errors.Is(err, install.ErrInvalidMetadata),
+		errors.Is(err, install.ErrUnsafeMetadata),
+		errors.Is(err, install.ErrMetadataLimit),
+		errors.Is(err, install.ErrBundleTooLarge),
+		pluginInstallIsInvalidPackageError(err):
+		return MessageEnabledDamaged, true, false
+	default:
+		return MessageEnabledFailure, true, false
+	}
+}
 
 // ErrorMessage 把底层错误映射为固定中文原因。
 //

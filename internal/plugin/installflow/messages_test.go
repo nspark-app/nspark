@@ -94,6 +94,71 @@ func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 	}
 }
 
+// TestPluginEnabledErrorMessageFixedReasons 只允许展示状态专属分类，不回显路径或安装用语。
+func TestPluginEnabledErrorMessageFixedReasons(t *testing.T) {
+	t.Parallel()
+
+	privatePath := `D:\private\plugins\current.json`
+	for _, tc := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "nil"},
+		{name: "busy", err: ErrBusy, want: MessageEnabledBusy},
+		{name: "unavailable", err: ErrUnavailable, want: MessageEnabledUnavailable},
+		{name: "closed", err: install.ErrStoreClosed, want: MessageEnabledClosed},
+		{name: "cancel", err: context.Canceled, want: MessageEnabledCanceled},
+		{name: "deadline", err: context.DeadlineExceeded, want: MessageEnabledTimeout},
+		{name: "conflict", err: install.ErrTransactionConflict, want: MessageEnabledConflict},
+		{name: "manifest changed", err: install.ErrManifestMismatch, want: MessageEnabledConflict},
+		{name: "missing record", err: install.ErrPluginNotInstalled, want: MessageEnabledConflict},
+		{name: "host api", err: manifest.ErrIncompatibleHostAPI, want: MessageEnabledCompatibility},
+		{name: "nsgo", err: manifest.ErrIncompatibleNSGo, want: MessageEnabledCompatibility},
+		{name: "capability", err: manifest.ErrUnsupportedCapability, want: MessageEnabledCompatibility},
+		{name: "missing entry", err: install.ErrMissingEntry, want: MessageEnabledDamaged},
+		{name: "invalid entry", err: install.ErrInvalidEntry, want: MessageEnabledDamaged},
+		{name: "oversized entry", err: install.ErrBundleTooLarge, want: MessageEnabledDamaged},
+		{name: "invalid manifest", err: manifest.ErrInvalidManifest, want: MessageEnabledDamaged},
+		{name: "unsafe metadata", err: install.ErrUnsafeMetadata, want: MessageEnabledDamaged},
+		{name: "uncertain", err: install.ErrUncertainCommit, want: MessageEnabledUncertain},
+		{name: "needs recovery", err: install.ErrNeedsRecovery, want: MessageEnabledRecovery},
+		{name: "recovery error", err: install.ErrRecovery, want: MessageEnabledRecovery},
+		{
+			name: "published beats canceled and uncertain", want: MessageEnabledFinalize,
+			err: &install.CommitError{
+				State: install.CommitPublished, Committed: true,
+				Err: errors.Join(context.Canceled, install.ErrUncertainCommit),
+			},
+		},
+		{
+			name: "uncertain beats canceled", want: MessageEnabledUncertain,
+			err: &install.CommitError{State: install.CommitUncertain, Err: context.Canceled},
+		},
+		{
+			name: "not published cleanup needs recovery", want: MessageEnabledRecovery,
+			err: &install.CommitError{
+				State: install.CommitNotCommitted, Err: errors.Join(install.ErrNeedsRecovery, context.Canceled),
+			},
+		},
+		{name: "not published", err: &install.CommitError{State: install.CommitNotCommitted}, want: MessageEnabledFailure},
+		{name: "unknown path", err: errors.New(privatePath), want: MessageEnabledFailure},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := tc.err
+			if err != nil {
+				err = fmt.Errorf("%s: %w", privatePath, err)
+			}
+			got := EnabledErrorMessage(err)
+			if got != tc.want || strings.Contains(got, "private") || strings.Contains(got, `D:\`) ||
+				strings.Contains(got, "安装") {
+				t.Fatalf("EnabledErrorMessage() = %q, want fixed state reason %q", got, tc.want)
+			}
+		})
+	}
+}
+
 // TestPluginInstallFailureStateCommittedKeepsSuccess 确认已提交错误保留成功语义。
 func TestPluginInstallFailureStateCommittedKeepsSuccess(t *testing.T) {
 	t.Parallel()

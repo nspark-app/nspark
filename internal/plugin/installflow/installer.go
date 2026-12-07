@@ -12,7 +12,7 @@ import (
 )
 
 const (
-	// operationTimeoutDefault 是单次准备或提交操作的后台期限。
+	// operationTimeoutDefault 是单次准备、提交或启用状态更改的后台期限。
 	operationTimeoutDefault = 30 * time.Second
 	// previewIdleDefault 是一次预览没有触摸时允许保留的期限。
 	previewIdleDefault = 10 * time.Minute
@@ -25,12 +25,15 @@ const (
 	pluginWorkerCommandRefresh pluginWorkerCommandKind = iota
 	pluginWorkerCommandPrepare
 	pluginWorkerCommandConfirm
+	pluginWorkerCommandSetEnabled
 )
 
 // pluginWorkerCommand 是一次非阻塞动作；epoch 用于在用户取消后丢弃尚未开始的命令。
 type pluginWorkerCommand struct {
 	kind     pluginWorkerCommandKind
 	filename string
+	expected catalog.Record
+	enabled  bool
 	epoch    uint64
 }
 
@@ -206,6 +209,7 @@ func (p *Installer) Refresh() error {
 		return ErrBusy
 	}
 	p.pending = true
+	p.state.EnabledResult = nil
 	command := pluginWorkerCommand{kind: pluginWorkerCommandRefresh, epoch: p.cancelEpoch}
 	p.mu.Unlock()
 
@@ -233,6 +237,7 @@ func (p *Installer) Prepare(filename string) error {
 		return ErrBusy
 	}
 	p.pending = true
+	p.state.EnabledResult = nil
 	command := pluginWorkerCommand{
 		kind:     pluginWorkerCommandPrepare,
 		filename: filename,
@@ -273,6 +278,7 @@ func (p *Installer) Confirm() error {
 		return ErrNoPreview
 	}
 	p.pending = true
+	p.state.EnabledResult = nil
 	command := pluginWorkerCommand{kind: pluginWorkerCommandConfirm, epoch: p.cancelEpoch}
 	p.mu.Unlock()
 
@@ -501,10 +507,10 @@ func (p *Installer) ensureStore(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	p.store = store
-
 	// 首次打开安装根时先保存独立记录快照，避免启动刷新与文件交付交错时丢失已安装目录。
+	// 与公开动作的接收检查共用 mu；磁盘打开仍只在 worker 执行。
 	p.mu.Lock()
+	p.store = store
 	p.state.Records = store.Snapshot()
 	p.mu.Unlock()
 
@@ -620,6 +626,7 @@ func (p *Installer) handleCommand(command pluginWorkerCommand, timer *pluginWork
 	if p.operationHookForTest != nil {
 		p.operationHookForTest()
 	}
+	p.state.EnabledResult = nil
 	ctx, cancel := context.WithTimeout(p.baseCtx, p.operationTimeout)
 	p.activeCancel = cancel
 	p.activeEpoch = command.epoch
@@ -640,6 +647,8 @@ func (p *Installer) handleCommand(command pluginWorkerCommand, timer *pluginWork
 		p.handlePrepare(ctx, command.filename, command.epoch, timer)
 	case pluginWorkerCommandConfirm:
 		p.handleConfirm(ctx, timer)
+	case pluginWorkerCommandSetEnabled:
+		p.handleSetEnabled(ctx, command.expected, command.enabled)
 	}
 }
 
@@ -648,6 +657,13 @@ func (p *Installer) abortCommand(command pluginWorkerCommand) {
 	p.mu.Lock()
 	p.pending = false
 	changed := false
+	if command.kind == pluginWorkerCommandSetEnabled {
+		p.state.Phase = Idle
+		p.state.EnabledResult = nil
+		p.state.Message = MessageEnabledCanceled
+		p.state.Error = false
+		changed = true
+	}
 	// Confirm 仍保持 preview 阶段，并保留会话 owner，由取消信号统一关闭。
 	if command.kind != pluginWorkerCommandConfirm &&
 		(p.state.Phase == Opening || p.state.Phase == Preparing) {

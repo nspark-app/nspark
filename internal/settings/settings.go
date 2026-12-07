@@ -151,6 +151,26 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		selected := core.NewSignal(view, appearanceValue(readSavedAppearance(cx)))
 		saveErr := core.NewSignal(view, "")
 		riskOpen := core.NewSignal(view, false)
+		// 详情和下拉选择属于稳定正文；Holder 再挂载和主题重绘不重置它们。
+		detail := &pluginDetailState{
+			selectedID:   core.NewSignal(view, ""),
+			settingsOpen: core.NewSignal(view, false),
+		}
+		if settings.Back != nil {
+			// 顶栏每次重挂都会重新登记返回，必须主动转交内层导航而非依赖登记先后。
+			settings.Back.Set(func() bool {
+				if section.Get() != SectionPlugins || settings.Plugins.State == nil {
+					return false
+				}
+				state := settings.Plugins.State()
+				if _, ok := detail.record(state); !ok || !pluginDetailVisible(state) {
+					return false
+				}
+				detail.close()
+				return true
+			})
+			view.Cleanup(settings.Back.Clear)
+		}
 
 		// 仅稳定内容真正销毁时取消预览；返回、隐藏及 Dynamic 重绘不取消。
 		if settings.Plugins.Cancel != nil {
@@ -166,7 +186,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		}
 
 		return core.Dynamic(func(inner *core.Scope) core.Node {
-			return settingsView(inner, cx, view, settings, section, selected, saveErr, riskOpen)
+			return settingsView(inner, cx, view, settings, section, selected, saveErr, riskOpen, detail)
 		})
 	}
 }
@@ -218,7 +238,7 @@ func settingsColorsFor(dark bool) settingsTheme {
 // content 只在 Dynamic 内跟随主题、分组和插件快照重建；窗口作用域的
 // 稳定 Scope 另行传入，供文件选择器等长生命周期操作使用。
 func settingsView(view, cx, window *core.Scope, settings Options,
-	section, selected, saveErr *core.Signal[string], riskOpen *core.Signal[bool],
+	section, selected, saveErr *core.Signal[string], riskOpen *core.Signal[bool], detail *pluginDetailState,
 ) core.Node {
 	colors := settingsColorsFor(view.Env().Dark())
 	size := core.Size{Width: Width, Height: Height}
@@ -228,7 +248,7 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 
 	content := appearanceSettingsPage(view, cx, colors, selected, saveErr, settings)
 	if section.Get() == SectionPlugins {
-		content = pluginSettingsPage(window, settings, colors, riskOpen)
+		content = pluginSettingsPage(window, settings, colors, riskOpen, detail)
 	}
 
 	return core.View{

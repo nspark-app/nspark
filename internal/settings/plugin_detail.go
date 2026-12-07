@@ -1,0 +1,238 @@
+package settings
+
+import (
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+)
+
+// pluginDetailState 只保存右侧详情的导航状态，不持有 Store 或独立安装记录。
+// 每次绘制从最新展示快照取完整记录，动作仍提交用户当时看到的 expected。
+type pluginDetailState struct {
+	selectedID   *core.Signal[string]
+	settingsOpen *core.Signal[bool]
+}
+
+func (s *pluginDetailState) open(id string) {
+	s.settingsOpen.Set(false)
+	s.selectedID.Set(id)
+}
+
+func (s *pluginDetailState) close() {
+	s.settingsOpen.Set(false)
+	s.selectedID.Set("")
+}
+
+// record 按当前选择取得最新快照副本；不存在时不凭旧记录重建插件。
+func (s *pluginDetailState) record(state installflow.State) (catalog.Record, bool) {
+	id := s.selectedID.Get()
+	if id != "" {
+		for _, record := range state.Records {
+			if record.Manifest.ID == id {
+				return record.Clone(), true
+			}
+		}
+	}
+
+	return catalog.Record{}, false
+}
+
+// pluginDetailVisible 仅覆盖列表和状态管理阶段，真正的安装预览仍使用原有流程。
+func pluginDetailVisible(state installflow.State) bool {
+	if state.Preview != nil {
+		return false
+	}
+	switch state.Phase {
+	case installflow.Idle, installflow.Complete, installflow.ChangingEnabled,
+		installflow.Opening, installflow.Unavailable:
+		return true
+	default:
+		return false
+	}
+}
+
+func pluginEnabledLabel(enabled bool) string {
+	if enabled {
+		return "已启用"
+	}
+
+	return "已禁用"
+}
+
+// pluginSettingsDetailView 参考 ZTools 的右侧无遮罩详情：返回、标题、设置下拉及静态信息。
+// 不另开窗口、不读取包内图标/正文、不添加尚未实现的运行或卸载操作。
+func pluginSettingsDetailView(
+	plugins InstallViewOptions,
+	state installflow.State,
+	colors settingsTheme,
+	record catalog.Record,
+	detail *pluginDetailState,
+) core.Node {
+	// 在正文实际挂载后登记返回处理；菜单和弹层先消费 Escape，再回到列表。
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		cx.OnBackPress(func() bool {
+			detail.close()
+			return true
+		})
+		return pluginDetailBody(plugins, state, colors, record, detail)
+	})
+}
+
+// pluginDetailBody 保留详情正文和处理提示；仅确认后的快照才能改变状态与开关。
+func pluginDetailBody(
+	plugins InstallViewOptions,
+	state installflow.State,
+	colors settingsTheme,
+	record catalog.Record,
+	detail *pluginDetailState,
+) core.Node {
+	header := core.View{
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			Height: core.Pt(44), Padding: core.Symmetric(0, 10),
+			Borders: core.Edges{Bottom: 1}, BorderColor: colors.border,
+		},
+		Children: []core.Node{
+			base.Button{
+				TestID: "plugin-detail-back", Label: "返回插件列表",
+				Style:    pluginSettingsSecondaryButtonStyle(colors),
+				OnPress:  func(core.PressEvent) { detail.close() },
+				Children: []core.Node{core.Text{Content: "‹"}},
+			},
+			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
+			core.View{Style: core.Style{FlexGrow: 1}},
+			pluginDetailSettings(plugins, state, colors, record, detail),
+		},
+	}
+	parts := []core.Node{header}
+	if plugins.Notice != nil {
+		if notice := plugins.Notice(); notice != "" {
+			parts = append(parts, pluginSettingsNoticeView(colors, notice))
+		}
+	}
+	if state.Message != "" {
+		parts = append(parts, pluginSettingsStatusView(colors, state, state.Message))
+	}
+	if state.RecoveryRequired {
+		parts = append(parts, pluginSettingsRecoveryView(colors))
+	}
+
+	name := pluginPreviewDisplayName(install.Preview{Manifest: record.Manifest})
+	parts = append(parts, core.View{
+		Style: core.Style{Direction: core.Column, Gap: 20, Padding: core.All(24)},
+		Children: []core.Node{
+			core.View{
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16},
+				Children: []core.Node{
+					pluginPreviewIcon(colors, install.Preview{Manifest: record.Manifest}),
+					core.View{
+						Style: core.Style{Direction: core.Column, Gap: 6, FlexGrow: 1},
+						Children: []core.Node{
+							core.Text{TestID: "plugin-detail-name", Content: name,
+								Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
+							core.Text{TestID: "plugin-detail-status", Content: pluginEnabledLabel(record.Enabled),
+								Style: core.Style{Color: colors.subtle, FontSize: 12}},
+						},
+					},
+				},
+			},
+			core.Text{TestID: "plugin-detail-description", Content: record.Manifest.Description,
+				Style: core.Style{Color: colors.subtle, FontSize: 13}},
+			core.View{
+				Style: core.Style{Direction: core.Column, Gap: 12},
+				Children: []core.Node{
+					pluginPreviewInfoRow(colors, "插件 ID", record.Manifest.ID, "plugin-detail-id"),
+					pluginPreviewInfoRow(colors, "版本", record.Manifest.Version, "plugin-detail-version"),
+					pluginPreviewInfoRow(colors, "来源", pluginPreviewSourceLabel(record.Source), "plugin-detail-source"),
+					pluginPreviewInfoRow(colors, "声明能力", pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities), "plugin-detail-capabilities"),
+				},
+			},
+			core.Text{
+				TestID:  "plugin-detail-runtime-note",
+				Content: "启用仅让插件参与搜索，不授予能力，也不会运行插件。插件运行尚未接入。",
+				Style:   core.Style{Color: colors.subtle, FontSize: 12},
+			},
+		},
+	})
+
+	return core.View{
+		TestID:   "plugin-detail",
+		Style:    core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12, Background: colors.background},
+		Children: parts,
+	}
+}
+
+// pluginDetailSettings 使用 Popover 承载真正的 Switch，保留 ZTools 的设置下拉层级。
+// 原生菜单项不适合嵌入独立开关；仍由 NSGo 负责定位、焦点、外点及 Escape 关闭。
+func pluginDetailSettings(
+	plugins InstallViewOptions,
+	state installflow.State,
+	colors settingsTheme,
+	record catalog.Record,
+	detail *pluginDetailState,
+) core.Node {
+	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
+	allowed := plugins.SetEnabled != nil && stable && !state.Busy() &&
+		state.Preview == nil && !state.RecoveryRequired
+	track := core.Style{
+		Width: core.Pt(34), Height: core.Pt(20), Padding: core.All(2), CornerRadius: 10,
+		Direction: core.Row, AlignItems: core.AlignCenter, Background: colors.border,
+	}
+	if record.Enabled {
+		track.Background = colors.text
+		track.JustifyContent = core.JustifyEnd
+	}
+
+	return base.Popover{
+		TestID: "plugin-detail-settings", Label: "插件设置",
+		Open:         detail.settingsOpen.Get,
+		OnOpenChange: func(open bool, _ base.Reason) { detail.settingsOpen.Set(open) },
+		Style:        pluginSettingsSecondaryButtonStyle(colors), Align: core.AlignEnd, Offset: 4,
+		PopupStyle: core.Style{
+			Width: core.Pt(296), MaxWidth: core.Pct(100), Padding: core.All(14),
+			Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6,
+		},
+		Trigger: core.Text{Content: "⚙", Style: core.Style{Color: colors.text, FontSize: 18}},
+		Children: []core.Node{
+			core.View{
+				TestID: "plugin-detail-settings-popup",
+				Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+				Children: []core.Node{
+					core.View{
+						Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1},
+						Children: []core.Node{
+							core.Text{Content: "启用插件", Style: core.Style{Color: colors.text, FontSize: 13}},
+							core.Text{Content: "关闭后插件会从搜索和运行入口中隐藏",
+								Style: core.Style{Color: colors.subtle, FontSize: 11}},
+						},
+					},
+					base.Switch{
+						TestID: "plugin-detail-enabled", Label: "启用插件",
+						Checked:  func() bool { return record.Enabled },
+						Disabled: func() bool { return !allowed },
+						Style: core.Style{
+							CornerRadius: 10,
+							FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2},
+							Disabled:     &core.Style{Opacity: core.Alpha(0.5)},
+						},
+						TrackStyle: track,
+						ThumbStyle: core.Style{
+							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: colors.card,
+						},
+						OnChange: func(enabled bool) {
+							if !allowed {
+								return
+							}
+							// 不乐观更改 Checked；只有后台确认后的记录才能改变状态。
+							detail.settingsOpen.Set(false)
+							plugins.SetEnabled(record.Clone(), enabled)
+						},
+					},
+				},
+			},
+		},
+	}
+}

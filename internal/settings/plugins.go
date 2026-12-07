@@ -28,12 +28,17 @@ const (
 // 也不执行任何磁盘 I/O。window 是窗口首次 content 的稳定 Scope，交给文件
 // 选择器，避免把 Dynamic 重绘产生的短命 Scope 用于异步答复。
 func pluginSettingsPage(window *core.Scope, settings Options, colors settingsTheme,
-	riskOpen *core.Signal[bool],
+	riskOpen *core.Signal[bool], detail *pluginDetailState,
 ) core.Node {
 	available := settings.Plugins.State != nil
 	var state installflow.State
 	if available {
 		state = settings.Plugins.State()
+	}
+
+	// 详情覆盖右侧内容区；状态写入或恢复提示不会把当前详情替换成安装进度页。
+	if record, ok := detail.record(state); ok && pluginDetailVisible(state) {
+		return pluginSettingsDetailView(settings.Plugins, state, colors, record, detail)
 	}
 
 	parts := []core.Node{pluginSettingsHeader(window, settings.Plugins, state, colors, available)}
@@ -71,7 +76,7 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	case state.Phase == installflow.Complete:
 		parts = append(parts, pluginSettingsCompleteView(colors, settings.Plugins, state))
 	default:
-		parts = append(parts, pluginSettingsRecordsView(colors, state.Records))
+		parts = append(parts, pluginSettingsRecordsView(colors, state.Records, detail))
 	}
 
 	return pluginSettingsRoot(parts...)
@@ -304,9 +309,9 @@ func pluginSettingsUnavailableView(colors settingsTheme) core.Node {
 	}
 }
 
-// pluginSettingsRecordsView 展示真实安装记录；没有记录时给出下一步方向，
-// 不绘制运行、启用或卸载等尚未实现的按钮。
-func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record) core.Node {
+// pluginSettingsRecordsView 展示真实安装记录；点击进入详情，管理动作不堆在列表行。
+// 没有记录时给出导入方向，不绘制尚未接线的运行或卸载按钮。
+func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record, detail *pluginDetailState) core.Node {
 	children := []core.Node{}
 	if len(records) == 0 {
 		// 数量与空状态由 plugin-status 说明，这里只给出下一步入口。
@@ -316,7 +321,7 @@ func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record) c
 		})
 	} else {
 		for _, record := range records {
-			children = append(children, pluginSettingsRecordRow(colors, record))
+			children = append(children, pluginSettingsRecordRow(colors, record, detail))
 		}
 	}
 
@@ -331,15 +336,20 @@ func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record) c
 	}
 }
 
-// pluginSettingsRecordRow 只显示静态记录：名称、版本、ID、本地来源与
-// “未运行”，不提供尚未实现的运行或卸载动作。
-func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record) core.Node {
+// pluginSettingsRecordRow 沿用 ZTools 的可点击插件列表行，展示静态信息和启用状态。
+// 启用与运行分开表达，点击仅进入同一内容区的详情，不执行入口。
+func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail *pluginDetailState) core.Node {
 	name := strings.TrimSpace(record.Manifest.Name)
 	if name == "" {
 		name = record.Manifest.ID
 	}
 
-	return core.View{
+	return base.Button{
+		TestID: "plugin-record-" + record.Manifest.ID,
+		Label:  "查看插件详情：" + name,
+		OnPress: func(core.PressEvent) {
+			detail.open(record.Manifest.ID)
+		},
 		Style: core.Style{
 			Direction:    core.Row,
 			AlignItems:   core.AlignCenter,
@@ -349,6 +359,8 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record) core.N
 			BorderWidth:  1,
 			BorderColor:  colors.border,
 			CornerRadius: 8,
+			Hover:        &core.Style{Background: colors.hover},
+			FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
 		},
 		Children: []core.Node{
 			core.View{
@@ -389,7 +401,8 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record) core.N
 				},
 				Children: []core.Node{
 					core.Text{
-						Content: "未运行",
+						TestID:  "plugin-record-status-" + record.Manifest.ID,
+						Content: pluginEnabledLabel(record.Enabled) + " · 未运行",
 						Style:   core.Style{Color: colors.subtle, FontSize: 11},
 					},
 				},

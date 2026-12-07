@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"path/filepath"
 	"strings"
@@ -10,28 +11,37 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 // pluginSettingsOptions 将应用拥有的后台安装路径接到统一主面板中的设置内容。
 // Scope.Post 只传深复制的展示快照，Store/Session 从不转交给图线程回调。
 func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installflow.Options,
-	log *slog.Logger, showSettings func(),
-) (settingsview.Options, func([]string)) {
+	log *slog.Logger, showSettings func(), publishSearch func(*search.Index),
+) (settingsview.Options, func([]string), func()) {
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
 	section := core.NewSignal(cx, settingsview.SectionAppearance)
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
+		candidate := pluginSearchIndex(snapshot)
 		cx.Post(func() {
 			// 非阻塞动作和工作完成可能从不同 goroutine 发布，旧结果不覆盖新状态。
-			if snapshot.Revision >= state.GetUntracked().Revision {
-				state.Set(&snapshot)
+			if snapshot.Revision < state.GetUntracked().Revision {
+				return
+			}
+			state.Set(&snapshot)
+			if candidate != nil && publishSearch != nil {
+				publishSearch(candidate)
 			}
 		})
 	})
 	initial := installer.Snapshot()
 	state.Set(&initial)
+	if candidate := pluginSearchIndex(initial); candidate != nil && publishSearch != nil {
+		publishSearch(candidate)
+	}
 	cx.Cleanup(func() {
 		err := installer.Close()
 		if err != nil {
@@ -80,6 +90,22 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			return
 		}
 		action(func() error { return installer.Prepare(filename) })
+	}
+	startupRefresh := func() {
+		if options.OpenStore == nil || cx.Disposed() {
+			return
+		}
+		// NSGo 0.5.0 将注册前缓存的文件通过 Post 交付；刷新必须排在同一队列后面。
+		cx.Post(func() {
+			err := installer.Refresh()
+			if err == nil || errors.Is(err, installflow.ErrBusy) {
+				return // 首批文件已经占用安装器时，只跳过自动刷新，不丢弃或重试文件。
+			}
+			// 自动刷新不清除或覆盖文件交付产生的输入错误。
+			if notice.GetUntracked() == "" {
+				notice.Set(installflow.ErrorMessage(err))
+			}
+		})
 	}
 
 	// 选择器持有设置内容的稳定 Scope；面板模式切换后旧答复仍可安全判定。
@@ -133,7 +159,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		})
 	}
 
-	return settings, receive
+	return settings, receive, startupRefresh
 }
 
 // pluginPackagePath 只筛选交付形态，不在图线程访问磁盘或打开用户文件。

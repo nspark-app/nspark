@@ -17,14 +17,16 @@ const (
 	Setting
 	// HostSetting 是由 NSpark 自己处理的设置入口。
 	HostSetting
+	// Plugin 是仅可静态发现的已安装插件，不表示插件可运行。
+	Plugin
 )
 
-// Entry 是启动器可以展示并打开的一条本地搜索结果。
+// Entry 是启动器可以展示的本地搜索候选项；静态发现不保证入口可运行。
 type Entry struct {
 	ID          string   // ID 在多次扫描间保持稳定，用于去重。
 	Title       string   // Title 是展示名称。
-	Target      string   // Target 是平台入口的路径或 URI，不参与匹配。
-	Kind        Kind     // Kind 决定由平台还是由 NSpark 处理入口。
+	Target      string   // Target 是平台入口的路径或 URI，不参与匹配；插件发现项保持为空。
+	Kind        Kind     // Kind 决定入口来源与宿主处理方式。
 	Icon        string   // Icon 是内置图标名，空值使用来源类型的默认图标。
 	IconDataURI string   // IconDataURI 是 Windows 适配器生成的不可变 data:image/png URL；为空时回退到 Icon。
 	Keywords    []string // Keywords 是除 Title 外参与匹配的别名。
@@ -78,6 +80,36 @@ func NewIndex(entries []Entry) *Index {
 			keywordPinyin: keywordPinyin,
 		}
 	}
+	return &Index{items: items}
+}
+
+// MergeIndexes 合并已有不可变索引，不重新计算标题、关键词或拼音。
+//
+// 前面的索引优先保留重复 ID；结果按标题小写和 ID 稳定排序。返回值始终
+// 是独立索引，来源索引和其后的查询结果不会被合并操作改写。
+func MergeIndexes(indexes ...*Index) *Index {
+	items := make([]indexedEntry, 0)
+	seen := make(map[string]struct{})
+	for _, index := range indexes {
+		if index == nil {
+			continue
+		}
+		for _, item := range index.items {
+			if _, ok := seen[item.entry.ID]; ok {
+				continue
+			}
+			seen[item.entry.ID] = struct{}{}
+			// 内部匹配数据不可变，可共享；只复制 items，避免排序改写来源索引。
+			items = append(items, item)
+		}
+	}
+
+	slices.SortFunc(items, func(a, b indexedEntry) int {
+		if c := cmp.Compare(a.title, b.title); c != 0 {
+			return c
+		}
+		return cmp.Compare(a.entry.ID, b.entry.ID)
+	})
 	return &Index{items: items}
 }
 

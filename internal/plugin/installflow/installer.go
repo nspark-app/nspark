@@ -503,6 +503,11 @@ func (p *Installer) ensureStore(ctx context.Context) error {
 	}
 	p.store = store
 
+	// 首次打开安装根时先保存独立记录快照，避免启动刷新与文件交付交错时丢失已安装目录。
+	p.mu.Lock()
+	p.state.Records = store.Snapshot()
+	p.mu.Unlock()
+
 	return nil
 }
 

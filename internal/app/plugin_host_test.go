@@ -88,23 +88,40 @@ type hostInstallHarness struct {
 	settings settingsview.Options
 	root     string
 	opened   chan *install.Store
+	// search 只在图线程持有最后一次接受的静态索引；startup 不自动调用，保留安装用例的惰性前提。
+	search  *core.Signal[*search.Index]
+	startup func()
 }
 
-func startHostInstallHarness(t *testing.T) *hostInstallHarness {
+func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInstallHarness {
 	t.Helper()
 	requireWindowsStore(t)
 
+	startupPackages = slices.Clone(startupPackages)
+	var startupDelivered chan struct{}
+	if len(startupPackages) > 0 {
+		startupDelivered = make(chan struct{})
+	}
 	h := &hostInstallHarness{root: t.TempDir(), opened: make(chan *install.Store, 1)}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		mode := core.NewSignal(cx, panelModeLauncher)
 		showSettings := func() { showPanelMode(h.panel, mode, panelModeSettings) }
 		showLauncher := func() { showPanelMode(h.panel, mode, panelModeLauncher) }
-		h.settings, h.receive = pluginSettingsOptions(t.Context(), cx, installflow.Options{
+		h.search = core.NewSignal(cx, search.NewIndex(nil))
+		h.settings, h.receive, h.startup = pluginSettingsOptions(t.Context(), cx, installflow.Options{
 			Policy: installflow.DefaultPolicy(),
 			OpenStore: func(ctx context.Context, dataDir string) (*install.Store, error) {
 				// 即使被替换的测试根，也检查 NSGo 注入了真实且隔离的 DataDir。
 				if dataDir == "" || !filepath.IsAbs(dataDir) {
 					return nil, installflow.ErrUnavailable
+				}
+				if startupDelivered != nil {
+					// 固定启动交错：刷新若先占用安装器，必须等文件回调执行后才能完成。
+					select {
+					case <-startupDelivered:
+					case <-ctx.Done():
+						return nil, ctx.Err()
+					}
 				}
 				store, err := install.OpenStore(ctx, h.root)
 				if err == nil {
@@ -112,11 +129,10 @@ func startHostInstallHarness(t *testing.T) *hostInstallHarness {
 				}
 				return store, err
 			},
-		}, nil, showSettings)
-		index := search.NewIndex(nil)
+		}, nil, showSettings, func(idx *search.Index) { h.search.Set(idx) })
 		brand := core.MustParseSVG(brandSVG)
 		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
-			func() *search.Index { return index }, brand, mode, h.settings, showSettings, showLauncher,
+			h.search.Get, brand, mode, h.settings, showSettings, showLauncher,
 		))
 		// 与正式宿主一致：窗口关闭只隐藏，只有正文结束或应用退出才销毁。
 		h.panel.OnClosing(cx, func(e *desktop.WindowClosing) {
@@ -124,6 +140,14 @@ func startHostInstallHarness(t *testing.T) *hostInstallHarness {
 			h.panel.Hide()
 		})
 		h.panel.Focus()
+		if startupDelivered != nil {
+			// NSGo 0.5.0 把注册前缓存的文件通过 Scope.Post 交付，模拟同一个图线程队列。
+			cx.Post(func() {
+				h.receive(startupPackages)
+				close(startupDelivered)
+			})
+			h.startup()
+		}
 	}, testDesktopEnvironment())
 	h.surface = launcherPanel(t, h.app)
 

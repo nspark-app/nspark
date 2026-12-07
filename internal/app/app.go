@@ -91,13 +91,24 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	cx.Cleanup(func() { stop() })
 	settingsview.ApplySavedAppearance(cx)
 
-	// 先发布设置入口，让面板和托盘立即可用；开始菜单随后在后台补齐。
-	index := core.NewSignal(cx, search.NewIndex(a.settings))
+	// 应用和插件分别持有最后一次合法快照，合并 memo 保证任一来源更新时另一方不被覆盖。
+	applicationIndex := core.NewSignal(cx, search.NewIndex(a.settings))
+	pluginIndex := core.NewSignal(cx, search.NewIndex(nil))
+	index := core.NewMemo(cx, func() *search.Index {
+		return search.MergeIndexes(applicationIndex.Get(), pluginIndex.Get())
+	})
 	mode := core.NewSignal(cx, panelModeLauncher)
 	var panel *desktop.Window
 	showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
 	showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
-	settings, receivePackages := pluginSettingsOptions(ctx, cx, a.pluginInstall, a.log, showSettings)
+	settings, receivePackages, startupRefresh := pluginSettingsOptions(
+		ctx,
+		cx,
+		a.pluginInstall,
+		a.log,
+		showSettings,
+		func(candidate *search.Index) { pluginIndex.Set(candidate) },
+	)
 
 	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
 	brand := core.MustParseSVG(brandSVG)
@@ -130,14 +141,16 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 	desktop.OnReopen(cx, panel.Focus)
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
-	a.loadApplicationsAsync(ctx, cx, index)
+	a.loadApplicationsAsync(ctx, cx, applicationIndex)
 	panel.Focus()
-	// 初次启动的文件会在注册时交付；放在首次面板聚焦之后，避免抢回设置焦点。
+	// 初次启动的文件会在注册时排队交付；放在首次面板聚焦之后，避免抢回设置焦点。
 	desktop.OnOpenFiles(cx, func(paths []string) {
 		if len(paths) > 0 {
 			receivePackages(paths)
 		}
 	})
+	// 文件交付回调注册后再排队刷新安装目录，让 NSGo 已缓存的首批文件优先进入准备流程。
+	startupRefresh()
 }
 
 // launcherContent 构建启动器内容，并把宿主的真实窗口可见状态交给视图。
@@ -158,6 +171,9 @@ func (a *Application) launcherContent(
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {
+				if entry.Kind == search.Plugin {
+					return errPluginNotRunnable
+				}
 				if entry.Kind == search.HostSetting {
 					if entry.ID != appSettingsID {
 						return errors.New("app: unknown host setting")

@@ -1,6 +1,6 @@
 # NSpark
 
-NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置，也可预览并登记本地 `.nspark` 插件包；插件授权、搜索、加载和运行尚未接入。
+NSpark 是使用 Go 和 NSGo 原生界面的 Windows 桌面启动器。当前可搜索并打开开始菜单的 `.lnk` 应用快捷方式及一组 Windows 设置，可预览并登记本地 `.nspark` 插件包，并从已有启用记录静态发现插件；插件授权、内容匹配、加载和运行尚未接入。
 
 ## Windows 开发
 
@@ -25,6 +25,7 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 打开 NSpark 设置的“插件”分组，通过右上角“更多 → 导入本地插件”选择一个 `.nspark` 包。宿主在后台检查包格式、兼容性及解包边界，展示名称、简介、ID、当前/待装版本、来源文件名和声明能力；点击“安装”只打开风险提示，明确确认后才提交安装登记。
 
 - 当前只接受 NSGo **0.5.0**、`hostApiVersion=1` 且不声明能力的包。该 Host 标记仅用于内部安装登记兼容检查，不代表公开 Host API 或插件运行接口已经发布。
+- 已安装且启用的记录会以名称、描述、关键词和插件 ID 静态出现在启动器搜索中；禁用记录不参与搜索。搜索结果只表示可发现，点击会提示插件运行尚未接入，不执行 bundle、不创建运行会话，也不授予能力。
 - 安装记录位于 NSGo 应用数据目录下的 `plugins`。新安装保持未启用；更新保留旧启用状态、旧代码版本和现有数据。同版本不覆盖，预览后的事务冲突必须重新预览。
 - 风险弹层的取消、遮罩和 Esc 只关闭弹层；返回搜索或关闭主面板只隐藏并保留当前预览，选择“结束运行”或退出应用才会取消相关工作并清理本次暂存。准备/提交限时 30 秒，预览闲置 10 分钟后取消；已越过提交点的操作按真实提交结果报告。
 - 一次只保留一个安装预览，重复输入不替换或自动排队。源包不删除，来源只记录文件名；来源信息不证明发布者身份，路径检查也不是 OS 强隔离。
@@ -86,7 +87,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 - 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件、大小写冲突及已有输出会被拒绝。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
 - 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用，不自动覆盖旧包。
 
-这是本地项目创建、编译、校验与安装演练工具；图形宿主已接入上述预览与确认流程。`run`、授权、插件搜索/加载/运行、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
+这是本地项目创建、编译、校验与安装演练工具；图形宿主已接入上述预览与确认流程及已启用记录的静态搜索发现。`run`、能力授权、插件内容匹配、加载/运行、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
 
 ## 本地插件包校验
 
@@ -109,7 +110,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\example.nspark
 go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1.1.0.nspark .\example.nspark
 ```
 
-本命令验证的是内部安装目录、版本指针和事务恢复基础，不能替代图形宿主的安装确认测试。能力授权、插件搜索、加载和运行尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
+本命令验证的是内部安装目录、版本指针和事务恢复基础，不能替代图形宿主的安装确认测试或静态搜索发现测试。能力授权、插件内容匹配、加载和运行尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
 
 ## 测试
 
@@ -129,7 +130,7 @@ go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plug
 
 ```powershell
 nsgo test -target windows ./internal/launcher
-nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestPluginInstall' ./internal/app
+nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestPluginInstall|TestPluginSearch' ./internal/app
 nsgo test -target windows ./internal/settings
 ```
 

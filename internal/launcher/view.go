@@ -23,6 +23,8 @@ const (
 	PanelOuterMaxHeight core.Points = PanelMaxHeight + 2*PanelShadowInset
 	// openFailedMessage 是打开失败时的固定提示，不包含错误详情或路径。
 	openFailedMessage = "打开失败，请稍后重试"
+	// pluginNotRunnableMessage 区分静态发现与尚未接入的插件运行。
+	pluginNotRunnableMessage = "插件运行尚未接入"
 )
 
 // Options 是启动器视图所需的入口数据与宿主回调。
@@ -263,7 +265,11 @@ func (s *state) open(entry search.Entry) {
 	s.cx.Batch(func() {
 		if err := s.opts.Open(entry); err != nil {
 			// 固定文案避免把错误对象中的路径等细节展示给用户。
-			s.errMsg.Set(openFailedMessage)
+			message := openFailedMessage
+			if entry.Kind == search.Plugin {
+				message = pluginNotRunnableMessage
+			}
+			s.errMsg.Set(message)
 			return
 		}
 

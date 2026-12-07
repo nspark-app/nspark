@@ -1,0 +1,394 @@
+package app
+
+import (
+	"context"
+	"encoding/json/v2"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/search"
+)
+
+// pluginSearchRecord 构造有效的内存安装记录；Enabled 只是历史状态夹具，不授予运行能力。
+func pluginSearchRecord(t *testing.T, id string, enabled bool) catalog.Record {
+	t.Helper()
+	const tx = "BBBBBBBBBBBBBBBBBBBBBBBBBB"
+	directory, err := catalog.VersionDirectory(id, "1.0.0", tx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return catalog.Record{
+		FormatVersion: catalog.RecordFormatVersion, TransactionID: tx, Directory: directory,
+		Enabled: enabled, Source: catalog.Source{Kind: catalog.SourceLocal, Name: "fixture.nspark"},
+		Manifest: manifest.Manifest{
+			Format: manifest.Format, FormatVersion: manifest.FormatVersion, Target: manifest.Target,
+			ID: id, Name: "时间工具", Version: "1.0.0", Entry: "bundle.js",
+			Description: "处理日期", Keywords: []string{"timestamp", "计时"},
+			HostAPIVersion: 1, Runtime: manifest.Runtime{NSGo: "0.5.0"},
+		},
+	}
+}
+
+func TestPluginSearchEntries(t *testing.T) {
+	t.Parallel()
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	disabled := pluginSearchRecord(t, "dev.fixture.disabled", false)
+	disabled.Manifest.Name = "禁用示例"
+	before := record.Clone()
+	entries, err := pluginSearchEntries([]catalog.Record{disabled, record})
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("pluginSearchEntries = %+v, %v", entries, err)
+	}
+	entry := entries[0]
+	if entry.ID != "plugin:"+record.Manifest.ID || entry.Title != record.Manifest.Name || entry.Kind != search.Plugin ||
+		entry.Target != "" || entry.IconDataURI != "" {
+		t.Fatalf("plugin entry contains a platform target or wrong identity: %+v", entry)
+	}
+	idx := search.NewIndex(entries)
+	for _, query := range []string{"时间", "shijian", "sj", "timestamp", "处理日期", "riqi", "计时", hostTestPluginID} {
+		if got := idx.Match(query); len(got) != 1 || got[0].ID != entry.ID {
+			t.Errorf("Match(%q) = %+v", query, got)
+		}
+	}
+	for _, query := range []string{"禁用示例", disabled.Manifest.ID, "bundle.js", "fixture.nspark"} {
+		if got := idx.Match(query); len(got) != 0 {
+			t.Errorf("non-discovery metadata became searchable: query=%q results=%+v", query, got)
+		}
+	}
+	entries[0].Keywords[0] = "modified"
+	if !reflect.DeepEqual(record, before) {
+		t.Fatal("conversion returned an alias of record metadata")
+	}
+	record.Manifest.Keywords[0] = "caller mutation"
+	if got := idx.Match("timestamp"); len(got) != 1 || got[0].Keywords[0] != "timestamp" {
+		t.Fatalf("source mutation reached published index: %+v", got)
+	}
+}
+
+func TestPluginSearchEntriesRejectsInvalidSnapshot(t *testing.T) {
+	for _, name := range []string{"duplicate", "zero", "bad directory", "bad transaction", "bad manifest"} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			record := pluginSearchRecord(t, hostTestPluginID, true)
+			broken := pluginSearchRecord(t, "dev.fixture.other", true)
+			want := catalog.ErrInvalidRecord
+			switch name {
+			case "duplicate":
+				broken, want = record.Clone(), catalog.ErrDuplicateID
+			case "zero":
+				broken = catalog.Record{}
+			case "bad directory":
+				broken.Directory, want = "../outside", catalog.ErrInvalidDirectory
+			case "bad transaction":
+				broken.TransactionID, want = "bad", catalog.ErrInvalidTransactionID
+			case "bad manifest":
+				broken.Manifest.Name = ""
+			}
+			entries, err := pluginSearchEntries([]catalog.Record{record, broken})
+			if err == nil || entries != nil || !errors.Is(err, want) {
+				t.Fatalf("invalid snapshot returned partial entries: %+v, %v; want %v", entries, err, want)
+			}
+		})
+	}
+}
+
+func TestPluginSearchIndexEligibleStates(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state installflow.State
+		valid bool
+	}{
+		{name: "idle", state: installflow.State{Phase: installflow.Idle}, valid: true},
+		{name: "committed", state: installflow.State{Phase: installflow.Complete}, valid: true},
+		{name: "zero"},
+		{name: "opening", state: installflow.State{Phase: installflow.Opening}},
+		{name: "preparing", state: installflow.State{Phase: installflow.Preparing}},
+		{name: "preview", state: installflow.State{Phase: installflow.Previewing}},
+		{name: "committing", state: installflow.State{Phase: installflow.Committing}},
+		{name: "cleaning", state: installflow.State{Phase: installflow.Cleaning}},
+		{name: "cleanup failed", state: installflow.State{Phase: installflow.CleanupFailed}},
+		{name: "unavailable", state: installflow.State{Phase: installflow.Unavailable}},
+		{name: "closed", state: installflow.State{Phase: installflow.Closed}},
+		{name: "idle error", state: installflow.State{Phase: installflow.Idle, Error: true}},
+		{name: "committed cleanup error", state: installflow.State{Phase: installflow.Complete, Error: true}},
+		{name: "recovery", state: installflow.State{Phase: installflow.Idle, RecoveryRequired: true}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			tc.state.Records = []catalog.Record{pluginSearchRecord(t, hostTestPluginID, true)}
+			idx := pluginSearchIndex(tc.state)
+			if (idx != nil) != tc.valid {
+				t.Fatalf("eligible index = %v, want %v", idx != nil, tc.valid)
+			}
+			if idx != nil && len(idx.Match("timestamp")) != 1 {
+				t.Fatal("accepted snapshot lost installed record")
+			}
+		})
+	}
+}
+
+func TestPluginSearchIndexReplacesWholeSnapshot(t *testing.T) {
+	t.Parallel()
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	old := pluginSearchIndex(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
+	updated := record.Clone()
+	updated.Manifest.Name, updated.Manifest.Description, updated.Manifest.Keywords = "新版工具", "", nil
+	updated.Manifest.Version, updated.TransactionID = "2.0.0", strings.Repeat("C", 26)
+	var err error
+	updated.Directory, err = catalog.VersionDirectory(updated.Manifest.ID, updated.Manifest.Version, updated.TransactionID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	next := pluginSearchIndex(installflow.State{Phase: installflow.Complete, Records: []catalog.Record{updated}})
+	if next == nil || len(next.Match("新版")) != 1 || len(next.Match("timestamp")) != 0 || len(old.Match("timestamp")) != 1 {
+		t.Fatal("update mutated last-good index or retained obsolete metadata")
+	}
+	record.Enabled = false
+	for _, records := range [][]catalog.Record{nil, {}, {record}} {
+		empty := pluginSearchIndex(installflow.State{Phase: installflow.Idle, Records: records})
+		if empty == nil || len(empty.Match(hostTestPluginID)) != 0 {
+			t.Fatal("valid empty or all-disabled snapshot must clear old entries")
+		}
+	}
+	if rejected := pluginSearchIndex(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{{}}}); rejected != nil {
+		t.Fatal("invalid snapshot must not replace last-good index")
+	}
+}
+
+// pluginSearchMatches 在图线程读取生产接线保存的索引，不借用任何 Store 或 Session。
+func pluginSearchMatches(t *testing.T, h *hostInstallHarness, query string) []search.Entry {
+	t.Helper()
+	result := make(chan []search.Entry, 1)
+	h.app.Post(func() { result <- h.search.Get().Match(query) })
+	h.app.Settle()
+	select {
+	case matches := <-result:
+		return matches
+	default:
+		t.Fatal("could not read graph-owned plugin search snapshot")
+		return nil
+	}
+}
+
+// TestPluginSearchStartupPackagePrecedesRefresh 覆盖注册前缓存的启动包异步交付，不执行夹具 bundle。
+func TestPluginSearchStartupPackagePrecedesRefresh(t *testing.T) {
+	filename := hostPluginPackage(t, "startup.nspark", "1.0.0", nil)
+	h := startHostInstallHarness(t, filename)
+	h.store(t)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	state := h.state(t)
+	if state.Phase != installflow.Previewing || state.Preview == nil || state.Preview.Source.Name != "startup.nspark" {
+		t.Fatalf("startup package was lost to automatic refresh: %+v", state)
+	}
+	if len(pluginSearchMatches(t, h, hostTestPluginID)) != 0 {
+		t.Fatal("unconfirmed startup package became discoverable")
+	}
+	h.surface.Press("id:plugin-preview-cancel")
+	h.surface.WaitFor("id:plugin-list", 3*time.Second)
+}
+
+// TestPluginSearchInstallCancelUpdateAndFailure 验证真实安装结果才替换索引，启动刷新不抢占已接收包。
+func TestPluginSearchInstallCancelUpdateAndFailure(t *testing.T) {
+	h := startHostInstallHarness(t)
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	writeSearchInstallation(t, h.root, record)
+	update := hostPluginPackage(t, "update.nspark", "2.0.0", func(m *manifest.Manifest) {
+		m.Name, m.Description, m.Keywords = "新版工具", "更新后的本地示例", []string{"new-keyword"}
+	})
+	h.deliver(update)
+	// 模拟初次 OnOpenFiles 已提交 Prepare 后才执行启动刷新；不得取消或覆盖该预览。
+	h.app.Post(h.startup)
+	store := h.store(t)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	if state := h.state(t); state.Preview == nil || state.Preview.Manifest.Version != "2.0.0" || len(state.Records) != 1 {
+		t.Fatalf("initial package displaced or installed records not loaded: %+v", state)
+	}
+	h.surface.Press("id:plugin-preview-cancel")
+	h.surface.WaitUntil(3*time.Second, func() bool { return h.state(t).Phase == installflow.Idle })
+	if got := pluginSearchMatches(t, h, "timestamp"); len(got) != 1 || got[0].Title != record.Manifest.Name {
+		t.Fatalf("cancel did not publish existing installation: %+v", got)
+	}
+
+	h.deliver(update)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	if len(pluginSearchMatches(t, h, "timestamp")) != 1 || len(pluginSearchMatches(t, h, "new-keyword")) != 0 {
+		t.Fatal("unconfirmed preview changed discovery snapshot")
+	}
+	h.surface.Press("id:plugin-risk-open")
+	h.surface.Press("id:plugin-risk-confirm")
+	h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
+	if got := pluginSearchMatches(t, h, "new-keyword"); len(got) != 1 || got[0].Title != "新版工具" ||
+		len(pluginSearchMatches(t, h, "timestamp")) != 0 {
+		t.Fatalf("committed update did not replace old search metadata: %+v", got)
+	}
+	installed := store.Snapshot()
+	if len(installed) != 1 || installed[0].Manifest.Version != "2.0.0" || !installed[0].Enabled {
+		t.Fatalf("update fixture did not preserve existing enabled state: %+v", installed)
+	}
+
+	bad := hostPluginPackage(t, "bad.nspark", "3.0.0", func(m *manifest.Manifest) {
+		m.Capabilities = []string{"clipboard.read"}
+	})
+	before := h.state(t).Revision
+	h.deliver(bad)
+	h.surface.WaitUntil(3*time.Second, func() bool {
+		state := h.state(t)
+		return state.Revision > before && state.Phase == installflow.Idle && state.Error
+	})
+	if len(pluginSearchMatches(t, h, "new-keyword")) != 1 || !reflect.DeepEqual(store.Snapshot(), installed) {
+		t.Fatal("failed preparation replaced last-good index or installation")
+	}
+
+	fresh := hostPluginPackage(t, "new.nspark", "1.0.0", func(m *manifest.Manifest) {
+		m.ID, m.Name, m.Keywords = "dev.fixture.new", "新装示例", []string{"fresh-disabled"}
+	})
+	h.deliver(fresh)
+	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	h.surface.Press("id:plugin-risk-open")
+	h.surface.Press("id:plugin-risk-confirm")
+	h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
+	if len(pluginSearchMatches(t, h, "fresh-disabled")) != 0 || len(pluginSearchMatches(t, h, "new-keyword")) != 1 {
+		t.Fatal("first installation became enabled, or discarded existing plugin discovery")
+	}
+	if records := store.Snapshot(); len(records) != 2 {
+		t.Fatalf("new plugin was not installed: %+v", records)
+	}
+}
+
+// writeSearchInstallation 只在新建测试根生成静态版本树，bundle 故意抛错且绝不执行。
+func writeSearchInstallation(t *testing.T, root string, record catalog.Record) {
+	t.Helper()
+	data, err := catalog.Encode(record)
+	if err != nil {
+		t.Fatal(err)
+	}
+	value, err := json.Marshal(record.Manifest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Join(root, filepath.FromSlash(record.Directory))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct {
+		path string
+		data []byte
+	}{
+		{path: filepath.Join(root, record.Manifest.ID, "current.json"), data: data},
+		{path: filepath.Join(dir, manifest.Filename), data: value},
+		{path: filepath.Join(dir, record.Manifest.Entry), data: []byte(`throw new Error("discovery must never execute bundle");`)},
+	} {
+		if err := os.WriteFile(file.path, file.data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestPluginSearchStartupAndLateApplicationScan 驱动正式组合入口，延迟扫描不覆盖插件结果。
+func TestPluginSearchStartupAndLateApplicationScan(t *testing.T) {
+	requireWindowsStore(t)
+	root := t.TempDir()
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	writeSearchInstallation(t, root, record)
+	disabled := pluginSearchRecord(t, "dev.fixture.disabled", false)
+	disabled.Manifest.Name = "禁用示例"
+	writeSearchInstallation(t, root, disabled)
+	ready := make(chan struct{}, 1)
+	continueScan, continueIcons := make(chan struct{}), make(chan struct{})
+	iconReady := make(chan struct{}, 1)
+	opened := make(chan search.Entry, 1)
+	load := func(ctx context.Context) ([]search.Entry, error) {
+		ready <- struct{}{}
+		select {
+		case <-continueScan:
+			return []search.Entry{{ID: "app:editor", Title: "Editor", Kind: search.Application}}, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}
+	icons := func(ctx context.Context, entries []search.Entry) []search.Entry {
+		iconReady <- struct{}{}
+		select {
+		case <-continueIcons:
+			next := slices.Clone(entries)
+			next[0].IconDataURI = "data:image/png;base64,AAAA"
+			return next
+		case <-ctx.Done():
+			return nil
+		}
+	}
+	host := New(nil, load, icons, func(entry search.Entry) error {
+		opened <- entry
+		return nil
+	}, nil, installflow.Options{
+		Policy: installflow.DefaultPolicy(),
+		OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
+			return install.OpenStore(ctx, root)
+		},
+	})
+	app := nsgotest.StartApp(t, func(cx *core.Scope) { host.start(t.Context(), cx) }, testDesktopEnvironment())
+	panel := launcherPanel(t, app)
+	panel.Type("id:launcher-query", "时间")
+	panel.WaitFor("role:option 时间工具", 3*time.Second)
+	panel.Press("id:launcher-results >> role:option 时间工具")
+	panel.WaitFor("id:launcher-error >> text:\"插件运行尚未接入\"", time.Second)
+	select {
+	case entry := <-opened:
+		t.Fatalf("plugin was delegated to platform opener: %+v", entry)
+	default:
+	}
+	if !panel.WindowState().Visible {
+		t.Fatal("blocked plugin result hid launcher")
+	}
+	select {
+	case <-ready:
+	case <-time.After(time.Second):
+		t.Fatal("application scan did not start")
+	}
+	close(continueScan)
+	select {
+	case <-iconReady:
+	case <-time.After(time.Second):
+		t.Fatal("icon scan did not start")
+	}
+	panel.WaitFor("role:option 时间工具", time.Second)
+	panel.Key("Escape")
+	panel.Type("id:launcher-query", "Editor")
+	panel.WaitFor("role:option Editor", time.Second)
+	close(continueIcons)
+	// 应用结果已出现即可证明应用索引晚到没有覆盖插件；图标补充沿用独立适配器测试。
+	panel.Find("role:option Editor")
+	panel.Key("Escape")
+	panel.Type("id:launcher-query", "时间")
+	panel.WaitFor("role:option 时间工具", time.Second)
+	panel.Key("Escape")
+	panel.Type("id:launcher-query", "禁用示例")
+	panel.WaitFor("id:launcher-empty", time.Second)
+	panel.Key("Escape")
+	if panel.Exists("role:option 时间工具") {
+		t.Fatal("blocked plugin was recorded as recently opened")
+	}
+	panel.Type("id:launcher-query", "Editor")
+	panel.Key("Enter")
+	select {
+	case entry := <-opened:
+		if entry.ID != "app:editor" {
+			t.Fatalf("platform opener = %+v", entry)
+		}
+	default:
+		t.Fatal("normal application opening regressed")
+	}
+}

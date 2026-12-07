@@ -67,7 +67,7 @@ func (s *Store) ReadBundle(ctx context.Context, id, expectedTransactionID string
 // readBundle 只在文件读取边界接受替代实现，供确定性故障回归使用。
 // 生产入口固定传入真实读取函数，不公开钩子、不创建后台任务。
 func (s *Store) readBundle(ctx context.Context, id, expectedTransactionID string, policy BundlePolicy,
-	readFile func(context.Context, *os.Root, string, int64, error, error, error) ([]byte, error)) (bundle Bundle, retErr error) {
+	readFile func(context.Context, *os.Root, string, int64, error, error, error) ([]byte, error)) (Bundle, error) {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return Bundle{}, ErrStoreClosed
 	}
@@ -81,115 +81,143 @@ func (s *Store) readBundle(ctx context.Context, id, expectedTransactionID string
 		return Bundle{}, err
 	}
 
-	release, err := s.acquire(ctx)
+	var bundle Bundle
+	err := s.withInstalledVersion(ctx, id, expectedTransactionID, installedVersionPolicy{
+		manifestBytes: policy.ManifestBytes,
+		host:          policy.Host,
+	}, func(versionRoot *os.Root, record catalog.Record) error {
+		data, err := readFile(ctx, versionRoot, record.Manifest.Entry, policy.BundleBytes,
+			ErrMissingEntry, ErrInvalidEntry, ErrBundleTooLarge)
+		if err != nil {
+			return err
+		}
+		if !utf8.Valid(data) {
+			return fmt.Errorf("%w: bundle is not valid utf-8", ErrInvalidEntry)
+		}
+		bundle = Bundle{Record: record.Clone(), Source: string(data)}
+
+		return nil
+	})
 	if err != nil {
 		return Bundle{}, err
 	}
+
+	return bundle, nil
+}
+
+// installedVersionPolicy 只传递已由各读取入口校验的清单限额与兼容性信息。
+type installedVersionPolicy struct {
+	manifestBytes int64
+	host          manifest.Host
+}
+
+// withInstalledVersion 在串行令牌内复核固定已安装版本，并负责关闭版本根。
+// 回调仅在本次调用期间借用句柄；前后 current 复核和关闭全部成功后才能返回内容。
+func (s *Store) withInstalledVersion(ctx context.Context, id, expectedTransactionID string,
+	policy installedVersionPolicy, read func(*os.Root, catalog.Record) error) (retErr error) {
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return err
+	}
 	defer release()
 	if err := ctx.Err(); err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if err := s.checkWritable(); err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if s.root == nil {
-		return Bundle{}, ErrStoreClosed
+		return ErrStoreClosed
 	}
 	if expectedTransactionID == "" {
-		return Bundle{}, ErrTransactionConflict
+		return ErrTransactionConflict
 	}
 
 	// ID 与目录只从已校验的 Catalog 取出，不把任意调用方路径交给文件系统。
 	record, ok := s.Lookup(id)
 	if !ok {
-		return Bundle{}, ErrPluginNotInstalled
+		return ErrPluginNotInstalled
 	}
 	if record.TransactionID != expectedTransactionID {
-		return Bundle{}, ErrTransactionConflict
+		return ErrTransactionConflict
 	}
 	if !record.Enabled {
-		return Bundle{}, ErrPluginDisabled
+		return ErrPluginDisabled
 	}
 	if err := checkBundleRoot(ctx, s.rootPath); err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if err := s.checkBundleCurrent(ctx, record); err != nil {
-		return Bundle{}, err
+		return err
 	}
 
 	expectedDirectory, err := catalog.VersionDirectory(record.Manifest.ID, record.Manifest.Version, record.TransactionID)
 	if err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if record.Directory != expectedDirectory {
-		return Bundle{}, ErrInvalidMetadata
+		return ErrInvalidMetadata
 	}
 	if err := checkBundleDirectories(ctx, s.root, record.Directory); err != nil {
-		return Bundle{}, err
+		return err
 	}
 	local, err := localizeLogical(record.Directory)
 	if err != nil {
-		return Bundle{}, err
+		return err
 	}
 	versionRoot, err := s.root.OpenRoot(local)
 	if err != nil {
-		return Bundle{}, fmt.Errorf("install: open bundle version: %w", err)
+		return fmt.Errorf("install: open bundle version: %w", err)
 	}
 	defer func() {
 		if err := versionRoot.Close(); err != nil {
 			retErr = errors.Join(retErr, fmt.Errorf("install: close bundle version: %w", err))
-			bundle = Bundle{}
 		}
 	}()
 	openedRoot, err := versionRoot.Stat(".")
 	if err != nil {
-		return Bundle{}, fmt.Errorf("install: stat bundle version handle: %w", err)
+		return fmt.Errorf("install: stat bundle version handle: %w", err)
 	}
 	if !openedRoot.IsDir() || iconPathUnsafe(openedRoot) {
-		return Bundle{}, ErrUnsafeMetadata
+		return ErrUnsafeMetadata
 	}
 
-	data, err := readBundleFile(ctx, versionRoot, manifest.Filename, policy.ManifestBytes,
+	data, err := readBundleFile(ctx, versionRoot, manifest.Filename, policy.manifestBytes,
 		ErrMissingManifest, manifest.ErrInvalidManifest, ErrManifestTooLarge)
 	if err != nil {
-		return Bundle{}, err
+		return err
 	}
 	parsed, err := manifest.Parse(data)
 	if err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if !reflect.DeepEqual(parsed, record.Manifest) {
-		return Bundle{}, ErrManifestMismatch
+		return ErrManifestMismatch
 	}
-	if err := manifest.CheckCompatibility(parsed, policy.Host); err != nil {
-		return Bundle{}, err
+	if err := manifest.CheckCompatibility(parsed, policy.host); err != nil {
+		return err
 	}
 	if parsed.Icon != "" {
 		// 图标只复核静态资源与实际句柄，不解码、不读取外部 URL。
 		file, _, err := openBundleFile(versionRoot, parsed.Icon, ErrMissingIcon, ErrMissingIcon)
 		if err != nil {
-			return Bundle{}, err
+			return err
 		}
 		if err := file.Close(); err != nil {
-			return Bundle{}, fmt.Errorf("install: close bundle icon: %w", err)
+			return fmt.Errorf("install: close bundle icon: %w", err)
 		}
 	}
-	data, err = readFile(ctx, versionRoot, parsed.Entry, policy.BundleBytes,
-		ErrMissingEntry, ErrInvalidEntry, ErrBundleTooLarge)
-	if err != nil {
-		return Bundle{}, err
-	}
-	if !utf8.Valid(data) {
-		return Bundle{}, fmt.Errorf("%w: bundle is not valid utf-8", ErrInvalidEntry)
+	if err := read(versionRoot, record); err != nil {
+		return err
 	}
 	if err := s.checkBundleCurrent(ctx, record); err != nil {
-		return Bundle{}, err
+		return err
 	}
 	if err := ctx.Err(); err != nil {
-		return Bundle{}, err
+		return err
 	}
 
-	return Bundle{Record: record.Clone(), Source: string(data)}, nil
+	return nil
 }
 
 // resolveBundlePolicySchema 只构建并解析一次只读策略 schema。
@@ -339,10 +367,16 @@ func openBundleFile(root *os.Root, logical string, missing, invalid error) (_ *o
 	return file, info, nil
 }
 
-// readBundleFile 同时限制句柄声明大小和实际读取量，不把截断内容交给上层。
-// 空文件或读取期间大小改变均拒绝；取消和关闭错误保留，失败不返回字节。
+// readBundleFile 保留入口和元数据的非空语义，读取边界签名保持不变。
 func readBundleFile(ctx context.Context, root *os.Root, logical string, limit int64,
-	missing, invalid, tooLarge error) (data []byte, retErr error) {
+	missing, invalid, tooLarge error) ([]byte, error) {
+	return readVersionFile(ctx, root, logical, limit, missing, invalid, tooLarge, false)
+}
+
+// readVersionFile 同时限制句柄声明大小和实际读取量，不把截断内容交给上层。
+// allowEmpty 只放宽空普通文件；大小改变、取消与关闭错误仍保留，失败不返回字节。
+func readVersionFile(ctx context.Context, root *os.Root, logical string, limit int64,
+	missing, invalid, tooLarge error, allowEmpty bool) (data []byte, retErr error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -358,7 +392,7 @@ func readBundleFile(ctx context.Context, root *os.Root, logical string, limit in
 			data = nil
 		}
 	}()
-	if info.Size() <= 0 {
+	if info.Size() < 0 || (!allowEmpty && info.Size() == 0) {
 		return nil, fmt.Errorf("%w: %q is empty", invalid, logical)
 	}
 	if info.Size() > limit {
@@ -368,7 +402,7 @@ func readBundleFile(ctx context.Context, root *os.Root, logical string, limit in
 	if err != nil {
 		return nil, fmt.Errorf("install: read bundle file %q: %w", logical, err)
 	}
-	if len(data) > int(limit) {
+	if int64(len(data)) > limit {
 		return nil, fmt.Errorf("%w: %q exceeds %d bytes", tooLarge, logical, limit)
 	}
 	if int64(len(data)) != info.Size() {

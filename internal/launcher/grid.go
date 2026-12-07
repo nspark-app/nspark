@@ -107,25 +107,50 @@ func (s *state) layout() {
 // searchBar 构建紧凑搜索栏：左侧受控输入框，右侧可选的 NSpark 品牌标识。
 func (s *state) searchBar(colors palette) core.Node {
 	children := []core.Node{
-		core.Input{
-			TestID:         "launcher-query",
-			Role:           core.RoleSearchField,
-			Label:          "搜索应用和设置",
-			Placeholder:    "搜索应用和设置",
-			AutoFocus:      true,
-			Value:          s.query.Get,
-			OnChange:       s.changeQuery,
-			OnSubmit:       func(string) { s.openSelected() },
-			SubmitBehavior: core.SubmitBehaviorSubmit,
-			Ref:            s.queryRef,
-			Style: core.Style{
-				Height:           core.Pt(searchBarHeight),
-				FlexGrow:         1,
-				FontSize:         inputFontSize,
-				Color:            colors.text,
-				PlaceholderColor: colors.placeholder,
+		core.View{
+			TestID:  "launcher-query-region",
+			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+			StyleFunc: func() core.Style {
+				// 与 ZTools 一样，输入仅占文字所需宽度，其余搜索栏留作原生拖动。
+				// 组合文本只参与尺寸计算，不伪造已提交查询或修补后端丢失通知。
+				text := s.query.Get()
+				if composition := s.composition.Get(); composition != "" {
+					text += composition
+				}
+				if text == "" {
+					text = "搜索应用和设置"
+				}
+				maximum := s.width - 16
+				if s.opts.Brand != nil {
+					maximum -= brandSize + 8
+				}
+				width := core.Points(s.cx.MeasureText(text, core.Font{Size: inputFontSize}).Width) + 16
+				return core.Style{Width: core.Pt(min(maximum, max(24, width))), Height: core.Pt(searchBarHeight)}
 			},
+			Children: []core.Node{core.Input{
+				TestID:      "launcher-query",
+				Role:        core.RoleSearchField,
+				Label:       "搜索应用和设置",
+				Placeholder: "搜索应用和设置",
+				AutoFocus:   true,
+				Value:       s.query.Get,
+				OnChange:    s.changeQuery,
+				OnCompositionChange: func(value core.Composition) {
+					s.composition.Set(value.Text)
+				},
+				OnSubmit:       func(string) { s.openSelected() },
+				SubmitBehavior: core.SubmitBehaviorSubmit,
+				Ref:            s.queryRef,
+				Style: core.Style{
+					Height:           core.Pt(searchBarHeight),
+					FlexGrow:         1,
+					FontSize:         inputFontSize,
+					Color:            colors.text,
+					PlaceholderColor: colors.placeholder,
+				},
+			}},
 		},
+		core.View{TestID: "launcher-drag-space", Style: core.Style{FlexGrow: 1, Height: core.Pct(100)}},
 	}
 
 	// 品牌位于搜索栏右侧；组合根提供回调时，它同时作为设置入口。
@@ -141,6 +166,7 @@ func (s *state) searchBar(colors palette) core.Node {
 		} else {
 			children = append(children, base.Button{
 				TestID: "launcher-brand", Label: "打开 NSpark 设置",
+				Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 				Style: core.Style{
 					Width: core.Pt(brandSize), Height: core.Pt(brandSize),
 					CornerRadius: 4,
@@ -153,7 +179,8 @@ func (s *state) searchBar(colors palette) core.Node {
 	}
 
 	return core.View{
-		TestID: "launcher-header",
+		TestID:  "launcher-header",
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		Style: core.Style{
 			Height:     core.Pt(searchBarHeight),
 			Direction:  core.Row,

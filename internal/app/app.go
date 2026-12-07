@@ -98,7 +98,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		return search.MergeIndexes(applicationIndex.Get(), pluginIndex.Get())
 	})
 	mode := core.NewSignal(cx, panelModeLauncher)
-	var panel *desktop.Window
+	var panel *mainPanel
 	showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
 	showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
 	settings, receivePackages, startupRefresh := pluginSettingsOptions(

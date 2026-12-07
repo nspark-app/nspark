@@ -83,7 +83,7 @@ func hostPluginPackage(t *testing.T, name, version string, modify func(*manifest
 type hostInstallHarness struct {
 	app      *nsgotest.App
 	surface  *nsgotest.Surface
-	panel    *desktop.Window
+	panel    *mainPanel
 	receive  func([]string)
 	settings settingsview.Options
 	root     string
@@ -104,6 +104,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 	}
 	h := &hostInstallHarness{root: t.TempDir(), opened: make(chan *install.Store, 1)}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 		mode := core.NewSignal(cx, panelModeLauncher)
 		showSettings := func() { showPanelMode(h.panel, mode, panelModeSettings) }
 		showLauncher := func() { showPanelMode(h.panel, mode, panelModeLauncher) }

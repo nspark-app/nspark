@@ -149,11 +149,19 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			section = core.NewSignal(view, SectionAppearance)
 		}
 		selected := core.NewSignal(view, appearanceValue(readSavedAppearance(cx)))
+		// 主题是应用级数据；另一实例保存后同步选择值，不重建正文或触发取消。
+		view.Effect(func() {
+			selected.Set(appearanceValue(readSavedAppearance(cx)))
+		})
 		saveErr := core.NewSignal(view, "")
 		riskOpen := core.NewSignal(view, false)
-		// 详情和下拉选择属于稳定正文；Holder 再挂载和主题重绘不重置它们。
+		// 详情选择可显式跨 Tree 重挂；菜单与风险确认仍属于当前可见正文。
+		page := settings.Page
+		if page == nil {
+			page = NewPageState(view)
+		}
 		detail := &pluginDetailState{
-			selectedID:   core.NewSignal(view, ""),
+			selectedID:   page.selectedID,
 			settingsOpen: core.NewSignal(view, false),
 		}
 		if settings.Back != nil {
@@ -172,8 +180,10 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			view.Cleanup(settings.Back.Clear)
 		}
 
-		// 仅稳定内容真正销毁时取消预览；返回、隐藏及 Dynamic 重绘不取消。
-		if settings.Plugins.Cancel != nil {
+		// 跨窗重挂由宿主转移取消责任；普通独立使用仍在正文真正销毁时取消。
+		if settings.OnDispose != nil {
+			view.Cleanup(settings.OnDispose)
+		} else if settings.Plugins.Cancel != nil {
 			view.Cleanup(settings.Plugins.Cancel)
 		}
 		if settings.Plugins.State != nil {

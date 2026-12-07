@@ -27,7 +27,7 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 	var view *core.Scope
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		mode := core.NewSignal(cx, panelModeLauncher)
-		var panel *desktop.Window
+		var panel *mainPanel
 		showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
 		showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
 		index := search.NewIndex(nil)
@@ -124,5 +124,55 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 			t.Fatal("返回搜索后面板应保持可见且输入框保有焦点")
 		}
 		checkIdentity()
+	}
+}
+
+// TestNativeSettingsPanelRestoresOriginAfterHide 检查真实原生隐藏和与快捷键同路径的再次唤起。
+// 自动化不模拟前台权限：真实失焦与物理快捷键另由实机交互验证。
+func TestNativeSettingsPanelRestoresOriginAfterHide(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口")
+	}
+	const wait = 3 * time.Second
+	var toggle, hide func()
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		mode := core.NewSignal(cx, panelModeLauncher)
+		var panel *mainPanel
+		showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
+		showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
+		index := search.NewIndex(nil)
+		panel = openLauncherPanel(cx, New(nil, nil, nil, nil, nil).panelContent(
+			func() *search.Index { return index },
+			core.MustParseSVG(brandSVG),
+			mode,
+			settingsview.Options{},
+			showSettings,
+			showLauncher,
+		))
+		toggle = panel.Toggle // 与正式快捷键回调保持同一唤起路径。
+		hide = panel.Hide
+		panel.Focus()
+	}, nsgotest.Environment(core.Environment{ReduceMotion: true}))
+	panel := launcherPanel(t, app)
+	panel.WaitUntil(wait, func() bool { return panel.WindowState().Visible })
+	panel.Find("id:launcher-query")
+	panel.Press("id:launcher-brand")
+	panel.Find("id:app-settings-theme")
+	panel.Settle()
+	before := panel.WindowState().Frame
+	id := panel.Config().ID
+
+	app.Post(hide)
+	panel.WaitUntil(wait, func() bool { return !panel.WindowState().Visible })
+	app.Post(toggle)
+	panel.WaitUntil(wait, func() bool { return panel.WindowState().Visible })
+	panel.Find("id:app-settings-theme")
+	after := panel.WindowState().Frame
+	t.Logf("设置隐藏恢复：隐藏前 %+v；恢复后 %+v", before, after)
+	if math.Abs(float64(after.X-before.X)) > 1 || math.Abs(float64(after.Y-before.Y)) > 1 {
+		t.Fatalf("设置隐藏后唤起改变了原点：隐藏前 %+v；恢复后 %+v", before, after)
+	}
+	if panel.Config().ID != id || math.Abs(float64(after.Height-before.Height)) > 1 {
+		t.Fatal("恢复应保留原设置面板及正文高度")
 	}
 }

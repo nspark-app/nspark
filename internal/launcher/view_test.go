@@ -337,6 +337,56 @@ func TestViewShowsOptionalBrandBesideSearchField(t *testing.T) {
 	}
 }
 
+// TestViewHeaderLeavesNativeDragSpace 验证输入不再占满整条搜索栏，按钮仍保持独立点击。
+// 此用例只约束公开拖动属性和布局；系统窗口移动另需真实鼠标验证。
+func TestViewHeaderLeavesNativeDragSpace(t *testing.T) {
+	brand := core.MustParseSVG([]byte(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16"/></svg>`))
+	opened := 0
+	app := startView(t, launcher.Options{Brand: brand, OpenSettings: func() { opened++ }})
+	header := app.Find("id:launcher-header")
+	if header.Props.WindowDrag != core.WindowDragOn {
+		t.Fatal("搜索栏空白区域应使用原生窗口拖动")
+	}
+	field := app.Find(queryField).Bounds()
+	if available := header.Bounds().Size.Width - field.Size.Width; available < 100 {
+		t.Fatalf("空搜索框挤占拖动区域：输入 %v，标题栏 %v", field, header.Bounds())
+	}
+	if app.Find("id:launcher-query-region").Props.WindowDrag != core.WindowDragOff ||
+		app.Find(brandMark).Props.WindowDrag != core.WindowDragOff {
+		t.Fatal("输入和设置按钮不应继承拖动")
+	}
+	app.Press(brandMark)
+	if opened != 1 {
+		t.Fatalf("品牌按钮点击次数 = %d，期望 1", opened)
+	}
+	app.Type(queryField, "tool")
+	requireQuery(t, app, "tool")
+}
+
+// TestViewCompositionWidthAndCommittedSearch 验证已发布组合事件的布局与提交后的搜索合同。
+// 不替代微软输入法的 TSF/IMM32 实测，也不证明后端未漏报事件。
+func TestViewCompositionWidthAndCommittedSearch(t *testing.T) {
+	app := startView(t, launcher.Options{Index: staticIndex([]search.Entry{{
+		ID: "datetime", Title: "日期和时间", Kind: search.Setting,
+	}})})
+	app.Compose(queryField, "shijianshijianshijian")
+	if app.Find("id:launcher-query-region").Bounds().Size.Width <= 150 {
+		t.Fatal("组合文本未扩展输入宽度")
+	}
+	if app.Find(queryField).Text != "" || app.Exists(resultOptions) {
+		t.Fatal("未提交组合文本进入了搜索")
+	}
+	app.Compose(queryField, "")
+	requireQuery(t, app, "")
+	app.Compose(queryField, "shijian")
+	app.Commit(queryField, "时间")
+	requireQuery(t, app, "时间")
+	requireOptions(t, app, "日期和时间")
+	// 后续空格不应是搜索生效的前置条件；TrimSpace 后仍保持同一结果。
+	app.Type(queryField, " ")
+	requireOptions(t, app, "日期和时间")
+}
+
 func TestViewPanelDrawsOutlineAndShadow(t *testing.T) {
 	app := startView(t, launcher.Options{})
 	panel := app.Find(panelRoot)

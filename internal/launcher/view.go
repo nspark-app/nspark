@@ -57,6 +57,8 @@ type Content struct {
 	Actions   core.Node
 	Back      func()
 	End       func()
+	// Detach 请求宿主将当前内容分离；nil 时不注册该快捷键。
+	Detach func()
 }
 
 // state 保存启动器视图运行期间的可变状态。
@@ -65,6 +67,8 @@ type state struct {
 	opts Options
 
 	query *core.Signal[string]
+	// composition 只用于输入区宽度，不把未提交拼音当作搜索词。
+	composition *core.Signal[string]
 	// selected 保存选中条目的 ID，不再保存行号：入口快照异步发布后顺序可能变化，
 	// 按 ID 跟踪可避免选中项悄悄变成另一条实质目标。
 	selected *core.Signal[string]
@@ -90,14 +94,15 @@ type state struct {
 // View 构建启动器搜索视图：顶部紧凑搜索栏，下方为可折叠的结果网格。
 func View(cx *core.Scope, opts Options) core.Node {
 	s := &state{
-		cx:       cx,
-		opts:     opts,
-		query:    core.NewSignal(cx, ""),
-		selected: core.NewSignal(cx, ""),
-		errMsg:   core.NewSignal(cx, ""),
-		recent:   core.NewSignalFunc[[]search.Entry](cx, nil, nil),
-		expanded: core.NewSignal(cx, false),
-		queryRef: &core.Ref{},
+		cx:          cx,
+		opts:        opts,
+		query:       core.NewSignal(cx, ""),
+		composition: core.NewSignal(cx, ""),
+		selected:    core.NewSignal(cx, ""),
+		errMsg:      core.NewSignal(cx, ""),
+		recent:      core.NewSignalFunc[[]search.Entry](cx, nil, nil),
+		expanded:    core.NewSignal(cx, false),
+		queryRef:    &core.Ref{},
 	}
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
 	s.watchVisibility()
@@ -133,6 +138,9 @@ func (s *state) render(content *Content) core.Node {
 				content.Back()
 				return true
 			})
+			if content.Detach != nil {
+				cx.OnKeyWith("ctrl+d", core.KeyOptions{When: core.KeyAlways}, content.Detach)
+			}
 			cx.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, func() {
 				if content.End != nil {
 					content.End()

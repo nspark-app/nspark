@@ -41,7 +41,7 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		return pluginSettingsDetailView(settings.Plugins, state, colors, record, detail)
 	}
 
-	parts := []core.Node{pluginSettingsHeader(window, settings.Plugins, state, colors, available)}
+	parts := []core.Node{pluginSettingsHeader(window, settings, state, colors, available)}
 
 	if settings.Plugins.Notice != nil {
 		if notice := settings.Plugins.Notice(); notice != "" {
@@ -96,9 +96,10 @@ func pluginSettingsRoot(children ...core.Node) core.Node {
 }
 
 // pluginSettingsHeader 绘制标题、刷新与右上角“更多 → 导入本地插件”。
-func pluginSettingsHeader(window *core.Scope, plugins InstallViewOptions, state installflow.State,
+func pluginSettingsHeader(window *core.Scope, settings Options, state installflow.State,
 	colors settingsTheme, available bool,
 ) core.Node {
+	plugins := settings.Plugins
 	children := []core.Node{
 		core.Text{
 			Content: "插件",
@@ -120,7 +121,7 @@ func pluginSettingsHeader(window *core.Scope, plugins InstallViewOptions, state 
 			},
 			Children: []core.Node{core.Text{Content: "刷新"}},
 		})
-		children = append(children, pluginSettingsImportMenu(window, plugins, state, colors))
+		children = append(children, pluginSettingsImportMenu(window, settings, state, colors))
 	}
 
 	return core.View{
@@ -138,9 +139,10 @@ func pluginSettingsHeader(window *core.Scope, plugins InstallViewOptions, state 
 //
 // base.Menu 没有禁用字段；忙碌、已有预览或需要恢复时退化为禁用的只读
 // 按钮，避免出现看起来可用却不会导入的菜单。
-func pluginSettingsImportMenu(window *core.Scope, plugins InstallViewOptions,
+func pluginSettingsImportMenu(window *core.Scope, settings Options,
 	state installflow.State, colors settingsTheme,
 ) core.Node {
+	plugins := settings.Plugins
 	importAllowed := plugins.Import != nil && !state.Busy() && state.Preview == nil &&
 		!state.RecoveryRequired && state.Phase != installflow.Unavailable &&
 		state.Phase != installflow.CleanupFailed
@@ -175,7 +177,7 @@ func pluginSettingsImportMenu(window *core.Scope, plugins InstallViewOptions,
 				Style:  pluginSettingsMenuItemStyle(colors),
 				OnSelect: func() {
 					// 始终使用窗口首次创建的稳定 Scope，而不是本次重绘的范围。
-					plugins.Import(window)
+					plugins.Import(window, settings.Activate)
 				},
 				Children: []core.Node{core.Text{Content: "导入本地插件"}},
 			},

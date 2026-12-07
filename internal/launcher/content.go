@@ -12,7 +12,8 @@ const HeaderHeight = searchBarHeight
 // 不放一个不能搜索正文的输入框，也不把尚未实现的插件动作画成空按钮。
 func (s *state) contentBar(colors palette, content *Content) core.Node {
 	return core.View{
-		TestID: "launcher-header",
+		TestID:  "launcher-header",
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		Style: core.Style{
 			Height: core.Pt(HeaderHeight), Direction: core.Row, AlignItems: core.AlignCenter,
 			Padding: core.Edges{Left: 8, Right: 8}, ColumnGap: 8,
@@ -21,6 +22,7 @@ func (s *state) contentBar(colors palette, content *Content) core.Node {
 		Children: []core.Node{
 			base.Button{
 				TestID: "panel-content-back", Label: "返回搜索", AutoFocus: true,
+				Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 				Style: core.Style{
 					Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter,
 					ColumnGap: 8, Padding: core.Symmetric(0, 10), CornerRadius: 6,

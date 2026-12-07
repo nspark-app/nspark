@@ -74,13 +74,17 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			},
 		},
 	}
-	receive := func(paths []string) {
+	receiveIn := func(paths []string, activate func()) {
 		if len(paths) == 0 || cx.Disposed() {
 			return // 选择器取消不打开设置，也不清理现有预览。
 		}
-		section.Set(settingsview.SectionPlugins)
-		if showSettings != nil {
-			showSettings()
+		if activate != nil {
+			activate()
+		} else {
+			section.Set(settingsview.SectionPlugins)
+			if showSettings != nil {
+				showSettings()
+			}
 		}
 		filename, err := pluginPackagePath(paths)
 		if err != nil {
@@ -89,6 +93,8 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		}
 		action(func() error { return installer.Prepare(filename) })
 	}
+	// 启动及运行期间的文件交付仍走主面板；选择器可以指定当前设置实例。
+	receive := func(paths []string) { receiveIn(paths, nil) }
 	startupRefresh := func() {
 		if options.OpenStore == nil || cx.Disposed() {
 			return
@@ -108,7 +114,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 
 	// 选择器持有设置内容的稳定 Scope；面板模式切换后旧答复仍可安全判定。
 	var pickerOwner *core.Scope
-	settings.Plugins.Import = func(view *core.Scope) {
+	settings.Plugins.Import = func(view *core.Scope, activate func()) {
 		if view == nil || view.Disposed() || cx.Disposed() {
 			return
 		}
@@ -117,7 +123,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			return
 		}
 		current := installer.Snapshot()
-		if options.OpenStore == nil || current.RecoveryRequired {
+		if options.OpenStore == nil || current.RecoveryRequired || current.Phase == installflow.Unavailable {
 			notice.Set(installflow.ErrorMessage(installflow.ErrUnavailable))
 			return
 		}
@@ -153,7 +159,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				notice.Set(installflow.ErrorMessage(installflow.ErrFile))
 				return
 			}
-			receive([]string{files[0].Path})
+			receiveIn([]string{files[0].Path}, activate)
 		})
 	}
 

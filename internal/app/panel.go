@@ -10,8 +10,8 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
-// panelContent 把设置正文接入一直存活的启动器卡片，不另建设置窗口。
-// Holder 只在同一 tree 内保留正文；不将 NSGo 0.5.0 的 Holder 冒充跨窗迁移 API。
+// panelContent 默认在启动器卡片内展示设置；只有明确分离才创建独立窗口。
+// Holder 只在同一 Tree 内保留正文，分离由显式页面状态重挂实现。
 func (a *Application) panelContent(
 	index func() *search.Index,
 	brand *core.SVG,
@@ -32,28 +32,56 @@ func (a *Application) panelContent(
 			return size
 		}
 		var holder *core.Holder
-		settingsBack := &settingsview.BackHandler{}
-		settings.Back = settingsBack
+		var session *settingsSession
+		var sessions int
 		end := func() {
-			// 真正结束会销毁正文 Scope，触发安装取消与 picker owner 失效。
-			// 该动作不是退出应用；后台提交仍按实际 CommitResult 报告。
 			if holder != nil {
 				holder.Dispose()
 				holder = nil
+				session = nil
 			}
 			showLauncher()
+		}
+		detach := func() {
+			if holder == nil || session == nil || session.transferring {
+				return
+			}
+			// 仅重挂内置设置的显式页面状态，不把 Holder 冒充跨 Tree 迁移。
+			current := session
+			current.transferring = true
+			holder.Dispose()
+			holder, session = nil, nil
+			showLauncher()
+			openDetachedSettings(view, brand, current)
+			current.transferring = false
 		}
 		content := func() *launcher.Content {
 			if mode.Get() != panelModeSettings {
 				return nil
 			}
 			if holder == nil {
-				holder = core.NewHolder(view, settingsview.Content(view, settings))
+				sessions++
+				session = newSettingsSession(view, settings, func() {
+					sessions--
+					// 单 worker 与预览属于宿主；结束一个窗口不能取消另一实例的操作。
+					if sessions == 0 && settings.Plugins.Cancel != nil {
+						settings.Plugins.Cancel()
+					}
+				})
+				current := session
+				current.options.Activate = func() {
+					if current.ended || view.Disposed() {
+						return
+					}
+					current.options.Section.Set(settingsview.SectionPlugins)
+					showSettings()
+				}
+				holder = core.NewHolder(view, settingsview.Content(view, current.options))
 			}
 			return &launcher.Content{
-				Title: "设置", Body: holder.Place(), BackPress: settingsBack.Handle,
-				Back: showLauncher, End: end,
-				Actions: settingsPanelActions(brand, settings, showLauncher, end),
+				Title: "设置", Body: holder.Place(), BackPress: session.options.Back.Handle,
+				Back: showLauncher, End: end, Detach: detach,
+				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
 			}
 		}
 		return a.launcherContent(index, brand, showSettings, content)(view)
@@ -61,8 +89,12 @@ func (a *Application) panelContent(
 }
 
 // settingsPanelActions 让右侧品牌与其左边的三点按钮操作同一个当前内容菜单。
-// 当前没有插件运行时或跨窗搬移接口，菜单只列真实接线的分组、返回和结束。
-func settingsPanelActions(brand *core.SVG, settings settingsview.Options, back, end func()) core.Node {
+// 分离只重挂内置设置，不表示第三方插件运行会话已接入。
+func settingsPanelActions(
+	brand *core.SVG,
+	settings settingsview.Options,
+	back, end, detach func(),
+) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		dark := cx.Env().Dark()
 		text, background, border, hover := core.RGB(0x2D2A2A), core.RGB(0xF9F1F0), core.RGB(0xD8CAC7), core.RGB(0xF1E9E8)
@@ -79,50 +111,60 @@ func settingsPanelActions(brand *core.SVG, settings settingsview.Options, back, 
 				settings.Section.Set(value)
 			}
 		}
-		return base.Menu{
-			TestID: "panel-content-actions", Label: "设置操作", Align: core.AlignEnd, Offset: 4,
-			Style: core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
-				CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}},
-			PopupStyle: core.Style{Width: core.Pt(208), Background: background, BorderWidth: 1,
-				BorderColor: border, CornerRadius: 6, Padding: core.All(4)},
-			Trigger: core.View{
-				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
-				Children: []core.Node{
-					core.Text{TestID: "panel-content-more", Content: "⋮",
-						Style: core.Style{Color: text, FontSize: 22}},
-					core.SVGView{TestID: "panel-content-icon", SVG: brand,
-						Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
-				},
-			},
-			Children: []core.Node{
-				base.MenuItem{TestID: "panel-action-appearance", Style: itemStyle,
-					OnSelect: func() { chooseSection(settingsview.SectionAppearance) },
-					Children: []core.Node{core.Text{Content: "外观设置"}}},
-				base.MenuItem{TestID: "panel-action-plugins", Style: itemStyle,
-					OnSelect: func() {
-						chooseSection(settingsview.SectionPlugins)
-						if settings.Plugins.Refresh != nil && settings.Plugins.State != nil {
-							state := settings.Plugins.State()
-							if !state.Busy() && state.Preview == nil && !state.RecoveryRequired {
-								settings.Plugins.Refresh()
-							}
-						}
+		return core.View{
+			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+			Children: []core.Node{base.Menu{
+				TestID: "panel-content-actions", Label: "设置操作", Align: core.AlignEnd, Offset: 4,
+				Style: core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
+					CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}},
+				PopupStyle: core.Style{Width: core.Pt(208), Background: background, BorderWidth: 1,
+					BorderColor: border, CornerRadius: 6, Padding: core.All(4)},
+				Trigger: core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
+					Children: []core.Node{
+						core.Text{TestID: "panel-content-more", Content: "⋮",
+							Style: core.Style{Color: text, FontSize: 22}},
+						core.SVGView{TestID: "panel-content-icon", SVG: brand,
+							Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
 					},
-					Children: []core.Node{core.Text{Content: "插件管理"}}},
-				base.MenuSeparator{Style: core.Style{Height: core.Pt(1), Background: border, Margin: core.Symmetric(4, 0)}},
-				base.MenuItem{TestID: "panel-action-back", Style: itemStyle, OnSelect: back,
-					Children: []core.Node{core.Text{Content: "返回搜索"}}},
-				base.MenuItem{TestID: "panel-action-end", Style: itemStyle, OnSelect: end,
-					Children: []core.Node{core.Text{Content: "结束运行"},
-						core.Text{Content: "Ctrl+Q", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}},
-			},
+				},
+				Children: []core.Node{
+					core.Show{When: func() bool { return detach != nil }, Then: func(*core.Scope) core.Node {
+						return base.MenuItem{TestID: "panel-action-detach", Style: itemStyle, OnSelect: detach,
+							Children: []core.Node{core.Text{Content: "分离窗口"},
+								core.Text{Content: "Ctrl+D", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}}
+					}},
+					base.MenuItem{TestID: "panel-action-appearance", Style: itemStyle,
+						OnSelect: func() { chooseSection(settingsview.SectionAppearance) },
+						Children: []core.Node{core.Text{Content: "外观设置"}}},
+					base.MenuItem{TestID: "panel-action-plugins", Style: itemStyle,
+						OnSelect: func() {
+							chooseSection(settingsview.SectionPlugins)
+							if settings.Plugins.Refresh != nil && settings.Plugins.State != nil {
+								state := settings.Plugins.State()
+								if !state.Busy() && state.Preview == nil && !state.RecoveryRequired {
+									settings.Plugins.Refresh()
+								}
+							}
+						},
+						Children: []core.Node{core.Text{Content: "插件管理"}}},
+					base.MenuSeparator{Style: core.Style{Height: core.Pt(1), Background: border, Margin: core.Symmetric(4, 0)}},
+					core.Show{When: func() bool { return back != nil }, Then: func(*core.Scope) core.Node {
+						return base.MenuItem{TestID: "panel-action-back", Style: itemStyle, OnSelect: back,
+							Children: []core.Node{core.Text{Content: "返回搜索"}}}
+					}},
+					base.MenuItem{TestID: "panel-action-end", Style: itemStyle, OnSelect: end,
+						Children: []core.Node{core.Text{Content: "结束运行"},
+							core.Text{Content: "Ctrl+Q", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}},
+				},
+			}},
 		}
 	})
 }
 
 // showPanelMode 在同一主面板内切换正文；已显示时不重复 Focus。
 // NSGo 的原生 panel Focus 会重新定位，不能用它表示一次原地内容切换。
-func showPanelMode(panel *desktop.Window, mode *core.Signal[string], value string) {
+func showPanelMode(panel *mainPanel, mode *core.Signal[string], value string) {
 	mode.Set(value)
 	if panel != nil && !panel.Visible() {
 		panel.Focus()
@@ -131,17 +173,68 @@ func showPanelMode(panel *desktop.Window, mode *core.Signal[string], value strin
 
 // openLauncherPanel 使用原生面板承载启动器及嵌入正文，尺寸由内容决定。
 // 设置正文可以比搜索结果更高，但视觉宽度与四周透明阴影留白始终共用。
-func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *desktop.Window {
-	return desktop.OpenPanel(cx, desktop.PanelOptions{
+func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mainPanel {
+	panel := &mainPanel{}
+	panel.Window = desktop.OpenPanel(cx, desktop.PanelOptions{
 		Width: launcher.PanelOuterWidth,
 		Height: max(launcher.PanelOuterMaxHeight,
 			settingsview.Height+launcher.HeaderHeight+2*launcher.PanelShadowInset),
 		FitContent: true, Transparent: true, HideOnBlur: true,
 		PointerEvents: desktop.WindowPointerPainted,
 	}, func(view *core.Scope) core.Node {
+		panel.view = view
 		keepLauncherPanelInWorkArea(view)
+		panel.watchPosition()
 		return content(view)
 	})
+	return panel
+}
+
+// mainPanel 集中管理所有唤起路径，记录原生最后位置；宽高仍由 FitContent 决定。
+// 不保存跨进程坐标，不改 NSGo panel 的默认首次显示策略。
+type mainPanel struct {
+	*desktop.Window
+	view *core.Scope
+	last core.WindowFrame
+}
+
+// watchPosition 仅在原生面板可见时追踪位置，隐藏布局不覆盖用户的最后拖动位置。
+func (p *mainPanel) watchPosition() {
+	window := desktop.CurrentWindow(p.view)
+	p.view.Effect(func() {
+		if !window.Visible() || !desktop.CanPlaceWindows(p.view) {
+			return
+		}
+		frame := desktop.Frame(p.view)
+		if frame.Move && frame.Width > 0 && frame.Height > 0 {
+			p.last = frame
+		}
+	})
+}
+
+// Focus 先让原生面板显示，再在同一批命令末尾恢复原点，避免增高正文被重新居中。
+// 使用窗口自身 Scope 发出 Frame 命令；应用/托盘 Scope 不属于主面板 Tree。
+func (p *mainPanel) Focus() {
+	if p == nil || p.Window == nil || p.Window.Closed() {
+		return
+	}
+	last := p.last
+	p.Window.Focus()
+	if p.view != nil && last.Move {
+		desktop.SetWindowFrame(p.view, core.WindowFrame{X: last.X, Y: last.Y, Move: true})
+	}
+}
+
+// Toggle 与快捷键共用 Focus 的位置恢复，不直接调用会重新定位的原生 Toggle。
+func (p *mainPanel) Toggle() {
+	if p == nil || p.Window == nil || p.Window.Closed() {
+		return
+	}
+	if p.Visible() {
+		p.Hide()
+		return
+	}
+	p.Focus()
 }
 
 // keepLauncherPanelInWorkArea 仅在随正文增高后超出工作区时移动原点。

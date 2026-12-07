@@ -131,6 +131,46 @@ func TestPluginSettingsUnavailableWithoutOptions(t *testing.T) {
 	}
 }
 
+// TestPluginSettingsImportAfterConflictOrRecovery 区分可重新预览的冲突与不可继续导入的恢复失败。
+func TestPluginSettingsImportAfterConflictOrRecovery(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		state   installflow.State
+		allowed bool
+	}{
+		{name: "普通预览冲突", state: installflow.State{Phase: installflow.Idle, Error: true, Message: installflow.MessageConflict}, allowed: true},
+		{name: "安装根恢复失败", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageUnavailable}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			imports := 0
+			app := nsgotest.StartApp(t, func(scope *core.Scope) {
+				openSettingsTestContent(t, scope, Content(scope, Options{
+					Section: core.NewSignal(scope, SectionPlugins),
+					Plugins: InstallViewOptions{
+						State:  func() installflow.State { return tc.state },
+						Import: func(*core.Scope, func()) { imports++ },
+					},
+				}))
+			}, testDesktopEnvironment())
+			surface := settingsTestSurface(t, app)
+			surface.Find("id:plugin-status >> text:" + tc.state.Message)
+			more := surface.Find("id:plugin-import-more")
+			if more.Props.Disabled == tc.allowed {
+				t.Fatalf("导入入口可用性与失败阶段不一致：Disabled=%v", more.Props.Disabled)
+			}
+			if tc.allowed {
+				surface.Press("id:plugin-import-more")
+				surface.Press("id:plugin-import-local")
+				if imports != 1 {
+					t.Fatalf("普通冲突后没有请求重新选择：%d", imports)
+				}
+			} else if surface.Exists("id:plugin-import-local") || imports != 0 {
+				t.Fatal("恢复失败仍允许继续导入")
+			}
+		})
+	}
+}
+
 // TestPluginSettingsPreviewRiskDialog 是纯展示测试：预览字段可见，点击安装
 // 只打开风险弹层，取消/遮罩不安装，真实确认按钮才调用 Confirm。
 func TestPluginSettingsPreviewRiskDialog(t *testing.T) {

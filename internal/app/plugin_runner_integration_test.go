@@ -10,6 +10,8 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
@@ -73,8 +75,9 @@ func TestPluginRunnerRunsInstalledUIBundle(t *testing.T) {
 }
 
 // TestPluginRunnerUIStateSurvivesNativeHideRestore 在真实 Windows 面板上验证：
-// 关闭请求只隐藏主面板，恢复期内重新显示保留同一插件会话与页面状态。
-// 该用例覆盖真实 TSX 视图，不验证系统前台切换、墙钟时长或 DPI/多屏。
+// 关闭请求隐藏、快捷键 Toggle 恢复及另一原生窗口取得前台后的失焦隐藏，
+// 在恢复期内都保留同一插件会话与页面状态，期满后重新打开为新会话。
+// 该用例覆盖真实 TSX 视图与同应用前台切换，不验证外部应用切换、墙钟时长或 DPI/多屏。
 func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 	if nsgotest.Target() != "windows" {
 		t.Skip("需要 Windows 原生窗口的隐藏与恢复")
@@ -110,6 +113,24 @@ func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
 	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
 		t.Fatalf("快捷键恢复后插件页面状态 = %q，期望保留 1", got)
+	}
+
+	// 真实系统前台切换：同应用另一原生窗口取得焦点，主面板失焦隐藏；
+	// 恢复后仍是同一插件会话。只操作测试自建窗口，不强制激活其他应用。
+	const otherTitle = "NSpark 插件失焦测试"
+	h.app.Post(func() {
+		other := desktop.OpenWindow(h.scope, desktop.WindowOptions{
+			Title: otherTitle, Width: 300, Height: 160, Hidden: true,
+		}, func(*core.Scope) core.Node { return core.Text{Content: otherTitle} })
+		other.Focus()
+	})
+	other := h.app.Surface("title:" + otherTitle)
+	other.WaitUntil(2*time.Second, func() bool { return other.WindowState().Focused })
+	h.surface.WaitUntil(2*time.Second, func() bool { return !h.surface.WindowState().Visible })
+	h.app.Post(h.panel.Focus)
+	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
+	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
+		t.Fatalf("真实失焦恢复后插件页面状态 = %q，期望保留 1", got)
 	}
 
 	// 恢复期届满后关闭真实会话；重新打开必须得到新会话，而不是旧页面状态。

@@ -6,6 +6,7 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -105,6 +106,7 @@ func TestViewNativeHoverKeepsKeyboardHighlight(t *testing.T) {
 	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	app.Type(queryField, "tool")
 	const beta = resultOptions + " Tool Beta"
+	app.WaitFor(beta, time.Second)
 	requireCardInViewport(t, app.Find(beta), app.Find(resultList))
 	app.Hover(beta)
 	requireSelected(t, app, "Tool Alpha")
@@ -291,6 +293,7 @@ func TestViewRecentGridResetsExpansionWhenReturningToSearch(t *testing.T) {
 	})
 	requireCompactView(t, app)
 	app.Type(queryField, "grid")
+	settleSearchFrame(app)
 	app.Press(expandButton)
 	app.Find(expandButton + ` >> text:"收起"`)
 
@@ -305,6 +308,8 @@ func TestViewRecentGridResetsExpansionWhenReturningToSearch(t *testing.T) {
 	}
 
 	app.Clear(queryField)
+	settleSearchFrame(app)
+	app.WaitUntil(time.Second, func() bool { return app.Find(sectionTitle).Text == "最近使用" })
 	requireQuery(t, app, "")
 	requireSection(t, app, "最近使用")
 	recentTitles := slices.Clone(titles)
@@ -366,15 +371,20 @@ func TestViewHeaderLeavesNativeDragSpace(t *testing.T) {
 // TestViewCompositionWidthAndCommittedSearch 验证已发布组合事件的布局与提交后的搜索合同。
 // 不替代微软输入法的 TSF/IMM32 实测，也不证明后端未漏报事件。
 func TestViewCompositionWidthAndCommittedSearch(t *testing.T) {
-	app := startView(t, launcher.Options{Index: staticIndex([]search.Entry{{
-		ID: "datetime", Title: "日期和时间", Kind: search.Setting,
-	}})})
+	index := search.NewIndex([]search.Entry{
+		{ID: "datetime", Title: "日期和时间", Kind: search.Setting},
+		{ID: "composition-canary", Title: "shijianshijianshijian", Kind: search.Setting},
+	})
+	var reads atomic.Int64
+	app := startView(t, launcher.Options{Index: func() *search.Index { reads.Add(1); return index }})
 	app.Compose(queryField, "shijianshijianshijian")
+	settleSearchFrame(app)
 	if app.Find("id:launcher-query-region").Bounds().Size.Width <= 150 {
 		t.Fatal("组合文本未扩展输入宽度")
 	}
-	if app.Find(queryField).Text != "" || app.Exists(resultOptions) {
-		t.Fatal("未提交组合文本进入了搜索")
+	// 原生编辑值可以包含拼音；不能把它等同于已提交查询。用索引读取和匹配哨兵约束真实搜索。
+	if field := app.Find(queryField); field.Input.Placeholder != "" || reads.Load() != 0 || app.Exists(resultOptions) {
+		t.Fatalf("组合阶段编辑 = %q，placeholder = %q，索引读取 = %d，结果 = %v", field.Text, field.Input.Placeholder, reads.Load(), app.Query(resultOptions))
 	}
 	app.Compose(queryField, "")
 	requireQuery(t, app, "")
@@ -385,6 +395,264 @@ func TestViewCompositionWidthAndCommittedSearch(t *testing.T) {
 	// 后续空格不应是搜索生效的前置条件；TrimSpace 后仍保持同一结果。
 	app.Type(queryField, " ")
 	requireOptions(t, app, "日期和时间")
+}
+
+// TestViewCompositionEventOrders 用公开平台报告覆盖两种到达顺序，不借原生显示文本推断搜索词。
+// 帧之前不得查询临时拼音，提交、取消和空组合通知均不得吞掉原有查询。
+func TestViewCompositionEventOrders(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例显式模拟平台事件与显示帧")
+	}
+	for _, tc := range []struct {
+		name        string
+		textFirst   bool
+		finishFirst bool
+		cancel      bool
+	}{
+		{name: "文本先到_提交", textFirst: true},
+		{name: "组合先到_提交"},
+		{name: "文本先到_取消", textFirst: true, cancel: true},
+		{name: "组合先到_取消", cancel: true},
+		{name: "结束先到_提交", textFirst: true, finishFirst: true},
+		{name: "结束先到_取消", finishFirst: true, cancel: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			index := search.NewIndex([]search.Entry{
+				{ID: "time", Title: "日期和时间", Kind: search.Setting},
+				{ID: "settings", Title: "设置", Kind: search.Setting},
+				{ID: "canary", Title: "shezhi", Kind: search.Setting},
+			})
+			var reads atomic.Int64
+			app := startView(t, launcher.Options{Index: func() *search.Index { reads.Add(1); return index }})
+			app.Type(queryField, "时间")
+			requireOptions(t, app, "日期和时间")
+			before := reads.Load()
+			id := app.Find(queryField).ID
+			reportText := func(text string, count uint32) {
+				app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: id, Text: text, Count: count})
+			}
+			reportComposition := func(value core.Composition) {
+				app.Report(nsgotest.Event{Kind: nsgotest.EventCompositionChange, ID: id, Text: value.Text, Finished: !value.Composing})
+			}
+			if tc.textFirst {
+				reportText("shezhi", 10)
+				// 即使先 settle 图线程，显示帧前也不能把临时编辑送进索引。
+				if reads.Load() != before {
+					t.Fatal("组合通知到达前已搜索临时编辑")
+				}
+			}
+			reportComposition(core.Composition{Composing: true})
+			if !tc.textFirst {
+				reportText("shezhi", 10)
+			}
+			reportComposition(core.Composition{Composing: true, Text: "shezhi"})
+			requireOptions(t, app, "日期和时间")
+			if reads.Load() != before || app.Find(queryField).Input.Placeholder != "" {
+				t.Fatal("组合期间不应搜索或保留提示词")
+			}
+			final, want := "设置", "设置"
+			if tc.cancel {
+				final, want = "时间", "日期和时间"
+			}
+			if tc.finishFirst {
+				reportComposition(core.Composition{})
+				reportText(final, 11)
+			} else {
+				reportText(final, 11)
+				reportComposition(core.Composition{})
+			}
+			requireOptions(t, app, want)
+			if tc.cancel && reads.Load() != before {
+				t.Fatal("取消组合不应重新搜索未变化的已提交查询")
+			}
+		})
+	}
+}
+
+// TestViewCompositionWidthUsesFullEdit 不把已发布查询拼接到完整原生编辑值上。
+// 显式报告 Windows 的完整编辑文本，覆盖未发布字符、中间插入和选区替换。
+func TestViewCompositionWidthUsesFullEdit(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例显式模拟完整编辑与组合片段报告")
+	}
+	for _, tc := range []struct {
+		name        string
+		query       string
+		editing     string
+		composition string
+	}{
+		{name: "未发布字符", query: "a", editing: "abshijianshijian", composition: "shijianshijian"},
+		{name: "中间插入", query: "prefixsuffix", editing: "prefixshijiansuffix", composition: "shijian"},
+		{name: "选区替换", query: "longselectedtext", editing: "shijian", composition: "shijian"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			app := startView(t, launcher.Options{})
+			app.Type(queryField, tc.query)
+			settleSearchFrame(app)
+			id := app.Find(queryField).ID
+			app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: id, Text: tc.editing, Count: 10})
+			want := app.Find("id:launcher-query-region").Bounds().Size.Width
+			app.Report(nsgotest.Event{Kind: nsgotest.EventCompositionChange, ID: id, Text: tc.composition})
+			if got := app.Find("id:launcher-query-region").Bounds().Size.Width; math.Abs(float64(got-want)) > layoutTolerance {
+				t.Fatalf("组合宽度 = %v，完整编辑 %q 的宽度 = %v", got, tc.editing, want)
+			}
+		})
+	}
+}
+
+// TestViewCompositionCancelKeepsQuery 通过实际 Compose/取消路径保留组合前的已提交查询。
+func TestViewCompositionCancelKeepsQuery(t *testing.T) {
+	app := startView(t, launcher.Options{Index: staticIndex([]search.Entry{
+		{ID: "time", Title: "日期和时间", Kind: search.Setting},
+		{ID: "canary", Title: "shijianshijian", Kind: search.Setting},
+	})})
+	app.Type(queryField, "时间")
+	requireOptions(t, app, "日期和时间")
+	app.Compose(queryField, "shijianshijian")
+	requireOptions(t, app, "日期和时间")
+	app.Compose(queryField, "")
+	settleSearchFrame(app)
+	requireQuery(t, app, "时间")
+	requireOptions(t, app, "日期和时间")
+}
+
+// TestViewSubmitBeforeSearchFrame 不等待显示帧就提交，也只能打开最新查询的目标。
+func TestViewSubmitBeforeSearchFrame(t *testing.T) {
+	var opened []string
+	app := startView(t, launcher.Options{
+		Index: staticIndex(toolEntries()),
+		Open: func(entry search.Entry) error {
+			opened = append(opened, entry.ID)
+			return nil
+		},
+	})
+	app.Type(queryField, "alpha")
+	requireOptions(t, app, "Tool Alpha")
+	app.Clear(queryField)
+	app.Type(queryField, "beta")
+	app.Key("Enter")
+	if !slices.Equal(opened, []string{"beta"}) {
+		t.Fatalf("新编辑提交打开 = %q，期望只打开 beta", opened)
+	}
+}
+
+// TestViewEnvironmentChangeKeepsPendingEdit 覆盖搜索帧之前的外观和显示环境重建。
+// 这些是公开环境报告的无头时序测试，不替代系统主题、跨屏或 DPI 实测。
+func TestViewEnvironmentChangeKeepsPendingEdit(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例显式模拟环境更新与显示帧")
+	}
+	for _, environment := range []struct {
+		name string
+		env  core.Environment
+	}{
+		{name: "主题", env: core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: true}},
+		{name: "显示器", env: core.Environment{
+			OS: core.OSWindows, Idiom: core.IdiomDesktop, DisplayID: "another-display",
+			Displays: []core.DisplayInfo{{ID: "another-display", Scale: 1,
+				VisibleFrame: core.Bounds{Size: core.Size{Width: 720, Height: 600}},
+			}},
+		}},
+	} {
+		for _, finish := range []string{"显示帧", "立即提交"} {
+			t.Run(environment.name+"_"+finish, func(t *testing.T) {
+				index := search.NewIndex([]search.Entry{{ID: "a", Title: "A"}, {ID: "ab", Title: "AB"}})
+				var reads atomic.Int64
+				var opened []string
+				app := startView(t, launcher.Options{
+					Index: func() *search.Index { reads.Add(1); return index },
+					Open:  func(entry search.Entry) error { opened = append(opened, entry.ID); return nil },
+				})
+				app.Type(queryField, "a")
+				requireOptions(t, app, "A", "AB")
+				before := reads.Load()
+				app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: app.Find(queryField).ID, Text: "ab", Count: 10})
+				app.SetEnvironment(environment.env)
+				requireQuery(t, app, "ab")
+				if reads.Load() != before {
+					t.Fatal("视觉重建不应绕过搜索发布帧")
+				}
+				if finish == "显示帧" {
+					requireOptions(t, app, "AB")
+				}
+				app.Key("Enter")
+				if !slices.Equal(opened, []string{"ab"}) {
+					t.Fatalf("重建后打开 = %q，期望只打开 ab", opened)
+				}
+			})
+		}
+	}
+}
+
+// TestViewContentSwitchDropsPendingEdit 保持离开搜索正文时丢弃未发布编辑的合同。
+func TestViewContentSwitchDropsPendingEdit(t *testing.T) {
+	var contentMode bool
+	app := startView(t, launcher.Options{
+		SearchMode: func() bool { return !contentMode },
+		Content: func() *launcher.Content {
+			if contentMode {
+				return &launcher.Content{Title: "设置", Body: core.Text{Content: "设置正文", TestID: "settings-body"}}
+			}
+			return nil
+		},
+	})
+	app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: app.Find(queryField).ID, Text: "ab", Count: 10})
+	contentMode = true
+	app.SetEnvironment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: true})
+	app.Find("id:settings-body")
+	contentMode = false
+	app.SetEnvironment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: false})
+	if field := app.Find(queryField); field.Text != "" {
+		t.Fatalf("返回搜索时应丢弃切换正文前未发布的编辑，得到 %q", field.Text)
+	}
+	app.Key("Enter")
+	if app.Exists(resultOptions) {
+		t.Fatal("正文切换取消的旧帧不应在重新显示后发布结果")
+	}
+}
+
+// TestViewHideReleasesInputSession 只约束输入会话的卸载/重建与状态保留，
+// 真实微软输入法的隐藏恢复仍由独立系统输入验收，不能由 Compose/Commit 代替。
+func TestViewHideReleasesInputSession(t *testing.T) {
+	var visible *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		visible = core.NewSignal(cx, true)
+		return launcher.View(cx, launcher.Options{
+			WindowVisible: visible.Get,
+			Index:         staticIndex([]search.Entry{{ID: "settings", Title: "设置", Kind: search.Setting}}),
+		})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop,
+	}))
+
+	for _, composition := range []string{"", "shezhi"} {
+		previous := app.Find(queryField)
+		if composition != "" {
+			app.Compose(queryField, composition)
+			if app.Find(queryField).Input.Placeholder != "" {
+				t.Fatal("组合期间不能保留提示词")
+			}
+		}
+		app.Post(func() { visible.Set(false) })
+		app.Settle()
+		if app.Exists(queryField) {
+			t.Fatal("隐藏后应卸载搜索 Input，不能继续保留旧原生输入会话")
+		}
+		app.Post(func() { visible.Set(true) })
+		app.Settle()
+		current := app.Find(queryField)
+		if current == previous || current.Text != "" || !current.Focused || current.Input.Placeholder == "" {
+			t.Fatal("重新唤起应创建空的、带提示词且有焦点的新输入会话")
+		}
+		app.Compose(queryField, "shezhi")
+		app.Commit(queryField, "设置")
+		requireQuery(t, app, "设置")
+		requireOptions(t, app, "设置")
+		if app.Find(queryField) != current {
+			t.Fatal("普通组合和提交不能反复重建搜索 Input")
+		}
+		app.Key("Escape")
+	}
 }
 
 func TestViewPanelDrawsOutlineAndShadow(t *testing.T) {
@@ -435,6 +703,7 @@ func TestViewHideClearsQueryKeepsRecent(t *testing.T) {
 	}))
 
 	app.Type(queryField, "tool")
+	settleSearchFrame(app)
 	app.Press(resultOptions + " Tool Atlas")
 	if !slices.Equal(opened, []string{"atlas"}) {
 		t.Fatalf("打开结果 = %q，期望 [atlas]", opened)
@@ -446,8 +715,8 @@ func TestViewHideClearsQueryKeepsRecent(t *testing.T) {
 	// 模拟宿主的真实可见状态在成功后隐藏：只清空本次输入，不删除最近使用。
 	app.Post(func() { visible.Set(false) })
 	app.Settle()
-	if got := app.Find(queryField).Text; got != "" {
-		t.Fatalf("隐藏后查询 = %q，期望为空", got)
+	if app.Exists(queryField) {
+		t.Fatal("隐藏后应卸载输入，不能保留旧会话")
 	}
 	requireSection(t, app, "最近使用")
 	requireOptions(t, app, "Tool Atlas")
@@ -464,9 +733,12 @@ func TestViewHideClearsQueryKeepsRecent(t *testing.T) {
 	app.Type(queryField, "tool")
 	app.Post(func() { visible.Set(false) })
 	app.Settle()
-	if got := app.Find(queryField).Text; got != "" {
-		t.Fatalf("带输入隐藏后查询 = %q，期望为空", got)
+	if app.Exists(queryField) {
+		t.Fatal("带输入隐藏后应释放旧会话")
 	}
+	app.Post(func() { visible.Set(true) })
+	app.Settle()
+	requireQuery(t, app, "")
 	requireOptions(t, app, "Tool Atlas")
 }
 
@@ -646,6 +918,7 @@ func TestViewOpenFailureDoesNotAddRecent(t *testing.T) {
 	}
 
 	app.Type(queryField, "z")
+	settleSearchFrame(app)
 	if app.Exists(openError) || app.Exists(resultList) || !app.Exists(emptyState+" >> text:未找到匹配结果") {
 		t.Fatalf("a query with no matches should show only the search empty state:\n%s", app.Dump())
 	}
@@ -672,6 +945,7 @@ func TestViewOpenFailureKeepsLastCardInViewport(t *testing.T) {
 		},
 	}, nsgotest.Size(launcher.PanelOuterWidth, 600))
 	app.Type(queryField, "grid")
+	settleSearchFrame(app)
 	app.Press(expandButton)
 	requireSelected(t, app, "Grid 01")
 
@@ -765,6 +1039,10 @@ func requireCompactView(t *testing.T, app *nsgotest.App) {
 
 func requireSection(t *testing.T, app *nsgotest.App, want string) {
 	t.Helper()
+	settleSearchFrame(app)
+	if nsgotest.Target() != "" {
+		app.WaitUntil(time.Second, func() bool { return app.Exists(sectionTitle) && app.Find(sectionTitle).Text == want })
+	}
 	if got := app.Find(sectionTitle).Text; got != want {
 		t.Fatalf("分区标题 = %q，期望 %q", got, want)
 	}
@@ -832,19 +1110,38 @@ func requireCardBackground(t *testing.T, card *nsgotest.View, want core.Color) {
 	}
 }
 
+// settleSearchFrame 显式推进无头显示帧；原生宿主由真实显示时钟驱动，只等待提交静止。
+// nsgotest.Settle 不主动运行应用请求的帧，不能用它代替搜索发布帧。
+func settleSearchFrame(app *nsgotest.App) {
+	if nsgotest.Target() == "" {
+		app.FrameAt(time.Time{})
+	} else {
+		app.Settle()
+	}
+}
+
 func requireOptions(t *testing.T, app *nsgotest.App, want ...string) {
 	t.Helper()
-	var got []string
-	for _, row := range app.Query(resultOptions) {
-		got = append(got, row.Props.Label)
+	settleSearchFrame(app)
+	labels := func() []string {
+		var got []string
+		for _, row := range app.Query(resultOptions) {
+			got = append(got, row.Props.Label)
+		}
+		return got
 	}
-	if !slices.Equal(got, want) {
+	if nsgotest.Target() != "" {
+		// 原生 Settle 只等挂载静止，不保证平台已交付应用请求的显示帧。
+		app.WaitUntil(time.Second, func() bool { return slices.Equal(labels(), want) })
+	}
+	if got := labels(); !slices.Equal(got, want) {
 		t.Fatalf("visible options = %q, want %q", got, want)
 	}
 }
 
 func requireSelected(t *testing.T, app *nsgotest.App, want string) {
 	t.Helper()
+	settleSearchFrame(app)
 	var got []string
 	for _, row := range app.Query(resultOptions) {
 		if row.Props.Selected {

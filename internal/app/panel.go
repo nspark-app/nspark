@@ -18,6 +18,7 @@ func (a *Application) panelContent(
 	mode *core.Signal[string],
 	settings settingsview.Options,
 	showSettings, showLauncher func(),
+	panel func() *mainPanel,
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		settings.Size = func() core.Size {
@@ -33,7 +34,6 @@ func (a *Application) panelContent(
 		}
 		var holder *core.Holder
 		var session *settingsSession
-		var sessions int
 		end := func() {
 			if holder != nil {
 				holder.Dispose()
@@ -60,14 +60,13 @@ func (a *Application) panelContent(
 				return nil
 			}
 			if holder == nil {
-				sessions++
 				session = newSettingsSession(view, settings, func() {
-					sessions--
-					// 单 worker 与预览属于宿主；结束一个窗口不能取消另一实例的操作。
-					if sessions == 0 && settings.Plugins.Cancel != nil {
+					panel().settings = nil
+					if settings.Plugins.Cancel != nil {
 						settings.Plugins.Cancel()
 					}
 				})
+				panel().settings = session
 				current := session
 				current.options.Activate = func() {
 					if current.ended || view.Disposed() {
@@ -84,7 +83,8 @@ func (a *Application) panelContent(
 				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
 			}
 		}
-		return a.launcherContent(index, brand, showSettings, content)(view)
+		return a.launcherContent(index, brand, showSettings, content,
+			func() bool { return mode.GetUntracked() == panelModeLauncher })(view)
 	}
 }
 
@@ -165,6 +165,13 @@ func settingsPanelActions(
 // showPanelMode 在同一主面板内切换正文；已显示时不重复 Focus。
 // NSGo 的原生 panel Focus 会重新定位，不能用它表示一次原地内容切换。
 func showPanelMode(panel *mainPanel, mode *core.Signal[string], value string) {
+	if value == panelModeSettings && panel != nil && panel.settings != nil {
+		if window := panel.settings.window; window != nil && !window.Closed() {
+			// 内置设置是单例：搜索、托盘和文件交付只聚焦已有独立窗。
+			window.Focus()
+			return
+		}
+	}
 	mode.Set(value)
 	if panel != nil && !panel.Visible() {
 		panel.Focus()
@@ -196,9 +203,14 @@ type mainPanel struct {
 	*desktop.Window
 	view *core.Scope
 	last core.WindowFrame
+	// anchored 首次显示沿用 NSGo 默认定位，只有恢复时才启用显式锚点。
+	anchored bool
+	// settings 只登记唯一内置设置，分离后仍由同一主面板入口路由。
+	settings *settingsSession
 }
 
-// watchPosition 仅在原生面板可见时追踪位置，隐藏布局不覆盖用户的最后拖动位置。
+// watchPosition 只记住可见面板的实际位置，并同步原生定位锚点。
+// 拖动后 FitContent 也使用新锚点，不能再被上一次唤起的旧锚点拉回去。
 func (p *mainPanel) watchPosition() {
 	window := desktop.CurrentWindow(p.view)
 	p.view.Effect(func() {
@@ -206,23 +218,42 @@ func (p *mainPanel) watchPosition() {
 			return
 		}
 		frame := desktop.Frame(p.view)
-		if frame.Move && frame.Width > 0 && frame.Height > 0 {
+		if frame.Move && frame.Width > 0 && frame.Height > 0 && frame != p.last {
 			p.last = frame
+			if p.anchored {
+				p.placeBeforeShow()
+			}
 		}
 	})
 }
 
-// Focus 先让原生面板显示，再在同一批命令末尾恢复原点，避免增高正文被重新居中。
-// 使用窗口自身 Scope 发出 Frame 命令；应用/托盘 Scope 不属于主面板 Tree。
+// placeBeforeShow 使用 NSGo 0.5.0 公开的 MoveTo，让 OrderFront 在显示前完成定位。
+// 该版本锚点间隙为 6 points；锚点从工作区顶边向下覆盖，避免增高时翻到锚点上方。
+// 位置超出工作区时仍交由 NSGo 夹取，宽高继续由 FitContent 决定。
+func (p *mainPanel) placeBeforeShow() {
+	if p.view == nil || !p.last.Move {
+		return
+	}
+	const anchorGap core.Points = 6
+	area := p.view.Env().Display().VisibleFrame
+	anchor := core.Bounds{
+		Origin: core.Point{X: p.last.X, Y: area.Origin.Y - anchorGap},
+		Size:   core.Size{Width: p.last.Width, Height: max(0, p.last.Y-area.Origin.Y)},
+	}
+	// 此 Window 始终是未 Dock 的 panel；MoveTo 只登记锚点，不显示隐藏窗口。
+	_ = p.Window.MoveTo(anchor, core.PlaceBottom)
+}
+
+// Focus 先登记定位锚点，再显示原有窗口；不在可见后追加 SetWindowFrame 造成闪动。
 func (p *mainPanel) Focus() {
 	if p == nil || p.Window == nil || p.Window.Closed() {
 		return
 	}
-	last := p.last
-	p.Window.Focus()
-	if p.view != nil && last.Move {
-		desktop.SetWindowFrame(p.view, core.WindowFrame{X: last.X, Y: last.Y, Move: true})
+	if p.last.Move {
+		p.anchored = true
+		p.placeBeforeShow()
 	}
+	p.Window.Focus()
 }
 
 // Toggle 与快捷键共用 Focus 的位置恢复，不直接调用会重新定位的原生 Toggle。

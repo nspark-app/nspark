@@ -112,7 +112,8 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 
 	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
 	brand := core.MustParseSVG(brandSVG)
-	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, showSettings, showLauncher))
+	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, showSettings, showLauncher,
+		func() *mainPanel { return panel }))
 	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
 	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 		e.Cancel()
@@ -160,6 +161,7 @@ func (a *Application) launcherContent(
 	brand *core.SVG,
 	openSettings func(),
 	content func() *launcher.Content,
+	searchMode func() bool,
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
@@ -168,6 +170,7 @@ func (a *Application) launcherContent(
 			Brand:         brand,
 			OpenSettings:  openSettings,
 			Content:       content,
+			SearchMode:    searchMode,
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {

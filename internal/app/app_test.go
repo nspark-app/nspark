@@ -97,7 +97,7 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 		index := search.NewIndex(entries)
 		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			h.scope = view
-			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil)(view)
+			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil, func() bool { return true })(view)
 		})
 		panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()
@@ -278,8 +278,9 @@ func TestNativeLauncherExpansionStaysInWorkArea(t *testing.T) {
 			panelScope = view
 			index := search.NewIndex(entries)
 			return launcher.View(view, launcher.Options{
-				Index: func() *search.Index { return index },
-				Brand: core.MustParseSVG(brandSVG),
+				Index:      func() *search.Index { return index },
+				Brand:      core.MustParseSVG(brandSVG),
+				SearchMode: func() bool { return true },
 			})
 		})
 		panel.Focus()
@@ -373,9 +374,11 @@ func TestSettingsRemainSearchableWhenAppScanReturnsPartialResults(t *testing.T) 
 
 	// 应用索引仍在加载时，设置结果应独立可用。
 	panel.Type("id:launcher-query", "声音")
+	settleLauncherSearch(a)
 	panel.Find("role:option 声音设置")
 	panel.Key("Escape")
 	panel.Type("id:launcher-query", "编辑器")
+	settleLauncherSearch(a)
 	panel.Find("text:未找到匹配结果")
 
 	close(release)
@@ -384,6 +387,7 @@ func TestSettingsRemainSearchableWhenAppScanReturnsPartialResults(t *testing.T) 
 	}
 	panel.Key("Escape")
 	panel.Type("id:launcher-query", "声音")
+	settleLauncherSearch(a)
 	panel.Find("role:option 声音设置")
 }
 
@@ -449,6 +453,7 @@ func TestLauncherOpensHostSettings(t *testing.T) {
 	panel := launcherPanel(t, a)
 	for _, term := range []string{"设置", "shezhi", "shez"} {
 		panel.Type(query, term)
+		settleLauncherSearch(a)
 		panel.Find(result)
 		panel.Key("Escape")
 	}
@@ -505,6 +510,7 @@ func TestApplicationsSearchableBeforeIconsLoad(t *testing.T) {
 	a := nsgotest.StartApp(t, func(cx *core.Scope) { host.start(t.Context(), cx) }, testDesktopEnvironment())
 	panel := launcherPanel(t, a)
 	panel.Type("id:launcher-query", "editor")
+	settleLauncherSearch(a)
 	if !panel.WaitFor(result, time.Second).Props.Selected {
 		t.Fatal("后台提取图标前，应用名称应已可搜索并选中")
 	}

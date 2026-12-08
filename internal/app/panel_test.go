@@ -2,6 +2,7 @@ package app
 
 import (
 	"math"
+	"slices"
 	"testing"
 	"time"
 
@@ -13,6 +14,118 @@ import (
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
+
+// TestMainPanelRestoresPositionBeforeShow 检查应用发出的定位时序，不用最终 Frame 掩盖闪动。
+// 无头环境只模拟平台报告；真实首帧、鼠标拖动及多屏/DPI 仍需 Windows 实机验证。
+func TestMainPanelRestoresPositionBeforeShow(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("平台环境报告与命令记录仅在无头模式断言")
+	}
+	for _, tc := range []struct {
+		name     string
+		settings bool
+	}{
+		{name: "启动器"},
+		{name: "内嵌设置", settings: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			// 负坐标及非零工作区顶边只验证坐标合同，不表示实际多屏已验收。
+			area := core.Bounds{Origin: core.Point{X: -1600, Y: 40}, Size: core.Size{Width: 1600, Height: 960}}
+			var panel *mainPanel
+			app := nsgotest.StartApp(t, func(cx *core.Scope) {
+				mode := core.NewSignal(cx, panelModeLauncher)
+				showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
+				showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
+				index := search.NewIndex(nil)
+				panel = openLauncherPanel(cx, New(nil, nil, nil, nil, nil).panelContent(
+					func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
+					settingsview.Options{}, showSettings, showLauncher, func() *mainPanel { return panel },
+				))
+				// App.Window 只公开主窗口记录；此标记仅用于读取测试面板的公开命令。
+				desktop.SetMainWindow(cx, panel.Window)
+				panel.Focus()
+			}, nsgotest.Environment(core.Environment{
+				OS: core.OSWindows, Idiom: core.IdiomDesktop, CanPlaceWindows: true,
+				Displays:  []core.DisplayInfo{{ID: "test", Frame: area, VisibleFrame: area, Scale: 1, Main: true}},
+				DisplayID: "test",
+			}))
+			surface := launcherPanel(t, app)
+			surface.Find("id:launcher-query")
+			for _, request := range app.Window {
+				if request.Action == nsgotest.WindowSetAnchor || request.Action == nsgotest.WindowSetFrame {
+					t.Fatalf("首次显示应使用平台默认定位，不能恢复历史位置：%+v", request)
+				}
+			}
+			height := launcher.HeaderHeight + 2*launcher.PanelShadowInset
+			if tc.settings {
+				surface.Press("id:launcher-brand")
+				surface.Find("id:app-settings-theme")
+				height += settingsview.Height
+			}
+			for i := range 3 {
+				target := core.WindowFrame{
+					X: area.Origin.X + 200 + core.Points(i)*20, Y: area.Origin.Y + 30 + core.Points(i)*10,
+					Width: launcher.PanelOuterWidth, Height: height, Move: true,
+				}
+				// 平台发布拖动结果后只允许一次锚点同步，继续 settle 不应产生反馈循环。
+				start := len(app.Window)
+				app.SetWindowEnvironment("", func(env *core.Environment) { env.WindowFrame = target })
+				anchors := 0
+				for _, request := range app.Window[start:] {
+					if request.Action == nsgotest.WindowSetAnchor {
+						anchors++
+					}
+					if request.Action == nsgotest.WindowSetFrame {
+						t.Fatal("合法工作区内的拖动不应被位置恢复改写")
+					}
+				}
+				if (i == 0 && anchors != 0) || (i > 0 && anchors != 1) {
+					t.Fatalf("拖动结果应稳定同步定位锚点，第 %d 次记录 %d 次", i+1, anchors)
+				}
+				stable := len(app.Window)
+				app.Settle()
+				if len(app.Window) != stable {
+					t.Fatal("相同平台 Frame 反复产生定位命令")
+				}
+
+				start = len(app.Window)
+				app.Post(panel.Hide)
+				app.Settle()
+				for _, request := range app.Window[start:] {
+					if request.Action == nsgotest.WindowOrderFront || request.Action == nsgotest.WindowShow {
+						t.Fatal("隐藏不得因输入或位置复位再次显示窗口")
+					}
+				}
+				// 隐藏期间未知的 Frame 不得覆盖最后一个可见位置。
+				app.SetWindowEnvironment("", func(env *core.Environment) { env.WindowFrame = core.WindowFrame{} })
+				start = len(app.Window)
+				app.Post(panel.Toggle)
+				app.Settle()
+				var actions []nsgotest.WindowAction
+				for _, request := range app.Window[start:] {
+					switch request.Action {
+					case nsgotest.WindowSetAnchor:
+						expected := core.Bounds{
+							Origin: core.Point{X: target.X, Y: area.Origin.Y - 6},
+							Size:   core.Size{Width: target.Width, Height: target.Y - area.Origin.Y},
+						}
+						if request.AnchorBounds != expected {
+							t.Fatalf("恢复锚点未使用最后可见位置：得到 %+v，期望 %+v", request.AnchorBounds, expected)
+						}
+						actions = append(actions, request.Action)
+					case nsgotest.WindowOrderFront:
+						actions = append(actions, request.Action)
+					case nsgotest.WindowSetFrame, nsgotest.WindowShow:
+						t.Fatalf("恢复只能先登记锚点再前置，不能追加显示或移动：%+v", request)
+					}
+				}
+				if !slices.Equal(actions, []nsgotest.WindowAction{nsgotest.WindowSetAnchor, nsgotest.WindowOrderFront}) {
+					t.Fatalf("恢复时序 = %v，期望先 setAnchor 后 orderFront", actions)
+				}
+			}
+		})
+	}
+}
 
 // TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea 检查真实 Frame，而非配置上限。
 // 空间足够时只增高同一面板；底边空间不足时上移，返回后仍保留搜索输入焦点。
@@ -33,7 +146,7 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 		index := search.NewIndex(nil)
 		content := New(nil, nil, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
-			settingsview.Options{}, showSettings, showLauncher,
+			settingsview.Options{}, showSettings, showLauncher, func() *mainPanel { return panel },
 		)
 		panel = openLauncherPanel(cx, func(scope *core.Scope) core.Node {
 			view = scope
@@ -148,6 +261,7 @@ func TestNativeSettingsPanelRestoresOriginAfterHide(t *testing.T) {
 			settingsview.Options{},
 			showSettings,
 			showLauncher,
+			func() *mainPanel { return panel },
 		))
 		toggle = panel.Toggle // 与正式快捷键回调保持同一唤起路径。
 		hide = panel.Hide

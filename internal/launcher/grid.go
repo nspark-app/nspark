@@ -113,42 +113,69 @@ func (s *state) searchBar(colors palette) core.Node {
 			StyleFunc: func() core.Style {
 				// 与 ZTools 一样，输入仅占文字所需宽度，其余搜索栏留作原生拖动。
 				// 组合文本只参与尺寸计算，不伪造已提交查询或修补后端丢失通知。
-				text := s.query.Get()
-				if composition := s.composition.Get(); composition != "" {
-					text += composition
-				}
-				if text == "" {
+				text := s.editing.Get()
+				composition := s.composition.Get()
+				if text == "" && !composition.Composing {
 					text = "搜索应用和设置"
+				}
+				font := core.Font{Size: inputFontSize}
+				width := core.Points(s.cx.MeasureText(text, font).Width)
+				if composition.Composing {
+					// Windows 编辑值已包含组合片段；不能拼接旧查询，否则替换选区会重复计宽。
+					// 仅报告组合片段的路径至少容纳该片段，不猜测光标或替换范围。
+					width = max(width, core.Points(s.cx.MeasureText(composition.Text, font).Width))
 				}
 				maximum := s.width - 16
 				if s.opts.Brand != nil {
 					maximum -= brandSize + 8
 				}
-				width := core.Points(s.cx.MeasureText(text, core.Font{Size: inputFontSize}).Width) + 16
-				return core.Style{Width: core.Pt(min(maximum, max(24, width))), Height: core.Pt(searchBarHeight)}
+				return core.Style{Width: core.Pt(min(maximum, max(24, width+16))), Height: core.Pt(searchBarHeight)}
 			},
-			Children: []core.Node{core.Input{
-				TestID:      "launcher-query",
-				Role:        core.RoleSearchField,
-				Label:       "搜索应用和设置",
-				Placeholder: "搜索应用和设置",
-				AutoFocus:   true,
-				Value:       s.query.Get,
-				OnChange:    s.changeQuery,
-				OnCompositionChange: func(value core.Composition) {
-					s.composition.Set(value.Text)
-				},
-				OnSubmit:       func(string) { s.openSelected() },
-				SubmitBehavior: core.SubmitBehaviorSubmit,
-				Ref:            s.queryRef,
-				Style: core.Style{
-					Height:           core.Pt(searchBarHeight),
-					FlexGrow:         1,
-					FontSize:         inputFontSize,
-					Color:            colors.text,
-					PlaceholderColor: colors.placeholder,
-				},
-			}},
+			Children: []core.Node{core.Dynamic(func(input *core.Scope) core.Node {
+				_ = s.inputGeneration.Get()
+				// NSGo 0.5.0 的 Windows 输入会话隐藏后可能漏报 IME 提交。
+				// 只在会话隐藏时卸载 Input，释放旧 RichEdit；最近使用、正文和预览不重建。
+				if s.opts.WindowVisible != nil && !s.opts.WindowVisible() {
+					return nil
+				}
+				input.Cleanup(func() {
+					s.cancelQueryUpdate()
+					// 正文切换或组合被打断时丢弃编辑；主题与显示器重建保留普通文本。
+					if s.composition.GetUntracked().Composing ||
+						(s.opts.SearchMode != nil && !s.opts.SearchMode()) {
+						s.editing.Set(s.query.GetUntracked())
+					}
+					s.composition.Set(core.Composition{})
+				})
+				// 旧 Scope 的帧已随销毁取消；视觉重建后由新 Scope 继续发布普通编辑。
+				s.scheduleQueryUpdate(input)
+				return core.Input{
+					TestID: "launcher-query",
+					Role:   core.RoleSearchField,
+					Label:  "搜索应用和设置",
+					PlaceholderFunc: func() string {
+						// 与 ZTools 一样，组合期间主动清空提示，不只依赖原生镜像状态。
+						if s.composition.Get().Composing {
+							return ""
+						}
+						return "搜索应用和设置"
+					},
+					AutoFocus:           true,
+					Value:               s.editing.Get,
+					OnChange:            func(text string) { s.inputChanged(input, text) },
+					OnCompositionChange: func(value core.Composition) { s.compositionChanged(input, value) },
+					OnSubmit:            func(string) { s.openSelected() },
+					SubmitBehavior:      core.SubmitBehaviorSubmit,
+					Ref:                 s.queryRef,
+					Style: core.Style{
+						Height:           core.Pt(searchBarHeight),
+						FlexGrow:         1,
+						FontSize:         inputFontSize,
+						Color:            colors.text,
+						PlaceholderColor: colors.placeholder,
+					},
+				}
+			})},
 		},
 		core.View{TestID: "launcher-drag-space", Style: core.Style{FlexGrow: 1, Height: core.Pct(100)}},
 	}
@@ -486,28 +513,30 @@ func (s *state) rowCount(total int) int {
 
 // move 沿可见项线性循环移动，供 Tab / Shift+Tab 使用。
 func (s *state) move(delta int) {
-	count := len(s.visible)
+	items := s.currentItems()
+	count := len(items)
 	if count == 0 {
 		return
 	}
 
-	index := selectedIndex(s.visible, s.selected.GetUntracked())
+	index := selectedIndex(items, s.selected.GetUntracked())
 	next := (index + delta + count) % count
-	s.selected.Set(s.visible[next].ID)
+	s.selected.Set(items[next].ID)
 }
 
 // moveVertical 在多行网格中按列循环移动；短末行落到该行最后一项。
 func (s *state) moveVertical(delta int) {
-	rows := s.rowCount(len(s.visible))
+	items := s.currentItems()
+	rows := s.rowCount(len(items))
 	if rows <= 1 {
 		return
 	}
 
-	index := selectedIndex(s.visible, s.selected.GetUntracked())
+	index := selectedIndex(items, s.selected.GetUntracked())
 	row, column := index/s.columns, index%s.columns
 	nextRow := (row + delta + rows) % rows
-	next := s.clampToRow(nextRow, column, len(s.visible))
-	s.selected.Set(s.visible[next].ID)
+	next := s.clampToRow(nextRow, column, len(items))
+	s.selected.Set(items[next].ID)
 }
 
 // clampToRow 把某行某列夹到有效项数内：短末行落到该行最后一项。

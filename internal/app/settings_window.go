@@ -15,6 +15,7 @@ type settingsSession struct {
 	transferring bool
 	ended        bool
 	finish       func()
+	window       *desktop.Window
 }
 
 func newSettingsSession(cx *core.Scope, options settingsview.Options, finish func()) *settingsSession {
@@ -44,8 +45,7 @@ func (s *settingsSession) dispose() {
 // Holder、菜单、风险确认、焦点和滚动位置不跨 Tree 复用；不创建第三方运行会话。
 func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsSession) {
 	options := session.options
-	// 独立实例的导航不再跟随主面板后续文件交付或其它设置实例。
-	options.Section = core.NewSignal(owner, options.Section.GetUntracked())
+	// 内置设置只有一个实例；主入口传来的分组请求仍作用于该独立窗口。
 	var window *desktop.Window
 	// 回调在选择器答复时执行，窗口此时已创建；不唤起主面板的其它设置实例。
 	options.Activate = func() {
@@ -109,5 +109,6 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 			},
 		}
 	})
+	session.window = window
 	window.Focus()
 }

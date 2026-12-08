@@ -3,6 +3,7 @@ package launcher
 import (
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -45,6 +46,8 @@ type Options struct {
 	// Content 返回当前嵌入内容；nil 表示搜索模式。内容由宿主管理生命周期，
 	// 启动器只复用卡片和顶部栏，不拥有安装事务或插件运行资源。
 	Content func() *Content
+	// SearchMode 在输入节点清理时报告宿主最新模式，区分视觉重建与正文切换。
+	SearchMode func() bool
 }
 
 // Content 是主面板当前展示的正文及其顶部导航，不表示第三方插件已经运行。
@@ -66,9 +69,18 @@ type state struct {
 	cx   *core.Scope
 	opts Options
 
-	query *core.Signal[string]
-	// composition 只用于输入区宽度，不把未提交拼音当作搜索词。
-	composition *core.Signal[string]
+	// query 只保存已提交搜索词；editing 立即跟随原生编辑，避免受控值回写打断 IME。
+	query   *core.Signal[string]
+	editing *core.Signal[string]
+	// composition 只控制输入区宽度和提示词，不把未提交拼音当作搜索词。
+	composition *core.Signal[core.Composition]
+	// stopQueryUpdate 取消尚未发布的搜索；仅由图线程及输入 Scope 的清理路径访问。
+	stopQueryUpdate func()
+	// inputGeneration 在窗口隐藏/恢复时递增，强制释放并重建 Windows 原生输入会话。
+	// 这是针对 NSGo 0.5.0 retained RichEdit 的应用侧兼容处理。
+	inputGeneration *core.Signal[uint64]
+	visibilityKnown bool
+	lastVisible     bool
 	// selected 保存选中条目的 ID，不再保存行号：入口快照异步发布后顺序可能变化，
 	// 按 ID 跟踪可避免选中项悄悄变成另一条实质目标。
 	selected *core.Signal[string]
@@ -94,15 +106,17 @@ type state struct {
 // View 构建启动器搜索视图：顶部紧凑搜索栏，下方为可折叠的结果网格。
 func View(cx *core.Scope, opts Options) core.Node {
 	s := &state{
-		cx:          cx,
-		opts:        opts,
-		query:       core.NewSignal(cx, ""),
-		composition: core.NewSignal(cx, ""),
-		selected:    core.NewSignal(cx, ""),
-		errMsg:      core.NewSignal(cx, ""),
-		recent:      core.NewSignalFunc[[]search.Entry](cx, nil, nil),
-		expanded:    core.NewSignal(cx, false),
-		queryRef:    &core.Ref{},
+		cx:              cx,
+		opts:            opts,
+		query:           core.NewSignal(cx, ""),
+		editing:         core.NewSignal(cx, ""),
+		composition:     core.NewSignal(cx, core.Composition{}),
+		inputGeneration: core.NewSignal(cx, uint64(0)),
+		selected:        core.NewSignal(cx, ""),
+		errMsg:          core.NewSignal(cx, ""),
+		recent:          core.NewSignalFunc[[]search.Entry](cx, nil, nil),
+		expanded:        core.NewSignal(cx, false),
+		queryRef:        &core.Ref{},
 	}
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
 	s.watchVisibility()
@@ -213,27 +227,84 @@ func (s *state) watchVisibility() {
 	}
 
 	s.cx.Effect(func() {
-		if s.opts.WindowVisible() {
+		visible := s.opts.WindowVisible()
+		if !s.visibilityKnown {
+			s.visibilityKnown = true
+			s.lastVisible = visible
+			if !visible {
+				s.inputGeneration.Set(s.inputGeneration.GetUntracked() + 1)
+				s.resetForHide()
+			}
 			return
 		}
-		s.resetForHide()
+		if visible == s.lastVisible {
+			return
+		}
+		s.lastVisible = visible
+		s.inputGeneration.Set(s.inputGeneration.GetUntracked() + 1)
+		if !visible {
+			s.resetForHide()
+		}
 	})
 }
 
 // resetForHide 复位只属于当前唤起会话的输入状态，最近使用保持不动。
 // 不调用 Focus：隐藏路径的清空不应把前台抢回来。
 func (s *state) resetForHide() {
+	s.cancelQueryUpdate()
 	// 读状态用 Untracked，避免在可见性 effect 中额外订阅查询等信号。
-	if s.query.GetUntracked() == "" && s.errMsg.GetUntracked() == "" && !s.expanded.GetUntracked() {
+	if s.query.GetUntracked() == "" && s.editing.GetUntracked() == "" &&
+		s.composition.GetUntracked() == (core.Composition{}) && s.errMsg.GetUntracked() == "" && !s.expanded.GetUntracked() {
 		return
 	}
 
 	s.cx.Batch(func() {
 		s.query.Set("")
+		s.editing.Set("")
+		s.composition.Set(core.Composition{})
 		s.selected.Set(firstItemID(s.recent.GetUntracked()))
 		s.errMsg.Set("")
 		s.expanded.Set(false)
 	})
+}
+
+// inputChanged 立即跟随编辑值，但不把 Windows 先于组合通知发出的拼音用于搜索。
+func (s *state) inputChanged(cx *core.Scope, text string) {
+	s.editing.Set(text)
+	s.scheduleQueryUpdate(cx)
+}
+
+// compositionChanged 只跟随公开组合状态；最终文本始终取自 OnChange，不猜测候选内容。
+func (s *state) compositionChanged(cx *core.Scope, value core.Composition) {
+	s.composition.Set(value)
+	s.scheduleQueryUpdate(cx)
+}
+
+// scheduleQueryUpdate 把搜索发布合并到下一显示帧，而不是猜测两条原生事件的队列时机。
+// NSGo 0.5.0 Windows 的帧由同一 UI 线程发出，晚于当前 IME 消息内的文本与组合通知。
+// 只有搜索延后一帧，Input 的受控值仍同步跟随；没有轮询、定时器或持续帧循环。
+func (s *state) scheduleQueryUpdate(cx *core.Scope) {
+	if s.composition.GetUntracked().Composing {
+		s.cancelQueryUpdate()
+		return
+	}
+	if s.stopQueryUpdate != nil || s.editing.GetUntracked() == s.query.GetUntracked() {
+		return
+	}
+	s.stopQueryUpdate = cx.RequestAnimationFrame(func(time.Time) {
+		s.stopQueryUpdate = nil
+		if !s.composition.GetUntracked().Composing && s.editing.GetUntracked() != s.query.GetUntracked() {
+			s.changeQuery(s.editing.GetUntracked())
+		}
+	})
+}
+
+// cancelQueryUpdate 在隐藏、清空和 Input 卸载时使旧会话的发布闭包失效。
+func (s *state) cancelQueryUpdate() {
+	if s.stopQueryUpdate != nil {
+		s.stopQueryUpdate()
+		s.stopQueryUpdate = nil
+	}
 }
 
 // changeQuery 重置展开状态与错误，并选中新结果的首项。
@@ -249,7 +320,9 @@ func (s *state) changeQuery(text string) {
 // escape 在查询非空时清空查询，否则请求宿主隐藏启动器。
 func (s *state) escape() {
 	// 只要输入框里有字符（包括空白）就清空，空输入才交给宿主隐藏。
-	if s.query.GetUntracked() != "" {
+	if s.editing.GetUntracked() != "" || s.query.GetUntracked() != "" {
+		s.cancelQueryUpdate()
+		s.editing.Set("")
 		s.changeQuery("")
 		s.queryRef.Focus()
 		return
@@ -260,10 +333,25 @@ func (s *state) escape() {
 	}
 }
 
-// openSelected 打开当前选中的可见结果。
+// currentItems 为显示帧之前到达的导航/提交键同步最新已确认编辑，不能打开旧查询的结果。
+// 组合期间不发布编辑；Windows 会先完成同一输入消息的组合报告，再处理后续按键。
+func (s *state) currentItems() []search.Entry {
+	if s.composition.GetUntracked().Composing {
+		return nil
+	}
+	s.cancelQueryUpdate()
+	if text := s.editing.GetUntracked(); text != s.query.GetUntracked() {
+		s.changeQuery(text)
+	}
+	items := s.items.GetUntracked()
+	return items[:s.visibleCount(len(items), s.expanded.GetUntracked())]
+}
+
+// openSelected 打开当前查询的选中项，不依赖上一帧结果树的缓存。
 func (s *state) openSelected() {
-	if index := selectedIndex(s.visible, s.selected.GetUntracked()); index >= 0 {
-		s.open(s.visible[index])
+	items := s.currentItems()
+	if index := selectedIndex(items, s.selected.GetUntracked()); index >= 0 {
+		s.open(items[index])
 	}
 }
 

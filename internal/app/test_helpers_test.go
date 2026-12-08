@@ -3,6 +3,7 @@ package app
 import (
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -19,6 +20,15 @@ func requireWindowsStore(t *testing.T) {
 // testDesktopEnvironment 让无头测试模拟 Windows 桌面环境。
 func testDesktopEnvironment() nsgotest.Option {
 	return nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop})
+}
+
+// settleLauncherSearch 只在无头模式显式交付搜索发布帧；原生模式使用平台显示时钟。
+func settleLauncherSearch(app *nsgotest.App) {
+	if nsgotest.Target() == "" {
+		app.FrameAt(time.Time{})
+	} else {
+		app.Settle()
+	}
 }
 
 // appAppearance 在图线程读取应用作用域的有效外观。

@@ -134,6 +134,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 		brand := core.MustParseSVG(brandSVG)
 		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			h.search.Get, brand, mode, h.settings, showSettings, showLauncher,
+			func() *mainPanel { return h.panel },
 		))
 		// 与正式宿主一致：窗口关闭只隐藏，只有正文结束或应用退出才销毁。
 		h.panel.OnClosing(cx, func(e *desktop.WindowClosing) {

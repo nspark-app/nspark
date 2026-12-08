@@ -348,7 +348,7 @@ func settingsNavButton(colors settingsTheme, section *core.Signal[string], setti
 		OnPress: func(core.PressEvent) {
 			section.Set(value)
 			if value == SectionPlugins {
-				refreshPluginsOnSection(settings.Plugins)
+				RefreshPluginsOnSection(settings.Plugins)
 			}
 		},
 		Children: []core.Node{
@@ -357,9 +357,9 @@ func settingsNavButton(colors settingsTheme, section *core.Signal[string], setti
 	}
 }
 
-// refreshPluginsOnSection 在切换到插件分组时刷新列表；忙碌或已有预览时
-// 不重置正在进行的安装快照。
-func refreshPluginsOnSection(plugins InstallViewOptions) {
+// RefreshPluginsOnSection 在导航到插件分组后刷新列表；托盘与侧栏共用同一规则，
+// 忙碌或已有预览时不重置正在进行的安装快照。
+func RefreshPluginsOnSection(plugins InstallViewOptions) {
 	if plugins.State == nil || plugins.Refresh == nil {
 		return
 	}

@@ -120,6 +120,12 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		settings.Section.Set(settingsview.SectionGeneral)
 		showSettings()
 	}
+	// 托盘“插件管理”与设置侧栏同样直接定位到插件分组，并按相同规则刷新列表。
+	showPlugins := func() {
+		settings.Section.Set(settingsview.SectionPlugins)
+		settingsview.RefreshPluginsOnSection(settings.Plugins)
+		showSettings()
+	}
 
 	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
 	brand := core.MustParseSVG(brandSVG)
@@ -139,6 +145,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		Menu: func() []desktop.MenuItem {
 			items := []desktop.MenuItem{
 				{Label: "打开 NSpark", OnSelect: panel.Focus},
+				{Label: "插件管理", OnSelect: showPlugins},
 				{Label: settingsview.Title, OnSelect: showSettings},
 			}
 			if status := key.trayStatus(); status != "" {

@@ -268,6 +268,36 @@ func TestAppSettingsContentLifecycle(t *testing.T) {
 	}
 }
 
+// TestRefreshPluginsOnSection 验证托盘与侧栏共用规则：空闲时刷新，忙碌或已有预览时跳过。
+func TestRefreshPluginsOnSection(t *testing.T) {
+	preview := install.Preview{Manifest: manifest.Manifest{ID: "example.refresh"}}
+	cases := []struct {
+		name  string
+		state installflow.State
+		want  int
+	}{
+		{name: "空闲刷新", state: installflow.State{Phase: installflow.Idle}, want: 1},
+		{name: "忙碌跳过", state: installflow.State{Phase: installflow.Preparing}, want: 0},
+		{name: "预览跳过", state: installflow.State{Phase: installflow.Previewing, Preview: &preview}, want: 0},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			refreshes := 0
+			RefreshPluginsOnSection(InstallViewOptions{
+				State:   func() installflow.State { return tc.state },
+				Refresh: func() { refreshes++ },
+			})
+			if refreshes != tc.want {
+				t.Fatalf("刷新次数 = %d，期望 %d", refreshes, tc.want)
+			}
+		})
+	}
+
+	// 未注入宿主状态或刷新动作时保持无操作。
+	RefreshPluginsOnSection(InstallViewOptions{})
+	RefreshPluginsOnSection(InstallViewOptions{Refresh: func() {}})
+}
+
 func TestAppSettingsSaveFailureHonest(t *testing.T) {
 	// 预置超过存储配额的数据，让后续写入必然失败。
 	bloat := strings.Repeat("x", core.StorageQuota+1)

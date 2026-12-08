@@ -51,6 +51,14 @@ func TestLauncherTrayAndQuit(t *testing.T) {
 	a.ChoosePopup(settingsview.Title)
 	panel.Find("id:app-settings-theme")
 
+	// “插件管理”直接定位到设置插件分组，而不是仅打开默认外观页。
+	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
+	a.ChoosePopup("插件管理")
+	panel.Find("id:plugin-status")
+	if panel.Exists("id:app-settings-theme") {
+		t.Fatal("插件管理入口仍显示外观分组")
+	}
+
 	a.ClickTrayTitle("NSpark", core.MouseButtonRight)
 	a.ChoosePopup("退出 NSpark")
 	if a.Quits != 1 {

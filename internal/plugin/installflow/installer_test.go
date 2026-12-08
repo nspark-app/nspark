@@ -523,8 +523,8 @@ func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 		if record.Manifest.ID != testID || record.Manifest.Version != "1.0.0" {
 			t.Fatalf("record = %+v", record)
 		}
-		if record.Enabled {
-			t.Fatal("first install Enabled = true, want false")
+		if !record.Enabled {
+			t.Fatal("first install Enabled = false, want true")
 		}
 		if _, err := os.Lstat(currentPath); err != nil {
 			t.Fatalf("确认后 current Lstat() error = %v", err)

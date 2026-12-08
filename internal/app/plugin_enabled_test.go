@@ -28,7 +28,7 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 	requireWindowsStore(t)
 	root := t.TempDir()
 	var persisted catalog.Record
-	if !t.Run("安装后从详情启用再禁用", func(t *testing.T) {
+	if !t.Run("安装默认启用后从详情禁用", func(t *testing.T) {
 		h := startHostInstallHarness(t)
 		// 根由父测试保留，避免子测试清理夹具后无法复核重新打开的 Store。
 		h.root = root
@@ -39,41 +39,28 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		h.surface.Press("id:plugin-risk-confirm")
 		h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
 		installed := store.Snapshot()
-		if len(installed) != 1 || installed[0].Enabled {
-			t.Fatalf("新安装未保持默认禁用：%+v", installed)
+		if len(installed) != 1 || !installed[0].Enabled {
+			t.Fatalf("新安装未默认启用：%+v", installed)
 		}
-		disabled := installed[0].Clone()
+		enabled := installed[0].Clone()
 		assertPluginEnabledRecords(t, h, store, installed)
-		if len(pluginSearchMatches(t, h, hostTestPluginID)) != 0 {
-			t.Fatal("新安装未经启用就进入搜索")
+		matches := pluginSearchMatches(t, h, hostTestPluginID)
+		if len(matches) != 1 || matches[0].ID != "plugin:"+hostTestPluginID ||
+			matches[0].Kind != search.Plugin || matches[0].Title != enabled.Manifest.Name ||
+			matches[0].Target != "" || matches[0].IconDataURI != "" {
+			t.Fatalf("新安装默认启用后没有发布纯静态搜索条目：%+v", matches)
 		}
 
 		h.surface.Press("id:plugin-install-done")
 		h.surface.WaitFor("id:plugin-list", 3*time.Second)
-		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已禁用" {
+		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已启用" {
 			t.Fatalf("新安装列表状态 = %q", got)
 		}
 		panelID := h.surface.Config().ID
 		checkPanel := pluginEnabledPanelCheck(t, h)
 		h.surface.Press("id:plugin-record-" + hostTestPluginID)
-		assertPluginEnabledDetail(t, h, disabled)
-		checkPanel("进入详情")
-		openPluginEnabledSettings(t, h, false)
-		checkPanel("打开设置菜单")
-		before := h.state(t).Revision
-		h.surface.Press("id:plugin-detail-enabled")
-		enabled := disabled.Clone()
-		enabled.Enabled = true
-		waitPluginEnabledResult(t, h, before, enabled)
-		assertPluginEnabledRecords(t, h, store, []catalog.Record{enabled})
 		assertPluginEnabledDetail(t, h, enabled)
-		checkPanel("后台确认启用")
-		matches := pluginSearchMatches(t, h, hostTestPluginID)
-		if len(matches) != 1 || matches[0].ID != "plugin:"+hostTestPluginID ||
-			matches[0].Kind != search.Plugin || matches[0].Title != enabled.Manifest.Name ||
-			matches[0].Target != "" || matches[0].IconDataURI != "" {
-			t.Fatalf("已确认启用没有发布纯静态搜索条目：%+v", matches)
-		}
+		checkPanel("进入详情")
 
 		// 只在原生运行生成本轮稳定状态的两张截图；不读取历史自动化产物。
 		if nsgotest.Target() == "windows" {
@@ -159,7 +146,9 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		checkPanel = pluginEnabledPanelCheck(t, h)
 		h.surface.Press("id:plugin-record-" + hostTestPluginID)
 		openPluginEnabledSettings(t, h, true)
-		before = h.state(t).Revision
+		before := h.state(t).Revision
+		disabled := enabled.Clone()
+		disabled.Enabled = false
 		h.surface.Press("id:plugin-detail-enabled")
 		waitPluginEnabledResult(t, h, before, disabled)
 		assertPluginEnabledRecords(t, h, store, []catalog.Record{disabled})

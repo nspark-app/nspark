@@ -136,10 +136,10 @@ func TestPluginWorkerSetEnabledPersistsAndSameValue(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			installer, dataDir, record := newEnabledInstaller(t)
-			// 禁用用例先经过真实启用，确保两种方向都发生发布。
-			targets := []bool{true}
+			// 首次安装默认启用；先反向切换再回到用例目标，确保两个方向都发生发布。
+			targets := []bool{false, true}
 			if !tc.enabled {
-				targets = append(targets, false)
+				targets = []bool{false}
 			}
 			for _, target := range targets {
 				revision := installer.Snapshot().Revision
@@ -254,7 +254,7 @@ func TestPluginWorkerSetEnabledPublishSnapshotsStayOrderedByRevision(t *testing.
 			select {
 			case latest := <-completed:
 				if latest.Revision <= state.Revision || state.Phase != ChangingEnabled ||
-					state.EnabledResult != nil || state.Records[0].Enabled {
+					state.EnabledResult != nil || !state.Records[0].Enabled {
 					t.Errorf("接收快照不是隔离的旧 Revision：%+v, completed %+v", state, latest)
 				}
 			case <-time.After(5 * time.Second):
@@ -266,10 +266,10 @@ func TestPluginWorkerSetEnabledPublishSnapshotsStayOrderedByRevision(t *testing.
 		}
 	}
 	installer.mu.Unlock()
-	if err := installer.SetEnabled(record, true); err != nil {
+	if err := installer.SetEnabled(record, false); err != nil {
 		t.Fatal(err)
 	}
-	record.Enabled = true
+	record.Enabled = false
 	requireEnabledState(t, installer.Snapshot(), record)
 }
 
@@ -279,19 +279,19 @@ func TestPluginWorkerEnabledCompletionSnapshotSurvivesNextRequest(t *testing.T) 
 	t.Parallel()
 	installer, timer, dataDir, old := newSerialEnabledInstaller(t)
 	confirmed := old.Clone()
-	confirmed.Enabled = true
+	confirmed.Enabled = false
 	var deliveries []State
 	var nextErr error
 	installer.publish = func(snapshot State) {
 		deliveries = append(deliveries, snapshot.Clone())
 		if snapshot.Phase == Idle && snapshot.EnabledResult != nil {
-			nextErr = installer.SetEnabled(old, true)
+			nextErr = installer.SetEnabled(old, false)
 			// 回调拿到的完整确认不应与下一次 busy 快照或安装器内部记录共享切片。
 			snapshot.Records[0].Manifest.Capabilities[0] = "changed.callback"
 			snapshot.EnabledResult.Manifest.Capabilities[0] = "changed.confirmation"
 		}
 	}
-	if err := installer.SetEnabled(old, true); err != nil {
+	if err := installer.SetEnabled(old, false); err != nil {
 		t.Fatal(err)
 	}
 	installer.handleCommand(<-installer.commands, timer)
@@ -440,7 +440,7 @@ func TestPluginWorkerSetEnabledOldExpectedDoesNotOverwriteRecords(t *testing.T) 
 		expected catalog.Record
 	}{
 		{name: "old version", expected: old},
-		{name: "changed state", expected: func() catalog.Record { r := current.Clone(); r.Enabled = true; return r }()},
+		{name: "changed state", expected: func() catalog.Record { r := current.Clone(); r.Enabled = false; return r }()},
 		{name: "changed source", expected: func() catalog.Record { r := current.Clone(); r.Source.Name = "stale.nspark"; return r }()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

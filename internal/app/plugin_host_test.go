@@ -290,8 +290,8 @@ func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
 	h.surface.Press("id:plugin-risk-confirm")
 	h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
 	records := store.Snapshot()
-	if len(records) != 1 || records[0].Manifest.Version != "1.0.0" || records[0].Enabled {
-		t.Fatalf("actual installed snapshot = %+v", records)
+	if len(records) != 1 || records[0].Manifest.Version != "1.0.0" || !records[0].Enabled {
+		t.Fatalf("新安装未默认启用：%+v", records)
 	}
 	if nsgotest.Target() == "windows" {
 		h.surface.Screenshot("plugin-install/completed")

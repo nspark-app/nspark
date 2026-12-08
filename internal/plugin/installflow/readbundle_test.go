@@ -15,12 +15,20 @@ func TestInstallerReadBundleFollowsStore(t *testing.T) {
 		ManifestBytes: 1 << 16, BundleBytes: 1 << 20, Host: testPolicy().Host,
 	}
 
-	// 新安装默认禁用：只读入口与安装状态一致地拒绝，不先返回源码。
+	// 新安装默认启用；先显式禁用，验证只读入口与安装状态一致地拒绝，不先返回源码。
+	revision := installer.Snapshot().Revision
+	if err := installer.SetEnabled(record, false); err != nil {
+		t.Fatalf("SetEnabled(false) error = %v", err)
+	}
+	record.Enabled = false
+	waitForState(t, installer, "读取前确认禁用", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle && state.EnabledResult != nil
+	})
 	if _, err := installer.ReadBundle(t.Context(), record.Manifest.ID, record.TransactionID, policy); !errors.Is(err, install.ErrPluginDisabled) {
 		t.Fatalf("disabled ReadBundle() error = %v, want ErrPluginDisabled", err)
 	}
 
-	revision := installer.Snapshot().Revision
+	revision = installer.Snapshot().Revision
 	if err := installer.SetEnabled(record, true); err != nil {
 		t.Fatalf("SetEnabled(true) error = %v", err)
 	}

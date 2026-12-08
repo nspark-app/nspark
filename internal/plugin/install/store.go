@@ -382,14 +382,19 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 	if err != nil {
 		return CommitResult{}, err
 	}
+	// 首次安装默认启用并可在确认后进入搜索；更新保留用户当前的启用状态。
+	// 启用只允许之后打开插件，不授予能力，也不代表代码可信。
+	enabled := true
+	if hasCurrent {
+		enabled = current.Enabled
+	}
 	record := catalog.Record{
 		FormatVersion: catalog.RecordFormatVersion,
 		TransactionID: tx,
 		Directory:     directory,
-		// 首次安装没有运行授权链路；更新保留当前启用状态。
-		Enabled:  hasCurrent && current.Enabled,
-		Source:   catalog.Source{Kind: catalog.SourceLocal, Name: prepared.source},
-		Manifest: parsed.Clone(),
+		Enabled:       enabled,
+		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: prepared.source},
+		Manifest:      parsed.Clone(),
 	}
 	if _, err := catalog.Encode(record); err != nil {
 		return CommitResult{}, fmt.Errorf("install: invalid commit record: %w", err)

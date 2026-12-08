@@ -252,8 +252,8 @@ func TestStoreFirstInstall(t *testing.T) {
 	if !result.Committed {
 		t.Fatal("Committed = false")
 	}
-	if result.Record.Enabled {
-		t.Fatal("first install Enabled = true, want false")
+	if !result.Record.Enabled {
+		t.Fatal("first install Enabled = false, want true")
 	}
 	if result.Record.Source != (catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"}) {
 		t.Fatalf("Source = %+v", result.Record.Source)
@@ -353,7 +353,7 @@ func TestStoreReopenAcceptsExplicitEmptyManifestArrays(t *testing.T) {
 	}
 }
 
-func TestStoreUpdatePreservesEnabledAndOldVersion(t *testing.T) {
+func TestStoreUpdatePreservesDisabledStateAndOldVersion(t *testing.T) {
 	t.Parallel()
 
 	root := t.TempDir()
@@ -368,28 +368,28 @@ func TestStoreUpdatePreservesEnabledAndOldVersion(t *testing.T) {
 
 	first := mustCommit(t, store, mustPrepare(t, store,
 		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	if first.Record.Enabled {
-		t.Fatal("first install Enabled = true")
+	if !first.Record.Enabled {
+		t.Fatal("first install Enabled = false, want true")
 	}
 
-	// 在 Store 关闭时模拟既有启用状态，然后重新加载。
-	enabled := first.Record.Clone()
-	enabled.Enabled = true
-	writeCurrentFile(t, root, enabled)
+	// 在 Store 关闭时模拟用户已禁用，然后重新加载；更新必须保留禁用状态。
+	disabled := first.Record.Clone()
+	disabled.Enabled = false
+	writeCurrentFile(t, root, disabled)
 	if err := store.Close(); err != nil {
 		t.Fatalf("Close() before reopen error = %v", err)
 	}
 	store = openStore(t, root)
 
 	loaded, ok := store.Lookup(storeTestID)
-	if !ok || !loaded.Enabled {
-		t.Fatalf("loaded record = %+v, %v; want Enabled=true", loaded, ok)
+	if !ok || loaded.Enabled {
+		t.Fatalf("loaded record = %+v, %v; want Enabled=false", loaded, ok)
 	}
 
 	update := mustCommit(t, store, mustPrepare(t, store,
 		storePackage(t, sourceDir, "demo.nspark", "2.0.0")), first.Record.TransactionID)
-	if !update.Record.Enabled {
-		t.Fatal("update Enabled = false, want preserved true")
+	if update.Record.Enabled {
+		t.Fatal("update Enabled = true, want preserved false")
 	}
 	if update.Record.Manifest.Version != "2.0.0" {
 		t.Fatalf("update version = %q", update.Record.Manifest.Version)

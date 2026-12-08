@@ -269,7 +269,7 @@ func TestSettingsDetachPreservesDetailWithoutPopup(t *testing.T) {
 	}
 	window.Key("Escape")
 	window.Find("id:plugin-list")
-	if state := h.state(t); state.Revision != before.Revision || len(store.Snapshot()) != 1 || store.Snapshot()[0].Enabled {
+	if state := h.state(t); state.Revision != before.Revision || len(store.Snapshot()) != 1 {
 		t.Fatalf("详情分离或返回改变了已确认安装状态：%+v", state)
 	}
 	if !window.Close() {

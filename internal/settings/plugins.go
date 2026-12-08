@@ -522,7 +522,7 @@ func pluginSettingsBusyText(state installflow.State) string {
 func pluginSettingsCompleteView(colors settingsTheme, plugins InstallViewOptions,
 	state installflow.State,
 ) core.Node {
-	note := "本次仅完成本地安装登记，不会运行插件，也不会授予任何能力。"
+	note := "安装已完成，新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件，也不会授予任何能力。"
 	if state.Error {
 		note = "安装登记已提交，但收尾未完成；已提交的安装记录不会自动回滚。"
 	}
@@ -637,7 +637,7 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 		})
 	}
 	children = append(children, core.Text{
-		Content: "本轮安装只登记本地安装记录，不会运行插件，也不会授予任何能力。",
+		Content: "新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件，也不会授予任何能力。",
 		Style:   core.Style{Color: colors.subtle, FontSize: 12},
 	})
 
@@ -815,7 +815,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 	preview install.Preview, riskOpen *core.Signal[bool],
 ) core.Node {
 	warning := "仅当你信任这个本地插件包时才继续。来源未认证：不能根据文件名或清单确认发布者身份。" +
-		"本次只登记安装记录，不会运行插件，也不会授予任何能力。"
+		"本次安装不会运行插件，也不会授予任何能力；安装后默认启用并可在搜索中使用。"
 	title := "确认安装「" + pluginPreviewDisplayName(preview) + "」"
 
 	return base.Dialog{
@@ -861,7 +861,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 				Style:   core.Style{Color: colors.subtle, FontSize: 13},
 			},
 			core.Text{
-				Content: "本次只登记安装记录，不会运行插件，也不会授予任何能力。",
+				Content: "本次安装不会运行插件，也不会授予任何能力；安装后默认启用并可在搜索中使用。",
 				Style:   core.Style{Color: colors.subtle, FontSize: 13},
 			},
 			core.View{

@@ -191,8 +191,8 @@ func TestSessionFirstInstall(t *testing.T) {
 	if !result.Committed {
 		t.Fatal("Confirm().Committed = false")
 	}
-	if result.Record.Enabled {
-		t.Fatal("first install Enabled = true, want false")
+	if !result.Record.Enabled {
+		t.Fatal("first install Enabled = false, want true")
 	}
 	if result.Record.Source != wantSource {
 		t.Fatalf("committed Source = %+v", result.Record.Source)

@@ -335,18 +335,22 @@ func TestPluginSearchInstallCancelUpdateAndFailure(t *testing.T) {
 	}
 
 	fresh := hostPluginPackage(t, "new.nspark", "1.0.0", func(m *manifest.Manifest) {
-		m.ID, m.Name, m.Keywords = "dev.fixture.new", "新装示例", []string{"fresh-disabled"}
+		m.ID, m.Name, m.Keywords = "dev.fixture.new", "新装示例", []string{"fresh-enabled"}
 	})
 	h.deliver(fresh)
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 	h.surface.Press("id:plugin-risk-open")
 	h.surface.Press("id:plugin-risk-confirm")
 	h.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
-	if len(pluginSearchMatches(t, h, "fresh-disabled")) != 0 || len(pluginSearchMatches(t, h, "new-keyword")) != 1 {
-		t.Fatal("first installation became enabled, or discarded existing plugin discovery")
+	// 新安装默认启用并立即进入搜索，同时不能挤掉已有插件的静态发现。
+	if len(pluginSearchMatches(t, h, "fresh-enabled")) != 1 || len(pluginSearchMatches(t, h, "new-keyword")) != 1 {
+		t.Fatal("first installation did not enter search, or discarded existing plugin discovery")
 	}
-	if records := store.Snapshot(); len(records) != 2 {
-		t.Fatalf("new plugin was not installed: %+v", records)
+	records := store.Snapshot()
+	if len(records) != 2 || !slices.ContainsFunc(records, func(record catalog.Record) bool {
+		return record.Manifest.ID == "dev.fixture.new" && record.Enabled
+	}) {
+		t.Fatalf("new plugin was not installed enabled: %+v", records)
 	}
 }
 

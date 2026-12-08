@@ -11,9 +11,9 @@ import (
 // Uninstall 非阻塞请求移除明确选定的完整插件记录。
 // 只接收已打开 Store 的稳定详情动作；目录身份、提交与清理仍由唯一 worker 完成。
 //
-// beforeSubmit 仅在请求确定可受理、worker 取得处理权之前同步调用，用于先
-// 关闭同一插件的运行会话；请求被拒绝时不会调用。回调运行在安装器锁内，
-// 不得回调本安装器。
+// beforeSubmit 在请求已原子预留、命令尚未交给 worker 时于锁外同步调用，用于
+// 关闭同一插件的运行会话；请求被拒绝时不会调用。回调可以安全调用本安装器
+// 的公开方法，但必须接受回调期间取消会让本次卸载作废。
 func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) error {
 	p.mu.Lock()
 	if p.closed || p.state.Phase == Closed {
@@ -54,19 +54,39 @@ func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) erro
 		expected: expected.Clone(),
 		epoch:    p.cancelEpoch,
 	}
-	// 在同一把锁内入单槽并预留状态；worker 尚不能开始，调用线程不访问磁盘。
-	select {
-	case p.commands <- command:
-		p.pending = true
-		p.state.EnabledResult = nil
-		p.state.Phase = Removing
-		p.state.Message = MessageUninstalling
+	// 先在锁内预留单槽并发布开始状态；命令尚未发送，worker 无法先访问文件。
+	p.pending = true
+	p.state.EnabledResult = nil
+	p.state.Phase = Removing
+	p.state.Message = MessageUninstalling
+	p.state.Error = false
+	p.state.Revision++
+	snapshot := p.state.Clone()
+	publish := p.publish
+	p.mu.Unlock()
+	if publish != nil {
+		publish(snapshot)
+	}
+
+	// 关闭宿主会话不得持有安装器锁：图线程清理可能在回调中重入本安装器。
+	if beforeSubmit != nil {
+		beforeSubmit()
+	}
+
+	p.mu.Lock()
+	if p.closed {
+		p.pending = false
+		p.mu.Unlock()
+
+		return install.ErrStoreClosed
+	}
+	if command.epoch != p.cancelEpoch {
+		// 回调期间用户取消：释放预留，不把旧代次命令交给 worker。
+		p.pending = false
+		p.state.Phase = Idle
+		p.state.Message = MessageUninstallCanceled
 		p.state.Error = false
 		p.state.Revision++
-		// worker 已可读取命令，但访问 Store 前还要取得本锁；关闭会话先于文件移除。
-		if beforeSubmit != nil {
-			beforeSubmit()
-		}
 		snapshot := p.state.Clone()
 		publish := p.publish
 		p.mu.Unlock()
@@ -74,9 +94,26 @@ func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) erro
 			publish(snapshot)
 		}
 
+		return context.Canceled
+	}
+	// 预留期间没有其他动作能占满单槽；default 仍作为防御性回滚。
+	select {
+	case p.commands <- command:
+		p.mu.Unlock()
+
 		return nil
 	default:
+		p.pending = false
+		p.state.Phase = Idle
+		p.state.Message = ""
+		p.state.Error = false
+		p.state.Revision++
+		snapshot := p.state.Clone()
+		publish := p.publish
 		p.mu.Unlock()
+		if publish != nil {
+			publish(snapshot)
+		}
 
 		return ErrBusy
 	}

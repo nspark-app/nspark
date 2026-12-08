@@ -292,6 +292,37 @@ func TestStoreUninstallRequiresRealStagingDirectory(t *testing.T) {
 	}
 }
 
+// TestStoreRecoverRejectsLinkedStagingDirectory 验证 staging 被替换为链接时
+// 恢复不会跟随到安装根外删除内容。
+func TestStoreRecoverRejectsLinkedStagingDirectory(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+
+	outside := t.TempDir()
+	keep := filepath.Join(outside, "keep.txt")
+	if err := os.WriteFile(keep, []byte("根外内容"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	staging := filepath.Join(root, stagingDirname)
+	if err := os.RemoveAll(staging); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, staging); err != nil {
+		t.Skipf("cannot create staging symlink: %v", err)
+	}
+
+	result, err := store.Uninstall(t.Context(), record)
+	if result.Committed || !errors.Is(err, ErrUnsafeMetadata) {
+		t.Fatalf("Uninstall() = %v, %v; want unsafe staging", result, err)
+	}
+	if err := store.Recover(t.Context()); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("Recover() = %v, want ErrRecovery for linked staging", err)
+	}
+	if data, err := os.ReadFile(keep); err != nil || string(data) != "根外内容" {
+		t.Fatalf("recovery followed staging link: %q, %v", data, err)
+	}
+}
+
 // TestStoreRecoverPreservesUnknownStaging 验证恢复只清理合法卸载暂存，
 // 未知文件和其他前缀的暂存必须原样保留。
 func TestStoreRecoverPreservesUnknownStaging(t *testing.T) {

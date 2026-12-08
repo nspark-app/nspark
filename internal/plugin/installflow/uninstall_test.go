@@ -102,6 +102,33 @@ func TestPluginWorkerUninstallClosesSessionOnlyWhenAdmitted(t *testing.T) {
 	installer.handleCommand(<-installer.commands, timer)
 }
 
+// TestPluginWorkerUninstallCallbackRunsOutsideLock 验证关闭会话回调可重入
+// 安装器的公开方法；回调期间取消会释放预留且不再入队旧代次命令。
+func TestPluginWorkerUninstallCallbackRunsOutsideLock(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+	installer, _, _, record := newSerialEnabledInstaller(t)
+
+	var cancelErr error
+	err := installer.Uninstall(record, func() { cancelErr = installer.Cancel() })
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("Uninstall() = %v, want context.Canceled", err)
+	}
+	if cancelErr != nil {
+		t.Fatalf("Cancel() from callback = %v", cancelErr)
+	}
+	state := installer.Snapshot()
+	if state.Phase != Idle || state.Message != MessageUninstallCanceled || state.Error ||
+		state.RecoveryRequired || len(state.Records) != 1 {
+		t.Fatalf("canceled reservation state = %+v", state)
+	}
+	select {
+	case command := <-installer.commands:
+		t.Fatalf("canceled uninstall was queued: %+v", command)
+	default:
+	}
+}
+
 // TestPluginWorkerUninstallRejectsPreviewAndBusy 验证预览或已预留动作时拒绝卸载。
 func TestPluginWorkerUninstallRejectsPreviewAndBusy(t *testing.T) {
 	t.Parallel()

@@ -199,6 +199,20 @@ nsgo test -target windows ./internal/settings
 
 官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。`TestNativePluginRunnerRecoversAcrossRealHide` 用真实原生窗口的隐藏与显示验证恢复期内保留同一会话、期限届满后关闭；NSGo 测试时钟需显式推进，不等同于真实系统前台切换、墙钟时长或多显示器验收。
 
+真实 TSX 插件 UI 的原生用例需合并 `integration` 标签运行；测试执行文件内自制的插件入口，不读取或运行真实用户包：
+
+```powershell
+$previousGoFlags = $env:GOFLAGS
+try {
+    $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
+    nsgo test -target windows -run 'TestPluginRunnerRunsInstalledUIBundle|TestPluginRunnerUIStateSurvivesNativeHideRestore' ./internal/app
+} finally {
+    $env:GOFLAGS = $previousGoFlags
+}
+```
+
+`TestPluginRunnerUIStateSurvivesNativeHideRestore` 验证真实 TSX 会话在面板隐藏后经托盘/再次启动的 `Focus` 路径及快捷键的 `Toggle` 路径恢复时保留同一页面状态，恢复期届满后重新打开为新会话。测试时钟仍需显式推进，不覆盖系统前台切换、真实墙钟时长、DPI 或多屏场景。
+
 内部运行会话另有受控 TSX 测试，**会执行测试文件内自制的代码**，不读取或运行真实用户包。它们使用临时 Store，在无头模式验证合同，并可经官方 CLI 验证原生视图、错误、加载取消与关闭：
 
 ```powershell

@@ -10,16 +10,19 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 const uiPluginID = "dev.fixture.ui"
 
-// TestPluginRunnerRunsInstalledUIBundle 走正式安装器与真实 TSX 会话：
-// 从搜索结果打开插件、在主面板内渲染 nsgo/ui 组件并交互，最后返回搜索。
-func TestPluginRunnerRunsInstalledUIBundle(t *testing.T) {
+// startUIPluginHost 安装并打开计数夹具，返回已进入插件正文的宿主。
+// 夹具入口由测试自行编译，不读取或执行真实用户插件。
+func startUIPluginHost(t *testing.T) *hostInstallHarness {
+	t.Helper()
 	h := startHostInstallHarness(t)
 	record := pluginSearchRecord(t, uiPluginID, true)
 	record.Manifest.Name = "界面夹具插件"
@@ -41,10 +44,20 @@ mount(() => (
 	h.app.Post(h.startup)
 	h.app.Settle()
 
+	// 原生窗口的可见状态先于输入框恢复；等宿主确认可见并挂载 Input 后再输入。
+	h.surface.WaitFor("id:launcher-query", time.Second)
 	h.surface.Type("id:launcher-query", "界面互动")
 	h.surface.WaitFor("role:option 界面夹具插件", 3*time.Second)
 	h.surface.Press("id:launcher-results >> role:option 界面夹具插件")
 	h.surface.WaitFor("id:plugin-ui-value", 5*time.Second)
+
+	return h
+}
+
+// TestPluginRunnerRunsInstalledUIBundle 走正式安装器与真实 TSX 会话：
+// 从搜索结果打开插件、在主面板内渲染 nsgo/ui 组件并交互，最后返回搜索。
+func TestPluginRunnerRunsInstalledUIBundle(t *testing.T) {
+	h := startUIPluginHost(t)
 	if got := h.surface.Find("id:plugin-ui-value").Text; got != "0" {
 		t.Fatalf("plugin initial value = %q", got)
 	}
@@ -55,6 +68,69 @@ mount(() => (
 	h.app.WaitUntil(3*time.Second, func() bool {
 		return h.surface.Find("id:plugin-ui-value").Text == "1"
 	})
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+}
+
+// TestPluginRunnerUIStateSurvivesNativeHideRestore 在真实 Windows 面板上验证：
+// 关闭请求只隐藏主面板，恢复期内重新显示保留同一插件会话与页面状态。
+// 该用例覆盖真实 TSX 视图，不验证系统前台切换、墙钟时长或 DPI/多屏。
+func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口的隐藏与恢复")
+	}
+	h := startUIPluginHost(t)
+	h.surface.Press("id:plugin-ui-add")
+	h.app.WaitUntil(3*time.Second, func() bool {
+		return h.surface.Find("id:plugin-ui-value").Text == "1"
+	})
+
+	// 正式宿主把关闭请求转换为隐藏；恢复期内不得重建正文。
+	if h.surface.Close() {
+		t.Fatal("关闭请求不应销毁主面板")
+	}
+	h.surface.WaitUntil(time.Second, func() bool { return !h.surface.WindowState().Visible })
+
+	// 托盘与快捷键恢复共用 Focus 路径；页面状态应来自同一会话。
+	h.app.Post(h.panel.Focus)
+	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
+	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
+		t.Fatalf("恢复后插件页面状态 = %q，期望保留 1", got)
+	}
+	if h.surface.Exists("id:plugin-runtime-loading") || h.surface.Exists("id:plugin-runtime-error") {
+		t.Fatal("隐藏或恢复重建了插件会话")
+	}
+
+	// 全局快捷键入口走 Toggle：再次隐藏后由同一按键恢复同一会话。
+	if h.surface.Close() {
+		t.Fatal("快捷键隐藏前的关闭请求不应销毁主面板")
+	}
+	h.surface.WaitUntil(time.Second, func() bool { return !h.surface.WindowState().Visible })
+	h.app.Post(h.panel.Toggle)
+	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
+	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
+		t.Fatalf("快捷键恢复后插件页面状态 = %q，期望保留 1", got)
+	}
+
+	// 恢复期届满后关闭真实会话；重新打开必须得到新会话，而不是旧页面状态。
+	if h.surface.Close() {
+		t.Fatal("恢复期届满前的关闭请求不应销毁主面板")
+	}
+	h.surface.WaitUntil(time.Second, func() bool { return !h.surface.WindowState().Visible })
+	h.app.Advance(settingsview.DefaultPluginRecovery + time.Second)
+	h.app.Post(h.panel.Focus)
+	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	if h.surface.Exists("id:plugin-ui-value") {
+		t.Fatal("恢复期届满后仍保留了插件正文")
+	}
+	h.surface.Type("id:launcher-query", "界面互动")
+	h.surface.WaitFor("role:option 界面夹具插件", 3*time.Second)
+	h.surface.Press("id:launcher-results >> role:option 界面夹具插件")
+	h.surface.WaitFor("id:plugin-ui-value", 5*time.Second)
+	if got := h.surface.Find("id:plugin-ui-value").Text; got != "0" {
+		t.Fatalf("恢复期满后重新打开的初始值 = %q，期望新会话为 0", got)
+	}
 	h.surface.Key("Escape")
 	h.surface.WaitFor("id:launcher-query", time.Second)
 }

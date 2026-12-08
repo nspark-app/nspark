@@ -3,6 +3,7 @@ package installflow
 import (
 	"context"
 	"errors"
+	"io/fs"
 
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -16,6 +17,14 @@ import (
 // 错误串；底层错误只用于 errors.Is/As 分类，不直接回显。
 const (
 	MessageUnavailable       = "本地插件安装暂不可用"
+	MessageInstallConfig     = "本地插件安装依赖或策略未配置完成"
+	MessageInstallPlatform   = "当前系统不支持本地插件安装"
+	MessageInstallDirectory  = "插件安装目录无效或无法访问"
+	MessageInstallLocked     = "插件安装目录正被其他实例占用"
+	MessageInstallClosed     = "本地插件安装会话已关闭"
+	MessageInstallRecovery   = "插件安装目录恢复失败，已停止导入"
+	MessageInstallMetadata   = "插件安装记录或事务日志无效，已停止导入"
+	MessageFileAccess        = "无法访问插件包或安装文件，请检查文件是否存在及读写权限"
 	MessageBusy              = "请先完成或取消当前安装操作"
 	MessageNoPreview         = "当前没有可确认的安装预览"
 	MessageManyFiles         = "一次只能导入一个插件包"
@@ -152,7 +161,7 @@ func failureState(err error) (Phase, string, bool, bool) {
 		return Unavailable, MessageUncertain, true, true
 	case errors.Is(err, install.ErrRecovery):
 		// 安装根恢复失败优先于内部原因，不能伪装成可重试的预览冲突。
-		return Unavailable, MessageUnavailable, true, false
+		return Unavailable, MessageInstallRecovery, true, false
 	case errors.Is(err, install.ErrCleanup):
 		return Idle, MessageCleanup, true, false
 	case errors.Is(err, context.DeadlineExceeded):
@@ -172,23 +181,33 @@ func failureState(err error) (Phase, string, bool, bool) {
 		return Idle, MessageManyFiles, false, false
 	case errors.Is(err, ErrFile):
 		return Idle, MessageFile, false, false
-	case errors.Is(err, ErrUnavailable),
-		errors.Is(err, install.ErrUnsupportedPlatform),
-		errors.Is(err, install.ErrInvalidRoot),
-		errors.Is(err, install.ErrStoreLocked),
-		errors.Is(err, install.ErrStoreClosed),
-		errors.Is(err, install.ErrInvalidMetadata),
+	case errors.Is(err, install.ErrStoreLocked):
+		return Unavailable, MessageInstallLocked, true, false
+	case errors.Is(err, install.ErrUnsupportedPlatform):
+		return Unavailable, MessageInstallPlatform, true, false
+	case errors.Is(err, install.ErrStoreClosed):
+		return Unavailable, MessageInstallClosed, true, false
+	case errors.Is(err, install.ErrInvalidRoot),
+		errors.Is(err, errInvalidPluginDataDir),
+		errors.Is(err, install.ErrInvalidStagingParent):
+		return Unavailable, MessageInstallDirectory, true, false
+	case errors.Is(err, install.ErrInvalidMetadata),
 		errors.Is(err, install.ErrUnsafeMetadata),
 		errors.Is(err, install.ErrMetadataLimit),
-		errors.Is(err, install.ErrInvalidJournal),
-		errors.Is(err, install.ErrInvalidPolicy),
-		errors.Is(err, install.ErrInvalidStagingParent),
-		errors.Is(err, install.ErrNilStore):
+		errors.Is(err, install.ErrInvalidJournal):
+		return Unavailable, MessageInstallMetadata, true, false
+	case errors.Is(err, install.ErrInvalidPolicy), errors.Is(err, install.ErrNilStore):
+		return Unavailable, MessageInstallConfig, true, false
+	case errors.Is(err, ErrUnavailable):
+		// 该哨兵也用于拒绝后续动作，不能据此推断初始失败属于配置还是恢复。
 		return Unavailable, MessageUnavailable, true, false
 	case pluginInstallIsCompatibilityError(err):
 		return Idle, MessageCompatibility, true, false
 	case pluginInstallIsInvalidPackageError(err):
 		return Idle, MessageInvalidPackage, true, false
+	case errors.Is(err, fs.ErrPermission), errors.Is(err, fs.ErrNotExist):
+		// 未带安装根哨兵的 I/O 错误也可能来自源包，不能误报为安装记录损坏。
+		return Idle, MessageFileAccess, true, false
 	default:
 		return Idle, MessageFailure, true, false
 	}

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io/fs"
 	"strings"
 	"testing"
 
@@ -63,8 +64,22 @@ func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 		},
 		{name: "needs recovery", err: install.ErrNeedsRecovery, want: MessageUncertain},
 		{name: "cleanup", err: fmt.Errorf("%w: %s", install.ErrCleanup, injectedPath), want: MessageCleanup},
-		{name: "unavailable root", err: fmt.Errorf("%w: %s", install.ErrInvalidRoot, injectedPath), want: MessageUnavailable},
-		{name: "unavailable config", err: ErrUnavailable, want: MessageUnavailable},
+		{name: "invalid root", err: fmt.Errorf("%w: %s", install.ErrInvalidRoot, injectedPath), want: MessageInstallDirectory},
+		{name: "invalid data directory", err: fmt.Errorf("%w: %s", errInvalidPluginDataDir, injectedPath), want: MessageInstallDirectory},
+		{name: "invalid staging directory", err: install.ErrInvalidStagingParent, want: MessageInstallDirectory},
+		{name: "locked", err: install.ErrStoreLocked, want: MessageInstallLocked},
+		{name: "closed", err: install.ErrStoreClosed, want: MessageInstallClosed},
+		{name: "unsupported platform", err: install.ErrUnsupportedPlatform, want: MessageInstallPlatform},
+		{name: "invalid policy", err: install.ErrInvalidPolicy, want: MessageInstallConfig},
+		{name: "missing store", err: install.ErrNilStore, want: MessageInstallConfig},
+		{name: "invalid metadata", err: install.ErrInvalidMetadata, want: MessageInstallMetadata},
+		{name: "unsafe metadata", err: install.ErrUnsafeMetadata, want: MessageInstallMetadata},
+		{name: "metadata limit", err: install.ErrMetadataLimit, want: MessageInstallMetadata},
+		{name: "invalid journal", err: install.ErrInvalidJournal, want: MessageInstallMetadata},
+		{name: "root permission", err: fmt.Errorf("%w: %w", install.ErrInvalidRoot, fs.ErrPermission), want: MessageInstallDirectory},
+		{name: "permission without root context", err: &fs.PathError{Op: "open", Path: injectedPath, Err: fs.ErrPermission}, want: MessageFileAccess},
+		{name: "missing source", err: &install.Error{Stage: install.StageInput, Err: fs.ErrNotExist}, want: MessageFileAccess},
+		{name: "unavailable unspecified", err: ErrUnavailable, want: MessageUnavailable},
 		{name: "busy", err: ErrBusy, want: MessageBusy},
 		{name: "no preview", err: ErrNoPreview, want: MessageNoPreview},
 		{name: "many files", err: ErrManyFiles, want: MessageManyFiles},
@@ -89,6 +104,45 @@ func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 			}
 			if strings.Contains(got, `C:\`) || strings.Contains(got, "secret") {
 				t.Fatalf("message %q leaked underlying path", got)
+			}
+		})
+	}
+}
+
+// TestPluginInstallFailureStateUnavailableCategories 保持各不可用原因的阶段和写入合同。
+// 未带根哨兵的文件访问错误仍可重试，不能伪装成安装根恢复失败。
+func TestPluginInstallFailureStateUnavailableCategories(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		phase   Phase
+		message string
+	}{
+		{name: "root", err: install.ErrInvalidRoot, phase: Unavailable, message: MessageInstallDirectory},
+		{name: "data directory", err: errInvalidPluginDataDir, phase: Unavailable, message: MessageInstallDirectory},
+		{name: "staging", err: install.ErrInvalidStagingParent, phase: Unavailable, message: MessageInstallDirectory},
+		{name: "locked", err: install.ErrStoreLocked, phase: Unavailable, message: MessageInstallLocked},
+		{name: "platform", err: install.ErrUnsupportedPlatform, phase: Unavailable, message: MessageInstallPlatform},
+		{name: "closed", err: install.ErrStoreClosed, phase: Unavailable, message: MessageInstallClosed},
+		{name: "policy", err: install.ErrInvalidPolicy, phase: Unavailable, message: MessageInstallConfig},
+		{name: "missing store", err: install.ErrNilStore, phase: Unavailable, message: MessageInstallConfig},
+		{name: "metadata", err: install.ErrInvalidMetadata, phase: Unavailable, message: MessageInstallMetadata},
+		{name: "unsafe metadata", err: install.ErrUnsafeMetadata, phase: Unavailable, message: MessageInstallMetadata},
+		{name: "metadata limit", err: install.ErrMetadataLimit, phase: Unavailable, message: MessageInstallMetadata},
+		{name: "journal", err: install.ErrInvalidJournal, phase: Unavailable, message: MessageInstallMetadata},
+		{name: "unspecified unavailable", err: ErrUnavailable, phase: Unavailable, message: MessageUnavailable},
+		{name: "source permission", err: &install.Error{Stage: install.StageInput, Err: fs.ErrPermission}, phase: Idle, message: MessageFileAccess},
+		{name: "source disappeared", err: &install.Error{Stage: install.StageInput, Err: fs.ErrNotExist}, phase: Idle, message: MessageFileAccess},
+		{name: "recovery permission", err: errors.Join(install.ErrRecovery, fs.ErrPermission), phase: Unavailable, message: MessageInstallRecovery},
+		{name: "metadata permission", err: errors.Join(install.ErrInvalidMetadata, fs.ErrPermission), phase: Unavailable, message: MessageInstallMetadata},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			err := fmt.Errorf(`D:\private\plugins: %w`, tc.err)
+			phase, message, isError, blocked := failureState(err)
+			if phase != tc.phase || message != tc.message || !isError || blocked {
+				t.Fatalf("failureState() = %q/%q/error %v/blocked %v, want %q/%q/true/false", phase, message, isError, blocked, tc.phase, tc.message)
 			}
 		})
 	}
@@ -202,7 +256,7 @@ func TestPluginInstallFailureStateRecoveryPrecedence(t *testing.T) {
 	}{
 		{
 			name: "recovery", err: install.ErrRecovery,
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name: "manifest conflict remains retryable", err: install.ErrManifestMismatch,
@@ -215,25 +269,25 @@ func TestPluginInstallFailureStateRecoveryPrecedence(t *testing.T) {
 		{
 			name:  "recovery wraps manifest conflict",
 			err:   fmt.Errorf("%w: installed version: %w", install.ErrRecovery, install.ErrManifestMismatch),
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name:  "recovery joins manifest conflict",
 			err:   errors.Join(install.ErrRecovery, install.ErrManifestMismatch),
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name:  "recovery follows transaction conflict",
 			err:   errors.Join(install.ErrTransactionConflict, install.ErrRecovery),
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name: "recovery beats cleanup", err: errors.Join(install.ErrCleanup, install.ErrRecovery),
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name: "recovery beats cancellation", err: errors.Join(context.Canceled, install.ErrRecovery),
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 		{
 			name:  "uncertain beats recovery",
@@ -267,7 +321,7 @@ func TestPluginInstallFailureStateRecoveryPrecedence(t *testing.T) {
 				State: install.CommitNotCommitted,
 				Err:   errors.Join(install.ErrRecovery, install.ErrManifestMismatch),
 			},
-			phase: Unavailable, message: MessageUnavailable,
+			phase: Unavailable, message: MessageInstallRecovery,
 		},
 	}
 	wrappers := []struct {

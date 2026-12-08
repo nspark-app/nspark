@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -123,6 +124,10 @@ func TestPluginSettingsUnavailableWithoutOptions(t *testing.T) {
 	surface := settingsTestSurface(t, app)
 	surface.Press("id:app-settings-nav-plugins")
 	surface.WaitFor("id:plugin-status", time.Second)
+	surface.Find("id:plugin-status >> text:" + installflow.MessageInstallConfig)
+	if got := surface.Find("id:plugin-unavailable-hint").Text; got != pluginSettingsUnavailableHint(installflow.MessageInstallConfig) {
+		t.Fatalf("未配置依赖应展示配置说明：%q", got)
+	}
 	if surface.Exists("id:plugin-import-more") {
 		t.Fatal("本地安装不可用时不应出现导入菜单")
 	}
@@ -131,43 +136,86 @@ func TestPluginSettingsUnavailableWithoutOptions(t *testing.T) {
 	}
 }
 
+// TestPluginSettingsUnavailableHints 固定分类建议，未知原因不得被推断为恢复失败。
+func TestPluginSettingsUnavailableHints(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		message string
+		want    string
+	}{
+		{message: installflow.MessageInstallConfig, want: "未配置完整"},
+		{message: installflow.MessageInstallPlatform, want: "受支持的 Windows"},
+		{message: installflow.MessageInstallDirectory, want: "读写权限"},
+		{message: installflow.MessageInstallLocked, want: "不要手动删除锁文件"},
+		{message: installflow.MessageInstallClosed, want: "重新启动"},
+		{message: installflow.MessageInstallRecovery, want: "不是重新选择插件包"},
+		{message: installflow.MessageInstallMetadata, want: "没有自动修复入口"},
+		{message: installflow.MessageUnavailable, want: "尚未确定具体原因"},
+		{message: `D:\private\plugins`, want: "尚未确定具体原因"},
+	} {
+		if got := pluginSettingsUnavailableHint(tc.message); !strings.Contains(got, tc.want) || strings.Contains(got, "private") {
+			t.Errorf("hint(%q) = %q, want fixed guidance containing %q", tc.message, got, tc.want)
+		}
+	}
+}
+
 // TestPluginSettingsImportAfterConflictOrRecovery 区分可重新预览的冲突与不可继续导入的恢复失败。
 func TestPluginSettingsImportAfterConflictOrRecovery(t *testing.T) {
+	var state *core.Signal[*installflow.State]
+	imports := 0
+	// 原生 CLI 只隔离顶层测试；在同一 App 中发布快照，避免重复创建窗口线程与绘制设备。
+	app := nsgotest.StartApp(t, func(scope *core.Scope) {
+		state = core.NewSignal(scope, &installflow.State{Phase: installflow.Idle})
+		openSettingsTestContent(t, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionPlugins),
+			Plugins: InstallViewOptions{
+				State:  func() installflow.State { return state.Get().Clone() },
+				Import: func(*core.Scope, func()) { imports++ },
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(t, app)
 	for _, tc := range []struct {
 		name    string
 		state   installflow.State
 		allowed bool
 	}{
 		{name: "普通预览冲突", state: installflow.State{Phase: installflow.Idle, Error: true, Message: installflow.MessageConflict}, allowed: true},
-		{name: "安装根恢复失败", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageUnavailable}},
+		{name: "安装根恢复失败", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallRecovery}},
+		{name: "目录占用", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallLocked}},
+		{name: "目录无效", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallDirectory}},
+		{name: "安装记录无效", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallMetadata}},
+		{name: "未配置", state: installflow.State{Phase: installflow.Unavailable, Message: installflow.MessageInstallConfig}},
+		{name: "不支持平台", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallPlatform}},
+		{name: "已关闭", state: installflow.State{Phase: installflow.Unavailable, Error: true, Message: installflow.MessageInstallClosed}},
+		{name: "恢复后可重新导入", state: installflow.State{Phase: installflow.Idle, Message: installflow.MessageCanceled}, allowed: true},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
-			imports := 0
-			app := nsgotest.StartApp(t, func(scope *core.Scope) {
-				openSettingsTestContent(t, scope, Content(scope, Options{
-					Section: core.NewSignal(scope, SectionPlugins),
-					Plugins: InstallViewOptions{
-						State:  func() installflow.State { return tc.state },
-						Import: func(*core.Scope, func()) { imports++ },
-					},
-				}))
-			}, testDesktopEnvironment())
-			surface := settingsTestSurface(t, app)
+		t.Logf("阶段：%s", tc.name)
+		snapshot := tc.state.Clone()
+		app.Post(func() { state.Set(&snapshot) })
+		app.Settle()
+		if tc.state.Message != "" {
 			surface.Find("id:plugin-status >> text:" + tc.state.Message)
-			more := surface.Find("id:plugin-import-more")
-			if more.Props.Disabled == tc.allowed {
-				t.Fatalf("导入入口可用性与失败阶段不一致：Disabled=%v", more.Props.Disabled)
+		}
+		more := surface.Find("id:plugin-import-more")
+		if more.Props.Disabled == tc.allowed {
+			t.Fatalf("%s：导入入口可用性与失败阶段不一致：Disabled=%v", tc.name, more.Props.Disabled)
+		}
+		before := imports
+		if tc.allowed {
+			surface.Press("id:plugin-import-more")
+			surface.Press("id:plugin-import-local")
+			if imports != before+1 {
+				t.Fatalf("%s：导入请求 = %d，期望 %d", tc.name, imports, before+1)
 			}
-			if tc.allowed {
-				surface.Press("id:plugin-import-more")
-				surface.Press("id:plugin-import-local")
-				if imports != 1 {
-					t.Fatalf("普通冲突后没有请求重新选择：%d", imports)
-				}
-			} else if surface.Exists("id:plugin-import-local") || imports != 0 {
-				t.Fatal("恢复失败仍允许继续导入")
+		} else {
+			if surface.Exists("id:plugin-import-local") || imports != before {
+				t.Fatalf("%s：不可用状态仍允许继续导入", tc.name)
 			}
-		})
+			if got := surface.Find("id:plugin-unavailable-hint").Text; got != pluginSettingsUnavailableHint(tc.state.Message) {
+				t.Fatalf("%s：不可用说明未跟随具体分类：%q", tc.name, got)
+			}
+		}
 	}
 }
 

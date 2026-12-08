@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"testing"
+	"time"
 
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 )
@@ -179,6 +180,83 @@ func TestOpenLocalStorePreCanceledCreatesNothing(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dataDir, storeDirname)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("plugins Lstat() error = %v, want fs.ErrNotExist", err)
+	}
+}
+
+// TestOpenLocalStorePreStoppedKeepsCancellation 验证预取消、超时不附加目录错误。
+// 即使安装目录本身尚未存在，也应先返回 context 原因且不创建 plugins。
+func TestOpenLocalStorePreStoppedKeepsCancellation(t *testing.T) {
+	requireWindowsStore(t)
+
+	for _, tc := range []struct {
+		name    string
+		context func() (context.Context, context.CancelFunc)
+		want    error
+		message string
+		isError bool
+	}{
+		{
+			name: "canceled",
+			context: func() (context.Context, context.CancelFunc) {
+				ctx, cancel := context.WithCancel(context.Background())
+				cancel()
+
+				return ctx, cancel
+			},
+			want: context.Canceled, message: MessageCanceled,
+		},
+		{
+			name: "deadline",
+			context: func() (context.Context, context.CancelFunc) {
+				return context.WithDeadline(context.Background(), time.Unix(0, 0))
+			},
+			want: context.DeadlineExceeded, message: MessageTimeout, isError: true,
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := tc.context()
+			defer cancel()
+			dataDir := t.TempDir()
+			for _, target := range []string{dataDir, filepath.Join(dataDir, "missing")} {
+				_, err := OpenLocalStore(ctx, target)
+				if !errors.Is(err, tc.want) || errors.Is(err, errInvalidPluginDataDir) {
+					t.Fatalf("OpenLocalStore() error = %v, want context reason without directory context", err)
+				}
+				phase, message, isError, blocked := failureState(err)
+				if phase != Idle || message != tc.message || isError != tc.isError || blocked {
+					t.Fatalf("failureState() = %q/%q/error %v/blocked %v, want context classification",
+						phase, message, isError, blocked)
+				}
+				if _, err := os.Lstat(filepath.Join(target, storeDirname)); !errors.Is(err, fs.ErrNotExist) {
+					t.Fatalf("plugins Lstat() error = %v, want fs.ErrNotExist", err)
+				}
+			}
+		})
+	}
+}
+
+// TestOpenLocalStoreStoreErrorsKeepContext 固定 install.OpenStore 返回边界。
+// 加锁失败不能附加目录哨兵；释放锁后应能重开，证明未遗留验证句柄。
+func TestOpenLocalStoreStoreErrorsKeepContext(t *testing.T) {
+	requireWindowsStore(t)
+
+	dataDir := t.TempDir()
+	store := openTestPluginStore(t, dataDir)
+	_, err := OpenLocalStore(t.Context(), dataDir)
+	if !errors.Is(err, install.ErrStoreLocked) || errors.Is(err, errInvalidPluginDataDir) {
+		t.Fatalf("OpenLocalStore() error = %v, want Store lock reason without directory context", err)
+	}
+	phase, message, isError, blocked := failureState(err)
+	if phase != Unavailable || message != MessageInstallLocked || !isError || blocked {
+		t.Fatalf("failureState() = %q/%q/error %v/blocked %v, want unavailable/locked/true/false",
+			phase, message, isError, blocked)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Store.Close() error = %v", err)
+	}
+	reopened := openTestPluginStore(t, dataDir)
+	if err := reopened.Close(); err != nil {
+		t.Fatalf("reopened Store.Close() error = %v", err)
 	}
 }
 

@@ -55,8 +55,8 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	}
 
 	if !available {
-		parts = append(parts, pluginSettingsStatusView(colors, installflow.State{}, "本地插件安装不可用"))
-		parts = append(parts, pluginSettingsUnavailableView(colors))
+		parts = append(parts, pluginSettingsStatusView(colors, installflow.State{}, installflow.MessageInstallConfig))
+		parts = append(parts, pluginSettingsUnavailableView(colors, installflow.MessageInstallConfig))
 		return pluginSettingsRoot(parts...)
 	}
 
@@ -65,7 +65,7 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		// 恢复状态优先于任何操作，停止安装并保留证据。
 		parts = append(parts, pluginSettingsRecoveryView(colors))
 	case state.Phase == installflow.Unavailable:
-		parts = append(parts, pluginSettingsUnavailableView(colors))
+		parts = append(parts, pluginSettingsUnavailableView(colors, state.Message))
 	case state.Busy():
 		parts = append(parts, pluginSettingsBusyView(colors, settings.Plugins, state))
 	case state.Phase == installflow.Previewing && state.Preview != nil:
@@ -289,10 +289,33 @@ func pluginSettingsStatusText(state installflow.State) string {
 	}
 }
 
+// pluginSettingsUnavailableHint 只按固定分类给出建议，不推断未知原因或提供破坏性修复。
+func pluginSettingsUnavailableHint(message string) string {
+	switch message {
+	case installflow.MessageInstallConfig:
+		return "当前未配置完整的本地安装依赖或策略；请使用配置完整的 NSpark 版本。导入与预览已停用。"
+	case installflow.MessageInstallPlatform:
+		return "当前系统缺少本地安装所需的支持；请使用受支持的 Windows 版本，不要手动复制文件绕过检查。"
+	case installflow.MessageInstallDirectory:
+		return "请检查应用数据目录是否存在、是否为普通目录，以及当前账户的读写权限；不要通过删除安装目录绕过检查。"
+	case installflow.MessageInstallLocked:
+		return "请正常退出占用同一安装目录的其他 NSpark 实例，再重新启动当前应用；不要手动删除锁文件。"
+	case installflow.MessageInstallClosed:
+		return "请重新启动 NSpark 后再试；关闭的安装会话不会继续接收插件包。"
+	case installflow.MessageInstallRecovery:
+		return "现有安装记录或文件未能通过恢复检查；这不是重新选择插件包可以解决的预览冲突。请退出应用并备份安装数据，再核对一致性；不要手动删除版本目录或事务日志，当前没有自动修复入口。"
+	case installflow.MessageInstallMetadata:
+		return "安装记录、事务日志或其路径形态未通过检查。请退出应用并备份安装数据后核对；不要删除记录或版本目录来强行导入，当前没有自动修复入口。"
+	default:
+		return "尚未确定具体原因，请先查看上方状态。重新启动仍不可用时请保留现有安装数据，不要直接删除安装目录。"
+	}
+}
+
 // pluginSettingsUnavailableView 明确说明本地安装不可用，不显示导入按钮，
 // 也不假装可以通过其他入口完成安装。
-func pluginSettingsUnavailableView(colors settingsTheme) core.Node {
+func pluginSettingsUnavailableView(colors settingsTheme, message string) core.Node {
 	return core.View{
+		TestID: "plugin-unavailable",
 		Style: core.Style{
 			Direction: core.Column,
 			Gap:       8,
@@ -304,7 +327,8 @@ func pluginSettingsUnavailableView(colors settingsTheme) core.Node {
 				Style:   core.Style{Color: colors.text, FontSize: 15, FontWeight: core.FontWeightSemibold},
 			},
 			core.Text{
-				Content: "当前没有配置本地安装依赖，或安装根需要恢复；导入与预览暂不可用。",
+				TestID:  "plugin-unavailable-hint",
+				Content: pluginSettingsUnavailableHint(message),
 				Style:   core.Style{Color: colors.subtle, FontSize: 13},
 			},
 		},

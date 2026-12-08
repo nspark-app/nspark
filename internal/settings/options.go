@@ -54,7 +54,7 @@ type Options struct {
 	Plugins InstallViewOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
-	// OnDispose 由宿主管理视图转移及最后一个设置实例的取消；nil 沿用销毁即取消。
+	// OnDispose 由宿主管理视图转移及唯一设置会话的结束；nil 沿用销毁即取消。
 	OnDispose func()
 	// Activate 让系统选择器答复回到此设置实例；nil 使用宿主默认打开路径。
 	Activate func()

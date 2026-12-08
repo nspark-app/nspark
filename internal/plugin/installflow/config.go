@@ -30,7 +30,7 @@ const (
 	localNSGoVersion = "0.5.0"
 )
 
-// errInvalidPluginDataDir 表示 dataDir 或其固定子目录不满足安装根前置条件。
+// errInvalidPluginDataDir 表示 dataDir 或其固定子目录无效、无法访问或初始化失败。
 var errInvalidPluginDataDir = errors.New("app: invalid plugin data directory")
 
 // Options 是组合根注入的本地安装依赖。
@@ -104,14 +104,18 @@ func OpenLocalStore(ctx context.Context, dataDir string) (*install.Store, error)
 
 	root, err := os.OpenRoot(cleanDataDir)
 	if err != nil {
-		return nil, fmt.Errorf("app: open plugin data dir %q: %w", cleanDataDir, err)
+		return nil, fmt.Errorf("%w: open plugin data dir %q: %w", errInvalidPluginDataDir, cleanDataDir, err)
 	}
 	ensureErr := ensureLocalPluginDirectory(ctx, root)
 	if ensureErr == nil {
 		ensureErr = verifyLocalPluginDirectory(root)
 	}
-	// 根句柄错误同样如实报告；先关闭再交给 install.OpenStore 重新加锁。
+	// 初始化 I/O 和句柄关闭失败保留目录上下文；显式取消仍由 ensureErr 原样传播。
+	// 先关闭再交给 install.OpenStore 重新加锁，不包装后者的锁、恢复或元数据错误。
 	closeErr := root.Close()
+	if closeErr != nil {
+		closeErr = fmt.Errorf("%w: close plugin data dir %q: %w", errInvalidPluginDataDir, cleanDataDir, closeErr)
+	}
 	if err := errors.Join(ensureErr, closeErr); err != nil {
 		return nil, err
 	}
@@ -168,7 +172,7 @@ func ensureLocalPluginDirectory(ctx context.Context, root *os.Root) error {
 	case err == nil:
 		return requireLocalPluginDirectory(storeDirname, info)
 	case !errors.Is(err, fs.ErrNotExist):
-		return fmt.Errorf("app: inspect plugin directory %q: %w", storeDirname, err)
+		return fmt.Errorf("%w: inspect plugin directory %q: %w", errInvalidPluginDataDir, storeDirname, err)
 	}
 
 	// 创建前再检查一次取消，避免预取消之后才落盘。
@@ -176,12 +180,12 @@ func ensureLocalPluginDirectory(ctx context.Context, root *os.Root) error {
 		return err
 	}
 	if err := root.Mkdir(storeDirname, 0o700); err != nil {
-		return fmt.Errorf("app: create plugin directory %q: %w", storeDirname, err)
+		return fmt.Errorf("%w: create plugin directory %q: %w", errInvalidPluginDataDir, storeDirname, err)
 	}
 
 	info, err = root.Lstat(storeDirname)
 	if err != nil {
-		return fmt.Errorf("app: inspect created plugin directory %q: %w", storeDirname, err)
+		return fmt.Errorf("%w: inspect created plugin directory %q: %w", errInvalidPluginDataDir, storeDirname, err)
 	}
 
 	return requireLocalPluginDirectory(storeDirname, info)
@@ -194,10 +198,10 @@ func ensureLocalPluginDirectory(ctx context.Context, root *os.Root) error {
 func verifyLocalPluginDirectory(root *os.Root) error {
 	child, err := root.OpenRoot(storeDirname)
 	if err != nil {
-		return fmt.Errorf("app: open plugin directory %q: %w", storeDirname, err)
+		return fmt.Errorf("%w: open plugin directory %q: %w", errInvalidPluginDataDir, storeDirname, err)
 	}
 	if err := child.Close(); err != nil {
-		return fmt.Errorf("app: close plugin directory %q: %w", storeDirname, err)
+		return fmt.Errorf("%w: close plugin directory %q: %w", errInvalidPluginDataDir, storeDirname, err)
 	}
 
 	return nil

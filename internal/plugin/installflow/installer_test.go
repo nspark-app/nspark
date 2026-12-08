@@ -216,8 +216,8 @@ func TestPluginWorkerUnconfiguredIsUnavailable(t *testing.T) {
 	dataDir := t.TempDir()
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, Options{})
 	state := installer.Snapshot()
-	if state.Phase != Unavailable {
-		t.Fatalf("phase = %q, want unavailable", state.Phase)
+	if state.Phase != Unavailable || state.Message != MessageInstallConfig {
+		t.Fatalf("unconfigured state = %+v, want unavailable/config", state)
 	}
 	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspark")); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Prepare() error = %v, want ErrUnavailable", err)
@@ -227,6 +227,101 @@ func TestPluginWorkerUnconfiguredIsUnavailable(t *testing.T) {
 	}
 	if _, err := os.Lstat(filepath.Join(dataDir, storeDirname)); !errors.Is(err, fs.ErrNotExist) {
 		t.Fatalf("unconfigured installer touched disk: %v", err)
+	}
+}
+
+// TestPluginWorkerUnavailableReasons 验证后台打开失败保留具体分类，不发布半成品预览。
+func TestPluginWorkerUnavailableReasons(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name    string
+		err     error
+		message string
+	}{
+		{name: "locked", err: install.ErrStoreLocked, message: MessageInstallLocked},
+		{name: "directory", err: errInvalidPluginDataDir, message: MessageInstallDirectory},
+		{name: "metadata", err: install.ErrInvalidMetadata, message: MessageInstallMetadata},
+		{name: "platform", err: install.ErrUnsupportedPlatform, message: MessageInstallPlatform},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			options := testOptions()
+			options.OpenStore = func(context.Context, string) (*install.Store, error) {
+				return nil, fmt.Errorf(`D:\private\plugins: %w`, tc.err)
+			}
+			installer, _ := newTestInstaller(t, t.Context(), t.TempDir(), options)
+			if err := installer.Refresh(); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			state := waitForState(t, installer, "具体不可用原因", func(state State) bool {
+				return state.Revision >= 2 && state.Error && !state.Busy()
+			})
+			if state.Phase != Unavailable || state.Message != tc.message || state.RecoveryRequired || state.Preview != nil {
+				t.Fatalf("打开失败改变不可用合同：%+v", state)
+			}
+		})
+	}
+}
+
+// TestPluginWorkerLocalRootFailureReasons 用真实隔离目录复验锁占用及同名文件阻挡。
+// 不删除锁文件或接管已有路径，失败后保留测试现场。
+func TestPluginWorkerLocalRootFailureReasons(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+	for _, tc := range []struct {
+		name    string
+		message string
+		prepare func(*testing.T, string)
+	}{
+		{
+			name: "locked root", message: MessageInstallLocked,
+			prepare: func(t *testing.T, dataDir string) {
+				store, err := OpenLocalStore(t.Context(), dataDir)
+				if err != nil {
+					t.Fatalf("打开隔离根: %v", err)
+				}
+				t.Cleanup(func() {
+					if err := store.Close(); err != nil {
+						t.Errorf("关闭隔离根: %v", err)
+					}
+				})
+			},
+		},
+		{
+			name: "file blocks root", message: MessageInstallDirectory,
+			prepare: func(t *testing.T, dataDir string) {
+				filename := filepath.Join(dataDir, storeDirname)
+				evidence := []byte("keep existing file")
+				if err := os.WriteFile(filename, evidence, 0o600); err != nil {
+					t.Fatalf("准备同名文件: %v", err)
+				}
+				t.Cleanup(func() {
+					got, err := os.ReadFile(filename)
+					if err != nil || !bytes.Equal(got, evidence) {
+						t.Errorf("目录打开失败改变了同名文件: data=%q, error=%v", got, err)
+					}
+				})
+			},
+		},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			dataDir := t.TempDir()
+			tc.prepare(t, dataDir)
+			installer, _ := newTestInstaller(t, t.Context(), dataDir, testOptions())
+			if err := installer.Refresh(); err != nil {
+				t.Fatalf("Refresh() error = %v", err)
+			}
+			state := waitForState(t, installer, "真实目录失败", func(state State) bool {
+				return state.Revision >= 2 && state.Error && !state.Busy()
+			})
+			if state.Phase != Unavailable || state.Message != tc.message || state.RecoveryRequired || state.Preview != nil {
+				t.Fatalf("真实目录失败的分类或阶段不符: %+v", state)
+			}
+			if err := installer.Prepare(filepath.Join(dataDir, "unused.nspark")); !errors.Is(err, ErrUnavailable) {
+				t.Fatalf("不可用后不应接收新包: %v", err)
+			}
+		})
 	}
 }
 
@@ -335,7 +430,7 @@ func TestPluginWorkerRecoveryManifestMismatchIsUnavailable(t *testing.T) {
 				// 打开与失败各发布一次，等待失败快照真正发布后再接收后续动作。
 				return state.Revision >= 2 && state.Error && !state.Busy()
 			})
-			if failed.Phase != Unavailable || failed.Message != MessageUnavailable {
+			if failed.Phase != Unavailable || failed.Message != MessageInstallRecovery {
 				t.Fatalf("恢复失败应报告不可用而非预览冲突: %+v", failed)
 			}
 			if failed.Preview != nil || failed.RecoveryRequired || len(failed.Records) != 0 {
@@ -362,7 +457,7 @@ func TestPluginWorkerRecoveryManifestMismatchIsUnavailable(t *testing.T) {
 			retried := waitForState(t, installer, "重试恢复失败", func(state State) bool {
 				return state.Revision > failed.Revision && state.Error && !state.Busy()
 			})
-			if retried.Phase != Unavailable || retried.Message != MessageUnavailable {
+			if retried.Phase != Unavailable || retried.Message != MessageInstallRecovery {
 				t.Fatalf("重试恢复仍应保持不可用: %+v", retried)
 			}
 			if err := installer.Close(); err != nil {

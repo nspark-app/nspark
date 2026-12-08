@@ -187,7 +187,7 @@ func New(ctx context.Context, dataDir string, options Options,
 	installer.state.Phase = Idle
 	if options.OpenStore == nil {
 		installer.state.Phase = Unavailable
-		installer.state.Message = MessageUnavailable
+		installer.state.Message = MessageInstallConfig
 	}
 
 	go installer.run()

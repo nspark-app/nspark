@@ -78,6 +78,8 @@ type InstallViewOptions struct {
 	Touch   func()
 	// SetEnabled 只传递用户看到的完整记录与目标值；后台拥有持久化及结果判定。
 	SetEnabled func(catalog.Record, bool)
+	// Uninstall 只传递用户确认的完整记录；宿主先结束该插件会话，后台再移除文件。
+	Uninstall func(catalog.Record)
 }
 
 // Options 由应用注入分组信号和安装动作；本包不反向依赖应用组合层。

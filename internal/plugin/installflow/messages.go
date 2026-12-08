@@ -62,6 +62,79 @@ const (
 	MessageEnabledFailure       = "插件启用状态更改失败"
 )
 
+// 卸载使用独立用语，明确文件移除与插件数据保留，不把卸载误报为禁用。
+const (
+	MessageUninstalling         = "正在卸载插件"
+	MessageUninstalled          = "插件已卸载，插件数据已保留"
+	MessageUninstallFinalize    = "插件已卸载，但残留文件清理失败，请重启后检查"
+	MessageUninstallCanceled    = "卸载已取消"
+	MessageUninstallTimeout     = "卸载超时，请重试"
+	MessageUninstallBusy        = "请先完成或取消当前插件操作"
+	MessageUninstallConflict    = "插件记录已发生变化，请刷新后重试"
+	MessageUninstallUnavailable = "插件卸载暂不可用"
+	MessageUninstallClosed      = "插件管理已关闭，无法卸载"
+	MessageUninstallDamaged     = "插件安装记录或文件形态异常，无法卸载"
+	MessageUninstallUncertain   = "卸载状态尚未确认，请重启后检查"
+	MessageUninstallRecovery    = "插件状态需要恢复，请重启后再卸载"
+	MessageUninstallFailure     = "插件卸载失败"
+)
+
+// UninstallErrorMessage 将卸载错误映射为不包含底层路径的固定中文说明。
+func UninstallErrorMessage(err error) string {
+	if err == nil {
+		return ""
+	}
+
+	message, _, _ := uninstallFailureState(err)
+
+	return message
+}
+
+// uninstallFailureState 优先确认提交点，再区分不确定、待恢复与普通失败。
+// 已提交错误不能被底层取消覆盖；不确定或待恢复错误必须阻断后续写入。
+func uninstallFailureState(err error) (message string, isError, blocked bool) {
+	if commitErr, ok := errors.AsType[*install.CommitError](err); ok && commitErr != nil {
+		if commitErr.Committed {
+			return MessageUninstallFinalize, true, true
+		}
+		if commitErr.State == install.CommitUncertain {
+			return MessageUninstallUncertain, true, true
+		}
+	}
+
+	switch {
+	case errors.Is(err, install.ErrUncertainCommit):
+		return MessageUninstallUncertain, true, true
+	case errors.Is(err, install.ErrNeedsRecovery), errors.Is(err, install.ErrRecovery):
+		return MessageUninstallRecovery, true, true
+	case errors.Is(err, install.ErrStoreClosed):
+		return MessageUninstallClosed, true, false
+	case errors.Is(err, context.DeadlineExceeded):
+		return MessageUninstallTimeout, true, false
+	case errors.Is(err, context.Canceled):
+		return MessageUninstallCanceled, false, false
+	case errors.Is(err, ErrBusy):
+		return MessageUninstallBusy, false, false
+	case errors.Is(err, install.ErrTransactionConflict),
+		errors.Is(err, install.ErrManifestMismatch),
+		errors.Is(err, install.ErrPluginNotInstalled):
+		return MessageUninstallConflict, true, false
+	case errors.Is(err, ErrUnavailable),
+		errors.Is(err, install.ErrUnsupportedPlatform),
+		errors.Is(err, install.ErrInvalidRoot),
+		errors.Is(err, install.ErrStoreLocked),
+		errors.Is(err, install.ErrInvalidPolicy):
+		return MessageUninstallUnavailable, true, false
+	case errors.Is(err, catalog.ErrInvalidRecord),
+		errors.Is(err, install.ErrInvalidMetadata),
+		errors.Is(err, install.ErrUnsafeMetadata),
+		errors.Is(err, install.ErrMetadataLimit):
+		return MessageUninstallDamaged, true, false
+	default:
+		return MessageUninstallFailure, true, false
+	}
+}
+
 // EnabledErrorMessage 将启用状态错误映射为不包含底层路径的固定中文说明。
 func EnabledErrorMessage(err error) string {
 	if err == nil {

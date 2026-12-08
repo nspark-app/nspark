@@ -174,6 +174,28 @@ func TestPluginRunnerOpensEmbeddedAndEscapeExits(t *testing.T) {
 }
 
 // TestPluginRunnerEscapeFromFocusedBody 验证焦点交给插件控件后，Esc 仍由宿主退出。
+// TestPluginRunnerCloseIDClosesOnlyMatchingPlugin 验证卸载前只关闭目标插件会话。
+func TestPluginRunnerCloseIDClosesOnlyMatchingPlugin(t *testing.T) {
+	t.Parallel()
+	h := startRunnerHarness(t, 0, nil)
+	session := h.openAndWait(t)
+
+	h.app.Post(func() { h.runner.CloseID("dev.fixture.other") })
+	h.app.Settle()
+	if !h.surface.Exists("id:fake-plugin") || h.mode.Get() != panelModePlugin {
+		t.Fatal("CloseID for another plugin consumed the running session")
+	}
+
+	h.app.Post(func() { h.runner.CloseID(runnerTestID) })
+	h.app.Settle()
+	requireSessionClosed(t, session)
+	h.surface.WaitForGone("id:fake-plugin", time.Second)
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	if h.mode.Get() != panelModeLauncher {
+		t.Fatalf("mode after CloseID = %q, want launcher", h.mode.Get())
+	}
+}
+
 func TestPluginRunnerEscapeFromFocusedBody(t *testing.T) {
 	h := startRunnerHarness(t, 5*time.Minute, nil)
 	session := newFakePluginSessionNode(core.Input{TestID: "fake-plugin", Label: "插件输入", AutoFocus: true})

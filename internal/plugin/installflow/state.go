@@ -18,6 +18,7 @@ const (
 	Previewing      Phase = "preview"
 	Committing      Phase = "committing"
 	ChangingEnabled Phase = "changing_enabled"
+	Removing        Phase = "removing"
 	Cleaning        Phase = "cleaning"
 	CleanupFailed   Phase = "cleanup_failed"
 	Complete        Phase = "complete"
@@ -69,7 +70,7 @@ func (s State) Clone() State {
 // busy 对应有界后台操作，预览仍允许风险弹层和取消，但不能接收另一包。
 func (s State) Busy() bool {
 	switch s.Phase {
-	case Opening, Preparing, Committing, ChangingEnabled, Cleaning:
+	case Opening, Preparing, Committing, ChangingEnabled, Removing, Cleaning:
 		return true
 	default:
 		return false

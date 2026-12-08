@@ -26,6 +26,7 @@ const (
 	pluginWorkerCommandPrepare
 	pluginWorkerCommandConfirm
 	pluginWorkerCommandSetEnabled
+	pluginWorkerCommandUninstall
 )
 
 // pluginWorkerCommand 是一次非阻塞动作；epoch 用于在用户取消后丢弃尚未开始的命令。
@@ -666,6 +667,8 @@ func (p *Installer) handleCommand(command pluginWorkerCommand, timer *pluginWork
 		p.handleConfirm(ctx, timer)
 	case pluginWorkerCommandSetEnabled:
 		p.handleSetEnabled(ctx, command.expected, command.enabled)
+	case pluginWorkerCommandUninstall:
+		p.handleUninstall(ctx, command.expected)
 	}
 }
 
@@ -678,6 +681,13 @@ func (p *Installer) abortCommand(command pluginWorkerCommand) {
 		p.state.Phase = Idle
 		p.state.EnabledResult = nil
 		p.state.Message = MessageEnabledCanceled
+		p.state.Error = false
+		changed = true
+	}
+	if command.kind == pluginWorkerCommandUninstall {
+		p.state.Phase = Idle
+		p.state.EnabledResult = nil
+		p.state.Message = MessageUninstallCanceled
 		p.state.Error = false
 		changed = true
 	}

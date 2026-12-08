@@ -12,17 +12,20 @@ import (
 // pluginDetailState 只保存右侧详情的导航状态，不持有 Store 或独立安装记录。
 // 每次绘制从最新展示快照取完整记录，动作仍提交用户当时看到的 expected。
 type pluginDetailState struct {
-	selectedID   *core.Signal[string]
-	settingsOpen *core.Signal[bool]
+	selectedID    *core.Signal[string]
+	settingsOpen  *core.Signal[bool]
+	uninstallOpen *core.Signal[bool]
 }
 
 func (s *pluginDetailState) open(id string) {
 	s.settingsOpen.Set(false)
+	s.uninstallOpen.Set(false)
 	s.selectedID.Set(id)
 }
 
 func (s *pluginDetailState) close() {
 	s.settingsOpen.Set(false)
+	s.uninstallOpen.Set(false)
 	s.selectedID.Set("")
 }
 
@@ -47,7 +50,7 @@ func pluginDetailVisible(state installflow.State) bool {
 	}
 	switch state.Phase {
 	case installflow.Idle, installflow.Complete, installflow.ChangingEnabled,
-		installflow.Opening, installflow.Unavailable:
+		installflow.Removing, installflow.Opening, installflow.Unavailable:
 		return true
 	default:
 		return false
@@ -63,7 +66,7 @@ func pluginEnabledLabel(enabled bool) string {
 }
 
 // pluginSettingsDetailView 参考 ZTools 的右侧无遮罩详情：返回、标题、设置下拉及静态信息。
-// 不另开窗口、不读取包内图标/正文、不添加尚未实现的运行或卸载操作。
+// 不另开窗口、不读取包内图标/正文；只提供已接线的启用状态与卸载动作。
 func pluginSettingsDetailView(
 	plugins InstallViewOptions,
 	state installflow.State,
@@ -104,6 +107,7 @@ func pluginDetailBody(
 			},
 			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
 			core.View{Style: core.Style{FlexGrow: 1}},
+			pluginDetailUninstallButton(plugins, state, colors, detail),
 			pluginDetailSettings(plugins, state, colors, record, detail),
 		},
 	}
@@ -158,10 +162,131 @@ func pluginDetailBody(
 		},
 	})
 
+	parts = append(parts, pluginUninstallDialog(colors, plugins, record, detail))
+
 	return core.View{
 		TestID:   "plugin-detail",
 		Style:    core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12, Background: colors.background},
 		Children: parts,
+	}
+}
+
+// pluginDetailActionsAllowed 只允许稳定快照上的记录动作；预览、忙碌或恢复时拒绝。
+func pluginDetailActionsAllowed(state installflow.State) bool {
+	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
+	return stable && !state.Busy() && state.Preview == nil && !state.RecoveryRequired
+}
+
+// pluginDetailUninstallButton 参考 ZTools 的详情工具栏，用危险色文字打开二次确认。
+func pluginDetailUninstallButton(plugins InstallViewOptions, state installflow.State,
+	colors settingsTheme, detail *pluginDetailState,
+) core.Node {
+	allowed := plugins.Uninstall != nil && pluginDetailActionsAllowed(state)
+	style := pluginSettingsSecondaryButtonStyle(colors)
+	style.Color = colors.danger
+
+	return base.Button{
+		TestID:   "plugin-detail-uninstall",
+		Label:    "卸载插件",
+		Style:    style,
+		Disabled: func() bool { return !allowed },
+		OnPress: func(core.PressEvent) {
+			if !allowed {
+				return
+			}
+			// 只打开确认弹层，不在这里提交卸载。
+			detail.uninstallOpen.Set(true)
+		},
+		Children: []core.Node{core.Text{Content: "卸载"}},
+	}
+}
+
+// pluginUninstallDialog 是详情内的卸载二次确认。
+//
+// 不设置 OnConfirm：Return 不会默认卸载。只有危险确认按钮才提交记录；取消、
+// 遮罩和 Esc 只关闭本弹层。插件数据默认保留，不提供尚未接线的数据删除选项。
+func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
+	record catalog.Record, detail *pluginDetailState,
+) core.Node {
+	name := pluginPreviewDisplayName(install.Preview{Manifest: record.Manifest})
+	warning := "卸载会先结束该插件的运行，再移除已安装的插件文件，无法恢复。插件数据目录默认保留。"
+	title := "确认卸载「" + name + "」"
+
+	return base.Dialog{
+		Open: detail.uninstallOpen.Get,
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if !open {
+				detail.uninstallOpen.Set(false)
+			}
+		},
+		TestID:                   "plugin-uninstall-dialog",
+		BackdropTestID:           "plugin-uninstall-backdrop",
+		Role:                     core.RoleAlertDialog,
+		Label:                    "确认卸载本地插件",
+		AccessibilityDescription: warning,
+		BackdropStyle:            core.Style{Background: core.RGBA(0x000000, 0.32)},
+		// 右侧内容从 200 points 处开始；左侧同宽占位让弹层在右侧视口居中。
+		LayerStyle: core.Style{Direction: core.Row},
+		Before: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(SidebarWidth)}},
+		},
+		PopupStyle: core.Style{
+			Direction:    core.Column,
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(pluginSettingsDialogWidth),
+			Padding:      core.All(20),
+			Gap:          14,
+			Background:   colors.card,
+			BorderWidth:  1,
+			BorderColor:  colors.border,
+			CornerRadius: 6,
+		},
+		Children: []core.Node{
+			core.Text{
+				Content: title,
+				Style:   core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold},
+			},
+			core.Text{
+				Content: warning,
+				Style:   core.Style{Color: colors.subtle, FontSize: 13},
+			},
+			core.Text{
+				Content: "本轮没有删除插件数据的选项；卸载后重新安装不会恢复已移除的插件文件。",
+				Style:   core.Style{Color: colors.subtle, FontSize: 13},
+			},
+			core.View{
+				Style: core.Style{
+					Direction:      core.Row,
+					AlignItems:     core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween,
+					Gap:            12,
+					Margin:         core.Edges{Top: 4},
+				},
+				Children: []core.Node{
+					base.Button{
+						TestID:    "plugin-uninstall-cancel",
+						Style:     pluginSettingsSecondaryButtonStyle(colors),
+						AutoFocus: true,
+						OnPress: func(core.PressEvent) {
+							detail.uninstallOpen.Set(false)
+						},
+						Children: []core.Node{core.Text{Content: "取消"}},
+					},
+					base.Button{
+						TestID: "plugin-uninstall-confirm",
+						Style:  pluginSettingsDangerButtonStyle(colors),
+						OnPress: func(core.PressEvent) {
+							// 真实确认按钮才关闭弹层并提交用户看到的完整记录。
+							detail.uninstallOpen.Set(false)
+							if plugins.Uninstall != nil {
+								plugins.Uninstall(record.Clone())
+							}
+						},
+						Children: []core.Node{core.Text{Content: "确认卸载"}},
+					},
+				},
+			},
+		},
 	}
 }
 
@@ -174,9 +299,7 @@ func pluginDetailSettings(
 	record catalog.Record,
 	detail *pluginDetailState,
 ) core.Node {
-	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
-	allowed := plugins.SetEnabled != nil && stable && !state.Busy() &&
-		state.Preview == nil && !state.RecoveryRequired
+	allowed := plugins.SetEnabled != nil && pluginDetailActionsAllowed(state)
 	track := core.Style{
 		Width: core.Pt(34), Height: core.Pt(20), Padding: core.All(2), CornerRadius: 10,
 		Direction: core.Row, AlignItems: core.AlignCenter, Background: colors.border,

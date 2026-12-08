@@ -163,8 +163,9 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			page = NewPageState(view)
 		}
 		detail := &pluginDetailState{
-			selectedID:   page.selectedID,
-			settingsOpen: core.NewSignal(view, false),
+			selectedID:    page.selectedID,
+			settingsOpen:  core.NewSignal(view, false),
+			uninstallOpen: core.NewSignal(view, false),
 		}
 		if settings.Back != nil {
 			// 顶栏每次重挂都会重新登记返回，必须主动转交内层导航而非依赖登记先后。

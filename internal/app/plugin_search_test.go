@@ -119,6 +119,7 @@ func TestPluginSearchIndexEligibleStates(t *testing.T) {
 		{name: "preview", state: installflow.State{Phase: installflow.Previewing}},
 		{name: "committing", state: installflow.State{Phase: installflow.Committing}},
 		{name: "changing enabled", state: installflow.State{Phase: installflow.ChangingEnabled}},
+		{name: "removing", state: installflow.State{Phase: installflow.Removing}},
 		{name: "cleaning", state: installflow.State{Phase: installflow.Cleaning}},
 		{name: "cleanup failed", state: installflow.State{Phase: installflow.CleanupFailed}},
 		{name: "unavailable", state: installflow.State{Phase: installflow.Unavailable}},
@@ -163,6 +164,13 @@ func TestPluginSearchIndexReplacesWholeSnapshot(t *testing.T) {
 		if empty == nil || len(empty.Match(hostTestPluginID)) != 0 {
 			t.Fatal("valid empty or all-disabled snapshot must clear old entries")
 		}
+	}
+	// 卸载完成只发布空记录与固定结果；已确认移除必须清空旧插件发现项。
+	uninstalled := pluginSearchIndex(installflow.State{
+		Phase: installflow.Idle, Message: installflow.MessageUninstalled,
+	})
+	if uninstalled == nil || len(uninstalled.Match(hostTestPluginID)) != 0 {
+		t.Fatal("confirmed uninstall did not clear the plugin discovery index")
 	}
 	if rejected := pluginSearchIndex(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{{}}}); rejected != nil {
 		t.Fatal("invalid snapshot must not replace last-good index")

@@ -117,6 +117,12 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		a.log,
 		showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
+		func(id string) {
+			// 运行器在设置内容之后创建；卸载回调只在其可用时关闭匹配会话。
+			if runner != nil {
+				runner.CloseID(id)
+			}
+		},
 	)
 	key := newLauncherHotkey(cx, func() {
 		if panel != nil {

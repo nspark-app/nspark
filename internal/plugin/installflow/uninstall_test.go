@@ -1,0 +1,234 @@
+package installflow
+
+import (
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+// TestPluginWorkerUninstallRemovesRecordAndKeepsData 验证后台卸载只移除安装记录
+// 与插件文件，并在完成快照中清空记录、保留插件数据。
+func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+
+	dataFile := filepath.Join(dataDir, "plugin-data", record.Manifest.ID, "kept.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("保留"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	revision := installer.Snapshot().Revision
+	if err := installer.Uninstall(record, nil); err != nil {
+		t.Fatalf("Uninstall() error = %v", err)
+	}
+	busy := installer.Snapshot()
+	if busy.Phase != Removing || !busy.Busy() || busy.Message != MessageUninstalling || busy.EnabledResult != nil {
+		t.Fatalf("接收后未立即预留卸载状态：%+v", busy)
+	}
+	state := waitForState(t, installer, "卸载完成", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if state.Error || state.RecoveryRequired || state.Message != MessageUninstalled ||
+		len(state.Records) != 0 || state.EnabledResult != nil || state.Preview != nil {
+		t.Fatalf("卸载完成状态不符：%+v", state)
+	}
+	if _, err := os.Lstat(filepath.Join(dataDir, storeDirname, record.Manifest.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("插件安装目录仍存在或检查失败：%v", err)
+	}
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "保留" {
+		t.Fatalf("插件数据被修改：%q, %v", data, err)
+	}
+}
+
+// TestPluginWorkerUninstallConflictKeepsRecords 验证旧记录不删除当前安装。
+func TestPluginWorkerUninstallConflictKeepsRecords(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+
+	stale := record.Clone()
+	stale.Enabled = !stale.Enabled
+	revision := installer.Snapshot().Revision
+	if err := installer.Uninstall(stale, nil); err != nil {
+		t.Fatalf("Uninstall(stale) error = %v", err)
+	}
+	state := waitForState(t, installer, "卸载冲突", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if !state.Error || state.Message != MessageUninstallConflict ||
+		len(state.Records) != 1 || state.Records[0].Manifest.ID != record.Manifest.ID {
+		t.Fatalf("冲突结果不符：%+v", state)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, storeDirname, record.Manifest.ID)); err != nil {
+		t.Fatalf("冲突卸载移除了插件：%v", err)
+	}
+}
+
+// TestPluginWorkerUninstallClosesSessionOnlyWhenAdmitted 验证关闭会话回调
+// 只在请求成功入队时同步执行一次，被拒绝的请求不结束任何运行会话。
+func TestPluginWorkerUninstallClosesSessionOnlyWhenAdmitted(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+	installer, timer, _, record := newSerialEnabledInstaller(t)
+
+	calls := 0
+	if err := installer.Uninstall(record, func() { calls++ }); err != nil {
+		t.Fatalf("Uninstall() error = %v", err)
+	}
+	if calls != 1 {
+		t.Fatalf("beforeSubmit calls = %d, want 1", calls)
+	}
+	if state := installer.Snapshot(); state.Phase != Removing {
+		t.Fatalf("accepted uninstall phase = %q, want removing", state.Phase)
+	}
+
+	rejected := 0
+	if err := installer.Uninstall(record, func() { rejected++ }); !errors.Is(err, ErrBusy) {
+		t.Fatalf("second Uninstall() = %v, want ErrBusy", err)
+	}
+	if rejected != 0 {
+		t.Fatalf("rejected uninstall called beforeSubmit %d times", rejected)
+	}
+
+	// 释放唯一 worker 后完成已受理的卸载。
+	installer.handleCommand(<-installer.commands, timer)
+}
+
+// TestPluginWorkerUninstallRejectsPreviewAndBusy 验证预览或已预留动作时拒绝卸载。
+func TestPluginWorkerUninstallRejectsPreviewAndBusy(t *testing.T) {
+	t.Parallel()
+	installer, _, record := newEnabledInstaller(t)
+	installer.mu.Lock()
+	installer.pending = false
+	installer.mu.Unlock()
+
+	filename := testPackage(t, t.TempDir(), "preview.nspark", "1.0.0", true)
+	if err := installer.Prepare(filename); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, installer, "预览", func(state State) bool { return state.Phase == Previewing })
+	closed := false
+	if err := installer.Uninstall(record, func() { closed = true }); !errors.Is(err, ErrBusy) {
+		t.Fatalf("预览时 Uninstall() = %v, want ErrBusy", err)
+	}
+	if closed {
+		t.Fatal("preview rejection closed the plugin session")
+	}
+	if err := installer.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	waitForState(t, installer, "取消预览", func(state State) bool {
+		return state.Phase == Idle && state.Preview == nil
+	})
+}
+
+// TestPluginWorkerUninstallAbortedBeforeStart 验证取消代次可以作废尚未开始的命令。
+func TestPluginWorkerUninstallAbortedBeforeStart(t *testing.T) {
+	t.Parallel()
+	installer, timer, dataDir, record := newSerialEnabledInstaller(t)
+
+	if err := installer.Uninstall(record, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := installer.Cancel(); err != nil {
+		t.Fatal(err)
+	}
+	installer.handleCommand(<-installer.commands, timer)
+	state := installer.Snapshot()
+	if state.Phase != Idle || state.Message != MessageUninstallCanceled || state.Error ||
+		len(state.Records) != 1 || state.Records[0].Manifest.ID != record.Manifest.ID {
+		t.Fatalf("取消后状态不符：%+v", state)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, storeDirname, record.Manifest.ID)); err != nil {
+		t.Fatalf("取消卸载移除了插件：%v", err)
+	}
+}
+
+// TestPluginWorkerUninstallRequiresOpenedStore 验证首次刷新前明确不可用。
+func TestPluginWorkerUninstallRequiresOpenedStore(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	installer, _ := newTestInstaller(t, t.Context(), t.TempDir(), testOptions())
+	closed := false
+	if err := installer.Uninstall(recordForTest(t), func() { closed = true }); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("Uninstall() before open = %v, want ErrUnavailable", err)
+	}
+	if closed {
+		t.Fatal("unavailable store closed the plugin session")
+	}
+}
+
+// recordForTest 只构造一条静态记录，不访问磁盘。
+func recordForTest(t *testing.T) catalog.Record {
+	t.Helper()
+	parsed, err := manifest.Parse([]byte(testManifest("1.0.0", false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	directory, err := catalog.VersionDirectory(parsed.ID, parsed.Version, "CCCCCCCCCCCCCCCCCCCCCCCCCC")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return catalog.Record{
+		FormatVersion: catalog.RecordFormatVersion,
+		TransactionID: "CCCCCCCCCCCCCCCCCCCCCCCCCC",
+		Directory:     directory,
+		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "test.nspark"},
+		Manifest:      parsed,
+	}
+}
+
+// TestUninstallFailureStateMessages 固定不受底层路径影响的展示分类。
+func TestUninstallFailureStateMessages(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name    string
+		err     error
+		message string
+		isError bool
+		blocked bool
+	}{
+		{name: "committed", err: &install.CommitError{State: install.CommitPublished, Committed: true,
+			Err: install.ErrCleanup}, message: MessageUninstallFinalize, isError: true, blocked: true},
+		{name: "uncertain", err: &install.CommitError{State: install.CommitUncertain,
+			Err: install.ErrUncertainCommit}, message: MessageUninstallUncertain, isError: true, blocked: true},
+		{name: "needs recovery", err: install.ErrNeedsRecovery,
+			message: MessageUninstallRecovery, isError: true, blocked: true},
+		{name: "closed", err: install.ErrStoreClosed, message: MessageUninstallClosed, isError: true},
+		{name: "cancel", err: context.Canceled, message: MessageUninstallCanceled},
+		{name: "timeout", err: context.DeadlineExceeded, message: MessageUninstallTimeout, isError: true},
+		{name: "conflict", err: install.ErrTransactionConflict,
+			message: MessageUninstallConflict, isError: true},
+		{name: "unavailable", err: install.ErrUnsupportedPlatform,
+			message: MessageUninstallUnavailable, isError: true},
+		{name: "damaged", err: install.ErrInvalidMetadata,
+			message: MessageUninstallDamaged, isError: true},
+		{name: "unknown", err: errors.New("unknown"),
+			message: MessageUninstallFailure, isError: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			message, isError, blocked := uninstallFailureState(tc.err)
+			if message != tc.message || isError != tc.isError || blocked != tc.blocked {
+				t.Fatalf("uninstallFailureState() = %q, %v, %v; want %q, %v, %v",
+					message, isError, blocked, tc.message, tc.isError, tc.blocked)
+			}
+			if got := UninstallErrorMessage(tc.err); got != tc.message {
+				t.Fatalf("UninstallErrorMessage() = %q, want %q", got, tc.message)
+			}
+		})
+	}
+	if got := UninstallErrorMessage(nil); got != "" {
+		t.Fatalf("UninstallErrorMessage(nil) = %q", got)
+	}
+}

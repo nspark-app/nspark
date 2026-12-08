@@ -266,6 +266,8 @@ func pluginSettingsStatusText(state installflow.State) string {
 		return "正在准备插件包…"
 	case installflow.Committing:
 		return "正在登记安装记录…"
+	case installflow.Removing:
+		return "正在卸载插件…"
 	case installflow.Cleaning:
 		return "正在清理临时文件…"
 	case installflow.CleanupFailed:
@@ -336,7 +338,7 @@ func pluginSettingsUnavailableView(colors settingsTheme, message string) core.No
 }
 
 // pluginSettingsRecordsView 展示真实安装记录；点击进入详情，管理动作不堆在列表行。
-// 没有记录时给出导入方向，不绘制尚未接线的运行或卸载按钮。
+// 没有记录时给出导入方向；运行与更新尚未接线，不在列表绘制对应按钮。
 func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record, detail *pluginDetailState) core.Node {
 	children := []core.Node{}
 	if len(records) == 0 {
@@ -506,6 +508,8 @@ func pluginSettingsBusyText(state installflow.State) string {
 		return "正在校验并准备插件包…"
 	case installflow.Committing:
 		return "正在登记安装记录，请稍候…"
+	case installflow.Removing:
+		return "正在卸载插件，请稍候…"
 	case installflow.Cleaning:
 		return "正在清理临时文件…"
 	default:

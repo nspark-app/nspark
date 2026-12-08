@@ -91,6 +91,7 @@ type pluginRunner struct {
 	view *core.Scope
 	// 以下字段只在图线程读写。
 	generation      uint64
+	currentID       string
 	session         pluginSession
 	node            core.Node
 	cancel          context.CancelFunc
@@ -163,6 +164,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			r.invalidate()
 			r.generation++
 			generation := r.generation
+			r.currentID = id
 			ctx, cancel := context.WithCancel(r.cx.Context())
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
@@ -266,6 +268,14 @@ func (r *pluginRunner) sessionClosed(generation uint64, session pluginSession) {
 	}
 }
 
+// CloseID 在卸载移除文件前关闭匹配插件的会话；其他插件不受影响。
+func (r *pluginRunner) CloseID(id string) {
+	if r == nil || id == "" || r.currentID != id {
+		return
+	}
+	r.Exit()
+}
+
 // Exit 关闭当前会话并回到搜索模式；Esc、结束运行和隐藏超时共用。
 func (r *pluginRunner) Exit() {
 	if r == nil {
@@ -296,6 +306,7 @@ func (r *pluginRunner) Close() {
 // invalidate 使在途完成失效并释放当前会话；只由图线程调用。
 func (r *pluginRunner) invalidate() {
 	r.generation++
+	r.currentID = ""
 	if r.openStop != nil {
 		r.openStop()
 		r.openStop = nil

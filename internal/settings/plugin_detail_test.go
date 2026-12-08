@@ -46,16 +46,20 @@ type detailTestRequest struct {
 
 // detailTestHarness 将请求与结果分开，证明 UI 不自行乐观更新状态。
 type detailTestHarness struct {
-	app      *nsgotest.App
-	surface  *nsgotest.Surface
-	state    *core.Signal[*installflow.State]
-	scope    *core.Scope
-	requests chan detailTestRequest
+	app        *nsgotest.App
+	surface    *nsgotest.Surface
+	state      *core.Signal[*installflow.State]
+	scope      *core.Scope
+	requests   chan detailTestRequest
+	uninstalls chan catalog.Record
 }
 
 func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 	t.Helper()
-	h := &detailTestHarness{requests: make(chan detailTestRequest, 4)}
+	h := &detailTestHarness{
+		requests:   make(chan detailTestRequest, 4),
+		uninstalls: make(chan catalog.Record, 4),
+	}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		h.scope = cx
 		h.state = core.NewSignal(cx, &installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record.Clone()}})
@@ -66,6 +70,9 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 				State: func() installflow.State { return h.state.Get().Clone() },
 				SetEnabled: func(expected catalog.Record, enabled bool) {
 					h.requests <- detailTestRequest{expected: expected, enabled: enabled}
+				},
+				Uninstall: func(expected catalog.Record) {
+					h.uninstalls <- expected.Clone()
 				},
 			},
 		}))
@@ -164,6 +171,9 @@ func TestPluginDetailKeepsContentWhileChangingOrRecovery(t *testing.T) {
 			if !control.Props.Disabled || !control.Props.Checked {
 				t.Fatal("busy or recovery switch did not preserve confirmed value and reject further input")
 			}
+			if uninstall := h.surface.Find("id:plugin-detail-uninstall"); !uninstall.Props.Disabled {
+				t.Fatal("busy or recovery detail allowed uninstall")
+			}
 			h.surface.Key("Escape")
 			if !h.surface.Exists("id:plugin-detail") {
 				t.Fatal("Escape on the settings dropdown left the detail")
@@ -175,6 +185,65 @@ func TestPluginDetailKeepsContentWhileChangingOrRecovery(t *testing.T) {
 		t.Fatalf("busy/recovery view submitted an action: %+v", request)
 	default:
 	}
+	select {
+	case request := <-h.uninstalls:
+		t.Fatalf("busy/recovery view submitted an uninstall: %+v", request)
+	default:
+	}
+}
+
+// TestPluginDetailUninstallRequiresConfirmation 验证卸载只在危险确认按钮后提交，
+// 取消或 Esc 只关闭弹层，后台发布空记录后详情回到插件列表。
+func TestPluginDetailUninstallRequiresConfirmation(t *testing.T) {
+	record := detailTestRecord(t, true)
+	h := startDetailTest(t, record)
+
+	h.surface.Press("id:plugin-detail-uninstall")
+	h.surface.WaitFor("id:plugin-uninstall-dialog", time.Second)
+	select {
+	case request := <-h.uninstalls:
+		t.Fatalf("opening the dialog submitted uninstall: %+v", request)
+	default:
+	}
+
+	// Esc 只关闭弹层，不离开详情，也不提交卸载。
+	h.surface.Key("Escape")
+	h.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
+	h.surface.Find("id:plugin-detail")
+
+	h.surface.Press("id:plugin-detail-uninstall")
+	h.surface.WaitFor("id:plugin-uninstall-dialog", time.Second)
+	h.surface.Press("id:plugin-uninstall-cancel")
+	h.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
+	select {
+	case request := <-h.uninstalls:
+		t.Fatalf("cancel submitted uninstall: %+v", request)
+	default:
+	}
+
+	h.surface.Press("id:plugin-detail-uninstall")
+	h.surface.WaitFor("id:plugin-uninstall-dialog", time.Second)
+	h.surface.Press("id:plugin-uninstall-confirm")
+	h.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
+	select {
+	case request := <-h.uninstalls:
+		if !reflect.DeepEqual(request, record) {
+			t.Fatalf("uninstall request = %+v, want %+v", request, record)
+		}
+		request.Manifest.Capabilities[0] = "changed-by-caller"
+	default:
+		t.Fatal("confirm did not submit uninstall")
+	}
+
+	// 只有后台确认的移除才清空详情；状态文本来自发布快照。
+	h.publish(installflow.State{
+		Phase: installflow.Idle, Message: installflow.MessageUninstalled,
+	})
+	if h.surface.Exists("id:plugin-detail") {
+		t.Fatal("confirmed uninstall kept the removed detail")
+	}
+	h.surface.Find("id:plugin-list")
+	h.surface.Find("id:plugin-status >> text:" + installflow.MessageUninstalled)
 }
 
 func TestPluginDetailEscapeAndThemePreserveSelection(t *testing.T) {

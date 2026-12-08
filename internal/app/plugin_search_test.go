@@ -455,9 +455,9 @@ func TestPluginSearchStartupAndLateApplicationScan(t *testing.T) {
 	panel.Type("id:launcher-query", "禁用示例")
 	panel.WaitFor("id:launcher-empty", time.Second)
 	panel.Key("Escape")
-	if panel.Exists("role:option 时间工具") {
-		t.Fatal("blocked plugin was recorded as recently opened")
-	}
+	// 点击已启用插件即成功发起运行并进入最近使用；正文随后报错不撤销记录。
+	// 禁用记录仍不参与搜索，这里确认清空查询后可再次从最近使用打开该插件。
+	panel.WaitFor("role:option 时间工具", time.Second)
 	panel.Type("id:launcher-query", "Editor")
 	panel.Key("Enter")
 	select {

@@ -21,6 +21,9 @@ import (
 const (
 	// pluginOpenTimeout 限制一次已安装入口的读取与沙箱创建，超时后不展示半启动内容。
 	pluginOpenTimeout = 10 * time.Second
+	// pluginBodyHeight 给内嵌正文一个确定高度；FitContent 面板不会从 flex/滚动
+	// 根节点推导尺寸，未限高时插件正文会收缩为零高。
+	pluginBodyHeight = launcher.PanelMaxHeight - launcher.HeaderHeight
 
 	// 以下固定文案不包含脚本错误文本、插件路径或运行时细节。
 	pluginMessageLoading    = "正在启动插件…"
@@ -153,30 +156,34 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 		return errPluginNotRunnable
 	}
 
-	r.cx.Batch(func() {
-		r.invalidate()
-		r.generation++
-		generation := r.generation
-		ctx, cancel := context.WithCancel(r.cx.Context())
-		r.cancel = cancel
-		r.title.Set(record.Manifest.Name)
-		r.message.Set("")
-		r.phase.Set(pluginPhaseLoading)
-		r.mode.Set(panelModePlugin)
-		r.openStop = r.cx.AfterFunc(pluginOpenTimeout, func() {
-			if r.generation != generation || r.phase.GetUntracked() != pluginPhaseLoading {
-				return
-			}
-			r.cx.Batch(func() {
-				r.invalidate()
-				r.phase.Set(pluginPhaseFailed)
-				r.message.Set(pluginMessageTimeout)
+	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
+	// 使生命周期 context 和加载期限归属应用级 owner，不随结果列表重建被取消。
+	r.cx.Run(func() {
+		r.cx.Batch(func() {
+			r.invalidate()
+			r.generation++
+			generation := r.generation
+			ctx, cancel := context.WithCancel(r.cx.Context())
+			r.cancel = cancel
+			r.title.Set(record.Manifest.Name)
+			r.message.Set("")
+			r.phase.Set(pluginPhaseLoading)
+			r.mode.Set(panelModePlugin)
+			r.openStop = r.cx.AfterFunc(pluginOpenTimeout, func() {
+				if r.generation != generation || r.phase.GetUntracked() != pluginPhaseLoading {
+					return
+				}
+				r.cx.Batch(func() {
+					r.invalidate()
+					r.phase.Set(pluginPhaseFailed)
+					r.message.Set(pluginMessageTimeout)
+				})
 			})
+			go func() {
+				session, err := r.open(ctx, id, record.TransactionID)
+				r.cx.Post(func() { r.opened(generation, session, err) })
+			}()
 		})
-		go func() {
-			session, err := r.open(ctx, id, record.TransactionID)
-			r.cx.Post(func() { r.opened(generation, session, err) })
-		}()
 	})
 
 	return nil
@@ -360,7 +367,11 @@ func (r *pluginRunner) Content() *launcher.Content {
 			return nil
 		}
 		return &launcher.Content{
-			Title: r.title.Get(), Body: r.node,
+			Title: r.title.Get(),
+			Body: core.View{
+				Style:    core.Style{Height: core.Pt(pluginBodyHeight)},
+				Children: []core.Node{r.node},
+			},
 			Back: r.Exit, End: r.Exit, FocusBack: false, Actions: r.actions(),
 		}
 	case pluginPhaseFailed, pluginPhaseStopped:

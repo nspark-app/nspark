@@ -149,6 +149,41 @@ mount(() => <Text testID="plugin-counter" onPress={() => n.set(n() + 1)}>{String
 	}
 }
 
+// TestSessionSandboxUIModule 验证宿主注册了 nsgo/ui，插件可导入原生 UI 组件并交互。
+func TestSessionSandboxUIModule(t *testing.T) {
+	code := compileSessionSource(t, `import { mount, signal, Text, View } from "nsgo";
+import { Button } from "nsgo/ui";
+const count = signal(0);
+mount(() => (
+	<View>
+		<Text testID="plugin-ui-value">{String(count())}</Text>
+		<Button testID="plugin-ui-add" text="增加" onPress={() => count.set(count() + 1)} />
+	</View>
+));`)
+	store, record, _ := sessionFixture(t, code, nil)
+	s := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := s.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitFor("id:plugin-ui-value", time.Second)
+	if got := app.Find("id:plugin-ui-value").Text; got != "0" {
+		t.Fatalf("value before press = %q", got)
+	}
+	app.Press("id:plugin-ui-add")
+	if got := app.Find("id:plugin-ui-value").Text; got != "1" {
+		t.Fatalf("value after press = %q", got)
+	}
+	if state := s.State(); state.Phase != PhaseRunning || state.Err != nil {
+		t.Fatalf("running state = %+v", state)
+	}
+	s.Close()
+	app.WaitUntil(time.Second, func() bool { return sessionDone(s) })
+}
+
 // TestSessionScriptFailures 验证加载与事件错误只销毁当前正文，可在同一宿主继续挂载。
 func TestSessionScriptFailures(t *testing.T) {
 	cases := []struct {

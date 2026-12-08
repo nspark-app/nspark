@@ -219,7 +219,10 @@ func (s *Session) Mount(cx *core.Scope) (core.Node, error) {
 	s.state.Phase = PhaseStarting
 	s.mu.Unlock()
 
-	owner := cx.Child()
+	// Child 默认归当前运行 owner，可能继承调用方所在的另一棵 tree；切换到
+	// 传入的视图 scope，确保正文 owner 与宿主视图处于同一棵树。
+	var owner *core.Scope
+	cx.Run(func() { owner = cx.Child() })
 	// Cleanup 在子树全部释放后完成确认；Holder 负责真正移除原生节点。
 	owner.Run(func() { owner.Cleanup(s.finish) })
 	holder := core.NewHolder(owner, func(body *core.Scope) core.Node {

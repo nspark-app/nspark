@@ -44,6 +44,18 @@ type HotkeyOptions struct {
 	BeginRecording func() func()
 }
 
+// LaunchAtLoginOptions 传递宿主“开机启动”系统设置的状态和动作。
+// 开关只显示系统查询确认的状态，不在页面内乐观翻转；nil 动作表示宿主未提供该能力。
+type LaunchAtLoginOptions struct {
+	Value   func() bool
+	Known   func() bool
+	Busy    func() bool
+	Problem func() string
+	Change  func(bool)
+	// Refresh 请求宿主重读系统实际状态；页面显示期间可能再次调用。
+	Refresh func()
+}
+
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
 // Import 使用内容首次创建的稳定 Scope，不能绑定到主题重绘的短命 Scope。
 type InstallViewOptions struct {
@@ -62,9 +74,10 @@ type InstallViewOptions struct {
 // Options 由应用注入分组信号和安装动作；本包不反向依赖应用组合层。
 // Section 属于应用作用域时，文件接收入口可切换已展示的设置分组。
 type Options struct {
-	Section *core.Signal[string]
-	Hotkey  HotkeyOptions
-	Plugins InstallViewOptions
+	Section       *core.Signal[string]
+	Hotkey        HotkeyOptions
+	LaunchAtLogin LaunchAtLoginOptions
+	Plugins       InstallViewOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
 	// OnDispose 由宿主管理视图转移及唯一设置会话的结束；nil 沿用销毁即取消。

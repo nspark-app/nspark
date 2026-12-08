@@ -344,7 +344,7 @@ func TestHotkeyRecordingPhysicalRelease(t *testing.T) {
 	started, ended := 0, 0
 	// NSGo 0.5.0 的物理键步骤属于 App，不属于多窗口 Surface；用独立根正文测试真实事件。
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
-		return hotkeySettingsPage(cx, HotkeyOptions{
+		return generalSettingsPage(cx, Options{Hotkey: HotkeyOptions{
 			Value:  func() string { return DefaultHotkey },
 			Status: func() core.HotKeyState { return core.HotKeyRegistered },
 			Change: func(key string) { requests = append(requests, key) },
@@ -352,7 +352,7 @@ func TestHotkeyRecordingPhysicalRelease(t *testing.T) {
 				started++
 				return func() { ended++ }
 			},
-		}, nil, settingsColorsFor(false))
+		}}, settingsColorsFor(false))
 	}, testDesktopEnvironment(), nsgotest.Size(800, 556))
 	app.Press("id:app-settings-hotkey")
 	app.KeyDown("ctrl")

@@ -263,7 +263,7 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 	case SectionGeneral:
 		// 独立页面 Scope 保留按键节点；局部反馈不重跑外层 Dynamic，离页则取消录入。
 		content = core.Func(func(scope *core.Scope) core.Node {
-			return hotkeySettingsPage(scope, settings.Hotkey, settings.Visible, colors)
+			return generalSettingsPage(scope, settings, colors)
 		})
 	case SectionPlugins:
 		content = pluginSettingsPage(window, settings, colors, riskOpen, detail)

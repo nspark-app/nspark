@@ -113,7 +113,9 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			panel.Toggle()
 		}
 	})
+	login := newLoginItem(cx)
 	settings.Hotkey = key.options()
+	settings.LaunchAtLogin = login.options()
 	showHotkeySettings := func() {
 		settings.Section.Set(settingsview.SectionGeneral)
 		showSettings()

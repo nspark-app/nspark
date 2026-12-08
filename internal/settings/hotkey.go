@@ -363,10 +363,10 @@ func (r *hotkeyRecorder) request(key string) {
 	r.options.Change(key)
 }
 
-// hotkeySettingsPage 沿用 ZTools 的基础设置行、录入框和右侧快捷设置菜单。
+// generalSettingsPage 沿用 ZTools 的通用页布局，承载基础设置中的呼出快捷键与开机启动。
 // 页面作为独立 Func 挂载，局部按键及注册反馈不订阅外层设置 Dynamic。
-func hotkeySettingsPage(scope *core.Scope, options HotkeyOptions, visible func() bool, colors settingsTheme) core.Node {
-	r := newHotkeyRecorder(scope, options, visible)
+func generalSettingsPage(scope *core.Scope, settings Options, colors settingsTheme) core.Node {
+	r := newHotkeyRecorder(scope, settings.Hotkey, settings.Visible)
 	return core.View{
 		TestID: "app-settings-general",
 		Style:  core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)},
@@ -398,6 +398,7 @@ func hotkeySettingsPage(scope *core.Scope, options HotkeyOptions, visible func()
 						TestID: "app-settings-hotkey-status", ContentFunc: r.statusText,
 						Style: core.Style{Color: colors.subtle, FontSize: 12},
 					},
+					launchAtLoginRow(scope, settings.LaunchAtLogin, colors),
 				},
 			},
 			core.Dynamic(func(*core.Scope) core.Node {

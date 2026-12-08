@@ -32,6 +32,18 @@ func (h *BackHandler) Handle() bool {
 	return h != nil && h.handler != nil && h.handler()
 }
 
+// HotkeyOptions 传递宿主全局唤起快捷键的显示和更新动作；注册生命周期仍由应用拥有。
+type HotkeyOptions struct {
+	Value  func() string
+	Status func() core.HotKeyState
+	Notice func() string
+	Busy   func() bool
+	Change func(string)
+	// BeginRecording 暂停宿主自己的呼出键，返回幂等恢复回调；nil 表示不能开始。
+	// 不监听或拦截第三方已占用的组合，也不保证系统会把这些按键交给录入控件。
+	BeginRecording func() func()
+}
+
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
 // Import 使用内容首次创建的稳定 Scope，不能绑定到主题重绘的短命 Scope。
 type InstallViewOptions struct {
@@ -51,6 +63,7 @@ type InstallViewOptions struct {
 // Section 属于应用作用域时，文件接收入口可切换已展示的设置分组。
 type Options struct {
 	Section *core.Signal[string]
+	Hotkey  HotkeyOptions
 	Plugins InstallViewOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
@@ -62,4 +75,7 @@ type Options struct {
 	Back *BackHandler
 	// Size 返回正文可用大小；nil 使用设计尺寸。只约束正文，顶部栏由宿主绘制。
 	Size func() core.Size
+	// Visible 由宿主报告正文是否仍显示；Holder 脱离时只取消快捷键录入，不结束插件预览。
+	// nil 沿用当前窗口可见性；分离后需使用独立窗口的可见状态，不能继续依赖主面板模式。
+	Visible func() bool
 }

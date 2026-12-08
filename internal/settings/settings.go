@@ -1,4 +1,4 @@
-// Package settings 提供宿主设置视图与外观持久化，不拥有插件安装事务。
+// Package settings 提供宿主设置视图与偏好持久化，不拥有插件安装事务或全局快捷键。
 package settings
 
 import (
@@ -30,6 +30,8 @@ const (
 // 设置分组标识。插件分组的应用作用域 Section 由组合根注入，
 // 文件交付会先把 Section 切到 plugins 再打开窗口。
 const (
+	// SectionGeneral 标识通用设置分组，当前提供全局呼出快捷键设置。
+	SectionGeneral = "general"
 	// SectionAppearance 标识外观设置分组。
 	SectionAppearance = "appearance"
 	// SectionPlugins 标识本地插件安装管理分组。
@@ -256,9 +258,17 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 		size = settings.Size()
 	}
 
-	content := appearanceSettingsPage(view, cx, colors, selected, saveErr, settings)
-	if section.Get() == SectionPlugins {
+	var content core.Node
+	switch section.Get() {
+	case SectionGeneral:
+		// 独立页面 Scope 保留按键节点；局部反馈不重跑外层 Dynamic，离页则取消录入。
+		content = core.Func(func(scope *core.Scope) core.Node {
+			return hotkeySettingsPage(scope, settings.Hotkey, settings.Visible, colors)
+		})
+	case SectionPlugins:
 		content = pluginSettingsPage(window, settings, colors, riskOpen, detail)
+	default:
+		content = appearanceSettingsPage(view, cx, colors, selected, saveErr, settings)
 	}
 
 	return core.View{
@@ -301,6 +311,7 @@ func settingsSidebar(colors settingsTheme, section *core.Signal[string], setting
 				Content: "设置",
 				Style:   core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold},
 			},
+			settingsNavButton(colors, section, settings, SectionGeneral, "通用", "app-settings-nav-general"),
 			settingsNavButton(colors, section, settings, SectionAppearance, "外观", "app-settings-nav-appearance"),
 			settingsNavButton(colors, section, settings, SectionPlugins, "插件", "app-settings-nav-plugins"),
 			core.View{Style: core.Style{FlexGrow: 1}},

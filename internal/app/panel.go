@@ -21,6 +21,10 @@ func (a *Application) panelContent(
 	panel func() *mainPanel,
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
+		// Holder 暂离树不等于销毁；宿主模式让快捷键录入及时归还暂停责任。
+		settings.Visible = func() bool {
+			return mode.Get() == panelModeSettings && panel().Visible()
+		}
 		settings.Size = func() core.Size {
 			size := core.Size{Width: launcher.PanelWidth, Height: settingsview.Height}
 			area := view.Env().Display().VisibleFrame.Size
@@ -134,6 +138,9 @@ func settingsPanelActions(
 							Children: []core.Node{core.Text{Content: "分离窗口"},
 								core.Text{Content: "Ctrl+D", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}}
 					}},
+					base.MenuItem{TestID: "panel-action-general", Style: itemStyle,
+						OnSelect: func() { chooseSection(settingsview.SectionGeneral) },
+						Children: []core.Node{core.Text{Content: "通用设置"}}},
 					base.MenuItem{TestID: "panel-action-appearance", Style: itemStyle,
 						OnSelect: func() { chooseSection(settingsview.SectionAppearance) },
 						Children: []core.Node{core.Text{Content: "外观设置"}}},

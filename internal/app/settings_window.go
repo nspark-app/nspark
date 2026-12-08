@@ -67,6 +67,8 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 		TitleBar: desktop.TitleBarHidden, TitleBarHeight: launcher.HeaderHeight,
 		Constraints: desktop.WindowConstraints{MinWidth: 600, MinHeight: 360},
 	}, func(view *core.Scope) core.Node {
+		// 分离后的正文可见性由自身窗口报告，不再跟随主面板的搜索模式。
+		options.Visible = desktop.CurrentWindow(view).Visible
 		view.Cleanup(session.dispose)
 		view.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, end)
 		view.OnBackPress(options.Back.Handle)

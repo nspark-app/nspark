@@ -23,7 +23,6 @@ import (
 
 const (
 	appName       = "NSpark"
-	hotkey        = "alt+space"
 	appSettingsID = "nspark:settings"
 
 	panelModeLauncher = "launcher"
@@ -109,6 +108,16 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
 	)
+	key := newLauncherHotkey(cx, func() {
+		if panel != nil {
+			panel.Toggle()
+		}
+	})
+	settings.Hotkey = key.options()
+	showHotkeySettings := func() {
+		settings.Section.Set(settingsview.SectionGeneral)
+		showSettings()
+	}
 
 	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
 	brand := core.MustParseSVG(brandSVG)
@@ -120,7 +129,6 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		panel.Hide()
 	})
 
-	key := desktop.RegisterHotKey(cx, hotkey, panel.Toggle)
 	desktop.NewTray(cx, desktop.TrayOptions{
 		Title: appName, Tooltip: appName, OnClick: panel.Focus,
 		View: func(*core.Scope) core.Node {
@@ -131,12 +139,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 				{Label: "打开 NSpark", OnSelect: panel.Focus},
 				{Label: settingsview.Title, OnSelect: showSettings},
 			}
-			switch key.State() {
-			case desktop.HotKeyTaken:
-				items = append(items, desktop.MenuItem{Label: "Alt+Space 已被占用", Disabled: true})
-			case desktop.HotKeyUnsupported:
-				items = append(items, desktop.MenuItem{Label: "无法注册 Alt+Space", Disabled: true})
+			if status := key.trayStatus(); status != "" {
+				items = append(items, desktop.MenuItem{Label: status, Disabled: true})
 			}
+			items = append(items, desktop.MenuItem{Label: "修改呼出快捷键", OnSelect: showHotkeySettings})
 			return append(items, desktop.MenuItem{Separator: true}, desktop.MenuItem{Label: "退出 NSpark", OnSelect: cx.Quit})
 		},
 	})

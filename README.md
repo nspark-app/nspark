@@ -16,7 +16,7 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 搜索支持名称、别名和离线拼音。输入 `设置`、`shezhi` 或 `shez`，可找到系统设置、远程设置、高级显示设置和 NSpark 设置。NSpark 设置也能从托盘打开，可选择跟随系统、浅色或深色主题，偏好保存在本机；内置设置始终只有一个实例，分离后再次打开会聚焦原窗口。
 
-启动器使用带描边和阴影的图标网格，默认展示两行，可展开查看更多结果。←/→ 和 Tab/Shift+Tab 逐项循环，↑/↓ 在行间移动并尽量保列。按 Enter 或点击打开。Esc 先清空搜索，再隐藏面板；关闭面板也只隐藏，不退出。隐藏会清空查询，重新唤起时显示本次运行中成功打开过的最近使用。默认用 Alt+Space 唤起；如果快捷键被占用，托盘菜单会提示。
+启动器使用带描边和阴影的图标网格，默认展示两行，可展开查看更多结果。←/→ 和 Tab/Shift+Tab 逐项循环，↑/↓ 在行间移动并尽量保列。按 Enter 或点击打开。Esc 先清空搜索，再隐藏面板；关闭面板也只隐藏，不退出。隐藏会清空查询，重新唤起时显示本次运行中成功打开过的最近使用。默认用 Alt+Space 唤起，可在“设置 → 通用”修改；如果快捷键被占用，托盘菜单会提示，并提供“修改呼出快捷键”和备用打开入口。
 
 开始菜单应用先按名称参与搜索，再在后台补充从本机提取的实际应用图标。提取不了时使用随应用打包的 [nsgo-iconify](https://github.com/ayangweb/nsgo-iconify) 通用图标；系统设置也使用内置图标。拼音索引基于 [Unicode Unihan 主读音数据](internal/search/NOTICE)，不要求联网，不做短语多音字消歧。
 
@@ -27,6 +27,16 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 - 在内嵌设置按 `Ctrl+D`，或选择顶部菜单的“分离窗口”，创建带任务栏入口的唯一普通设置窗口，主面板返回搜索。再次打开设置只聚焦这个窗口；关闭后才允许重新创建。
 - 分离通过显式页面状态重挂实现：保留分组、插件详情选择和应用级后台预览，不跨窗口迁移 Holder、菜单、风险确认弹层、焦点或滚动位置。此能力只针对内置设置，不表示第三方插件运行会话已支持分离。
 - 独立窗口支持系统标题栏控件与缩放，关闭、`Ctrl+Q` 或菜单“结束运行”会结束唯一设置会话并清理其预览，但不会退出宿主；返回搜索、失焦隐藏、分离或保存主题不会结束会话。
+
+## 呼出快捷键
+
+设置“通用 → 基础”的呼出快捷键行参考 ZTools，点击录入框后输入组合，主键释放时提交；右侧快捷设置提供 Alt+Space、Ctrl+Space 和恢复默认。
+
+- 支持 NSGo 0.5.0 Windows 实际可注册的键名格式：修饰键组合或独立 F1–F24。Esc 取消录入，Tab/Shift+Tab 取消后继续导航；不支持双击修饰键、多步序列或裸普通键。格式合法不表示未被系统或其他应用占用。
+- 录入期间暂停 NSpark 自己的呼出键，避免组合先被全局注册截获；不监听或拦截第三方键盘。候选优先按物理 Code 匹配释放，主 Enter 与小键盘 Enter 不能互相提交。Windows 在提交边界核对自身窗口的实际键盘焦点，拒绝换焦时的合成 KeyUp；仅在录入期间每 100 毫秒检查焦点，补足尚无候选时的取消。取消、失焦、隐藏、离开通用分组或结束正文会归还暂停责任并停止检查，分离设置和主题重建不会转移全局注册的应用级所有权。
+- 只有候选收到平台 `Registered` 状态且 KV 接受写入后，界面才发布新配置；重复请求在变更完成前被拒绝。注册拒绝、3 秒超时或保存失败保留原配置，并重新注册原键；恢复也可能冲突或超时，此时明确提示通过托盘重新设置。当前绑定迟到注册成功会清除自己的不可用告警，保留历史候选失败原因，不保存已超时候选。
+- NSGo 会重新登记整组快捷键，因此更新及恢复**不是无间隙的原子替换**。成功替换后旧组合释放；失败后保存值不变不代表原键已恢复可用，须查看当前状态。
+- 偏好保存在应用私有 KV；缺失、读取失败或不支持的保存值回到 Alt+Space。恢复默认删除该键。NSGo 文件后端异步落盘，接口接受不等于已验证即时落盘或异常退出后的重启恢复。
 
 ## 本地插件安装预览与确认
 
@@ -158,7 +168,7 @@ go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plug
 
 ```powershell
 nsgo test -target windows ./internal/launcher
-nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestSettingsSingleton|TestSettingsDetach|TestNativeDetachedSettings|TestPluginInstall|TestPluginSearch|TestPluginEnabled' ./internal/app
+nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestLauncherKeyBinding|TestLauncherHotkey|TestSettingsSingleton|TestSettingsDetach|TestNativeDetachedSettings|TestPluginInstall|TestPluginSearch|TestPluginEnabled' ./internal/app
 nsgo test -target windows ./internal/settings
 ```
 
@@ -179,6 +189,39 @@ try {
 ```
 
 如已有 `-tags`，应将 `integration` 合并到原标签中而不是用重复选项覆盖。该测试路径不是正式应用中的运行命令，也不证明 WebView、媒体资源或日志隔离已经完成。
+
+快捷键另有 Windows 原生集成测试，以仓库自制的短命辅助进程占用、探测并释放测试组合，不关闭其他应用或读取实际用户配置：
+
+```powershell
+$previousGoFlags = $env:GOFLAGS
+try {
+    $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
+    nsgo test -target windows -run '^TestNativeLauncherHotkeyExternalConflictAndReplacement$' ./internal/app
+} finally {
+    $env:GOFLAGS = $previousGoFlags
+}
+```
+
+普通 `go test -tags integration` 会跳过这个需要原生后端的用例；测试组合若已有第三方占用也会明确跳过。该用例验证真实系统注册、冲突后恢复、成功替换及组合释放，不模拟物理按键；设置录入的原生用例验证控件 KeyDown/KeyUp 与取消路径，不代表第三方截获、完整重启落盘或多屏/DPI 验收。
+
+另有 `TestNativeHotkeyRecordingWindowFocusLoss` 验证同应用两窗口实际换焦：候选按住时的合成释放不能提交，尚未按键或仅按住修饰键时也会取消并归还暂停责任。运行前需允许本次测试窗口切换键盘焦点；只操作测试自己创建的窗口，不强制激活其他应用：
+
+```powershell
+$previousGoFlags = $env:GOFLAGS
+$previousForeground = $env:NSPARK_TEST_FOREGROUND
+try {
+    $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
+    $env:NSPARK_TEST_FOREGROUND = '1'
+    nsgo test -target windows -run '^TestNativeHotkeyRecordingWindowFocusLoss$' ./internal/settings
+} finally {
+    $env:GOFLAGS = $previousGoFlags
+    $env:NSPARK_TEST_FOREGROUND = $previousForeground
+}
+```
+
+该用例使用本线程 Win32 键盘焦点，不以非激活面板是否成为全局前台窗口作断言；原生测试的应用定时器仍由手动时钟推进。
+
+2026-12-08 的隔离正式应用验收已目视核对通用设置页、录入后的 `Ctrl+Alt+K` 状态及进程重启后的恢复页面；本次数据目录中的 KV 文件保存了该组合，重启后平台注册状态仍为 `Registered`。录入使用 NSGo 本机自动化，不代表物理系统热键唤起、即时同步落盘、任意异常退出恢复或多屏/DPI 验收。
 
 原生模型断言与截图分别核对：本轮查看的独立设置缩放截图已显示设置正文，但插件详情、风险提示与安装完成截图仍只显示启动器搜索栏，与通过的节点断言不一致。这几张截图不能作为对应页面的视觉验收证据；差异原因尚未定位，不宣称原生重绘问题已修复或全面验收。
 

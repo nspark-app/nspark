@@ -4,6 +4,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"math"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -93,6 +94,25 @@ func TestParseValid(t *testing.T) {
 		m := parseValid(t, minimalManifestJSON)
 		if m.Description != "" || m.Icon != "" || m.Keywords != nil || m.Capabilities != nil {
 			t.Fatalf("optional fields should be empty: %+v", m)
+		}
+	})
+
+	t.Run("explicit empty arrays match omitted fields", func(t *testing.T) {
+		t.Parallel()
+
+		// 安装记录以 omitempty 落盘；显式空数组必须与省略字段解析一致，
+		// 否则重开安装根会把合法版本误判为清单篡改。
+		omitted := parseValid(t, minimalManifestJSON)
+		explicit := parseValid(t, strings.Replace(minimalManifestJSON,
+			`"version": "0.1.0",`,
+			`"version": "0.1.0",
+  "keywords": [],
+  "capabilities": [],`, 1))
+		if explicit.Keywords != nil || explicit.Capabilities != nil {
+			t.Fatalf("explicit empty arrays should be nil: %+v", explicit)
+		}
+		if !reflect.DeepEqual(omitted, explicit) {
+			t.Fatalf("explicit empty arrays differ from omitted fields: %+v vs %+v", explicit, omitted)
 		}
 	})
 

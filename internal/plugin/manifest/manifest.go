@@ -185,6 +185,15 @@ func Parse(data []byte) (Manifest, error) {
 	if err := validateSemantics(m); err != nil {
 		return Manifest{}, err
 	}
+	// 显式空数组与省略字段语义相同，统一折叠为 nil。
+	// 安装记录中的清单以 omitempty 落盘，重读后为空切片差异会让恢复校验
+	// 把合法版本误判为清单篡改，阻止整个安装根打开。
+	if len(m.Keywords) == 0 {
+		m.Keywords = nil
+	}
+	if len(m.Capabilities) == 0 {
+		m.Capabilities = nil
+	}
 
 	return m, nil
 }

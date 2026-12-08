@@ -320,6 +320,39 @@ func TestStoreFirstInstall(t *testing.T) {
 	}
 }
 
+// TestStoreReopenAcceptsExplicitEmptyManifestArrays 确认落盘清单中的空数组
+// 不会在重开时被误判为记录篡改。
+func TestStoreReopenAcceptsExplicitEmptyManifestArrays(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sourceDir := t.TempDir()
+
+	store := openStore(t, root)
+	manifestData := strings.Replace(storeManifest("1.0.0"),
+		`"capabilities": ["clipboard.read"]`, `"capabilities": [], "keywords": []`, 1)
+	filename := writePackage(t, sourceDir, "empty-arrays.nspark",
+		zipEntry{name: "manifest.json", data: []byte(manifestData)},
+		zipEntry{name: "bundle.js", data: []byte("console.log('empty');")},
+		zipEntry{name: "assets/icon.png", data: []byte("PNG")},
+	)
+	result := mustCommit(t, store, mustPrepare(t, store, filename), "")
+	if err := store.Close(); err != nil {
+		t.Fatalf("Store.Close() error = %v", err)
+	}
+
+	reopened := openStore(t, root)
+	defer func() {
+		if err := reopened.Close(); err != nil {
+			t.Errorf("reopened Close() error = %v", err)
+		}
+	}()
+	got, ok := reopened.Lookup(storeTestID)
+	if !ok || got.TransactionID != result.Record.TransactionID {
+		t.Fatalf("Lookup() after reopen = %+v, %v", got, ok)
+	}
+}
+
 func TestStoreUpdatePreservesEnabledAndOldVersion(t *testing.T) {
 	t.Parallel()
 

@@ -24,8 +24,8 @@ const (
 	PanelOuterMaxHeight core.Points = PanelMaxHeight + 2*PanelShadowInset
 	// openFailedMessage 是打开失败时的固定提示，不包含错误详情或路径。
 	openFailedMessage = "打开失败，请稍后重试"
-	// pluginNotRunnableMessage 区分静态发现与尚未接入的插件运行。
-	pluginNotRunnableMessage = "插件运行尚未接入"
+	// pluginUnavailableMessage 表示条目已不在可运行的已启用快照中。
+	pluginUnavailableMessage = "插件不可用，请稍后重试"
 )
 
 // Options 是启动器视图所需的入口数据与宿主回调。
@@ -50,7 +50,8 @@ type Options struct {
 	SearchMode func() bool
 }
 
-// Content 是主面板当前展示的正文及其顶部导航，不表示第三方插件已经运行。
+// Content 是主面板当前展示的正文及其顶部导航；正文可以由宿主嵌入，
+// 也可以来自已启用的插件会话，启动器本身不拥有这些资源。
 // Body 可使用宿主稳定 Scope 中的 Holder，返回搜索不会销毁正文状态。
 type Content struct {
 	Title string
@@ -62,6 +63,8 @@ type Content struct {
 	End       func()
 	// Detach 请求宿主将当前内容分离；nil 时不注册该快捷键。
 	Detach func()
+	// FocusBack 让顶部返回按钮在正文挂载时取得焦点；插件运行正文应交给插件控件。
+	FocusBack bool
 }
 
 // state 保存启动器视图运行期间的可变状态。
@@ -368,7 +371,7 @@ func (s *state) open(entry search.Entry) {
 			// 固定文案避免把错误对象中的路径等细节展示给用户。
 			message := openFailedMessage
 			if entry.Kind == search.Plugin {
-				message = pluginNotRunnableMessage
+				message = pluginUnavailableMessage
 			}
 			s.errMsg.Set(message)
 			return

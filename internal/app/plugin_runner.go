@@ -1,0 +1,436 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"strings"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/nspark-dev/nspark/internal/launcher"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
+	"github.com/nspark-dev/nspark/internal/search"
+)
+
+const (
+	// pluginOpenTimeout 限制一次已安装入口的读取与沙箱创建，超时后不展示半启动内容。
+	pluginOpenTimeout = 10 * time.Second
+	// pluginRecoveryDefault 是失焦隐藏后保留内嵌会话的默认恢复期。
+	// 恢复期 0 表示隐藏后立即关闭；进程退出不恢复。用户可配置项尚未接入。
+	pluginRecoveryDefault = 5 * time.Minute
+
+	// 以下固定文案不包含脚本错误文本、插件路径或运行时细节。
+	pluginMessageLoading    = "正在启动插件…"
+	pluginMessageOpenFailed = "插件启动失败，请返回搜索重试。"
+	pluginMessageTimeout    = "插件启动超时，已结束。"
+	pluginMessageCrashed    = "插件运行出错，已结束。"
+	pluginMessageStopped    = "插件已结束运行。"
+)
+
+// pluginPhase 是宿主侧的内嵌正文状态，不向插件或搜索暴露。
+type pluginPhase uint8
+
+const (
+	pluginPhaseIdle pluginPhase = iota
+	pluginPhaseLoading
+	pluginPhaseRunning
+	pluginPhaseFailed
+	pluginPhaseStopped
+)
+
+// pluginSession 只暴露宿主正文挂载、关闭与诊断所需的会话能力。
+// 真实会话由 runtime.Session 提供；测试可以注入不执行代码的假实现。
+type pluginSession interface {
+	Mount(*core.Scope) (core.Node, error)
+	Close()
+	Done() <-chan struct{}
+	State() pluginruntime.State
+}
+
+// pluginSessionOpener 在后台读取固定已安装版本并建立会话。
+// 实现必须在返回后继续遵守 ctx 的取消，调用方不会在成功时立即取消它。
+type pluginSessionOpener func(ctx context.Context, id, transactionID string) (pluginSession, error)
+
+// pluginRunnerOptions 组装内嵌会话所需的应用依赖。
+// Recovery 必须由调用方显式给出；0 表示失焦隐藏后立即关闭。
+type pluginRunnerOptions struct {
+	Open     pluginSessionOpener
+	Lookup   func(id string) (catalog.Record, bool)
+	Mode     *core.Signal[string]
+	Brand    *core.SVG
+	Log      *slog.Logger
+	Recovery time.Duration
+	// Visible 返回主面板真实可见状态；nil 时在 Bind 后读取宿主窗口。
+	Visible func() bool
+}
+
+// pluginRunner 管理主面板内唯一的内嵌插件会话。
+//
+// 所有公开方法只在图线程调用；后台只负责读取与创建会话，并通过 Scope.Post
+// 交回结果。代次令牌丢弃晚到的完成，隐藏期限使用图定时器，不轮询可见性。
+type pluginRunner struct {
+	cx       *core.Scope
+	open     pluginSessionOpener
+	lookup   func(string) (catalog.Record, bool)
+	mode     *core.Signal[string]
+	brand    *core.SVG
+	log      *slog.Logger
+	recovery time.Duration
+	visible  func() bool
+
+	phase   *core.Signal[pluginPhase]
+	title   *core.Signal[string]
+	message *core.Signal[string]
+
+	view *core.Scope
+	// 以下字段只在图线程读写。
+	generation      uint64
+	session         pluginSession
+	node            core.Node
+	cancel          context.CancelFunc
+	openStop        func() bool
+	recoverStop     func() bool
+	visibilityKnown bool
+	lastVisible     bool
+}
+
+// newPluginRunner 创建会话状态；构造阶段不读取安装目录，也不挂载正文。
+func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner {
+	recovery := max(options.Recovery, 0)
+
+	return &pluginRunner{
+		cx: cx, open: options.Open, lookup: options.Lookup, mode: options.Mode,
+		brand: options.Brand, log: options.Log, recovery: recovery, visible: options.Visible,
+		phase:   core.NewSignal(cx, pluginPhaseIdle),
+		title:   core.NewSignal(cx, ""),
+		message: core.NewSignal(cx, ""),
+	}
+}
+
+// Bind 绑定主面板视图作用域，并开始跟踪宿主窗口的隐藏与恢复。
+// 必须在图线程调用一次；应用退出、视图销毁时 effect 与期限一并停止。
+func (r *pluginRunner) Bind(view *core.Scope) {
+	if r == nil || view == nil || r.view != nil || view.Disposed() {
+		return
+	}
+	r.view = view
+	if r.visible == nil {
+		window := desktop.CurrentWindow(view)
+		r.visible = window.Visible
+	}
+	visible := r.visible
+	view.Effect(func() {
+		current := visible()
+		if !r.visibilityKnown {
+			r.visibilityKnown = true
+			r.lastVisible = current
+			return
+		}
+		if current == r.lastVisible {
+			return
+		}
+		r.lastVisible = current
+		if current {
+			r.stopRecovery()
+			return
+		}
+		r.hidden()
+	})
+}
+
+// Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
+func (r *pluginRunner) Open(entry search.Entry) error {
+	if r == nil || r.open == nil {
+		return errPluginNotRunnable
+	}
+	id := strings.TrimPrefix(entry.ID, "plugin:")
+	if id == "" || id == entry.ID {
+		return errors.New("app: unknown plugin entry")
+	}
+	record, ok := r.lookup(id)
+	if !ok || !record.Enabled {
+		return errPluginNotRunnable
+	}
+
+	r.cx.Batch(func() {
+		r.invalidate()
+		r.generation++
+		generation := r.generation
+		ctx, cancel := context.WithCancel(r.cx.Context())
+		r.cancel = cancel
+		r.title.Set(record.Manifest.Name)
+		r.message.Set("")
+		r.phase.Set(pluginPhaseLoading)
+		r.mode.Set(panelModePlugin)
+		r.openStop = r.cx.AfterFunc(pluginOpenTimeout, func() {
+			if r.generation != generation || r.phase.GetUntracked() != pluginPhaseLoading {
+				return
+			}
+			r.cx.Batch(func() {
+				r.invalidate()
+				r.phase.Set(pluginPhaseFailed)
+				r.message.Set(pluginMessageTimeout)
+			})
+		})
+		go func() {
+			session, err := r.open(ctx, id, record.TransactionID)
+			r.cx.Post(func() { r.opened(generation, session, err) })
+		}()
+	})
+
+	return nil
+}
+
+// opened 在图线程接住后台读取结果；过期代次的会话立即释放，不进入正文。
+func (r *pluginRunner) opened(generation uint64, session pluginSession, err error) {
+	if generation != r.generation {
+		if session != nil {
+			session.Close()
+		}
+		return
+	}
+	if r.openStop != nil {
+		r.openStop()
+		r.openStop = nil
+	}
+	if err != nil || session == nil {
+		if session != nil {
+			session.Close()
+		}
+		r.cx.Batch(func() {
+			r.invalidate()
+			r.phase.Set(pluginPhaseFailed)
+			r.message.Set(pluginMessageOpenFailed)
+		})
+		return
+	}
+
+	node, mountErr := session.Mount(r.view)
+	if mountErr != nil {
+		session.Close()
+		r.cx.Batch(func() {
+			r.invalidate()
+			r.phase.Set(pluginPhaseFailed)
+			r.message.Set(pluginMessageOpenFailed)
+		})
+		return
+	}
+	r.session = session
+	r.node = node
+	r.phase.Set(pluginPhaseRunning)
+	// 插件会话自行结束（脚本错误或内部关闭）时只更新宿主正文，不终止启动器。
+	go func() {
+		<-session.Done()
+		r.cx.Post(func() { r.sessionClosed(generation, session) })
+	}()
+	// tsx 会 Confine 插件作用域，插件自身不能抢焦点；宿主在正文布局后交接焦点。
+	r.cx.RequestAnimationFrame(func(time.Time) {
+		if generation != r.generation || r.phase.GetUntracked() != pluginPhaseRunning ||
+			r.view == nil || r.view.Disposed() {
+			return
+		}
+		core.MoveFocus(r.view, core.FocusDirNext, false)
+	})
+}
+
+// sessionClosed 收敛插件内部结束；状态错误只用于区分固定文案，不展示原文。
+func (r *pluginRunner) sessionClosed(generation uint64, session pluginSession) {
+	if generation != r.generation || r.session != session {
+		return
+	}
+	state := session.State()
+	r.session = nil
+	r.node = nil
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+	if state.Err != nil {
+		r.phase.Set(pluginPhaseFailed)
+		r.message.Set(pluginMessageCrashed)
+	} else {
+		r.phase.Set(pluginPhaseStopped)
+		r.message.Set(pluginMessageStopped)
+	}
+	// 隐藏期间崩溃或结束时没有可恢复会话，按失败提示的隐藏规则立即回到搜索。
+	if !r.lastVisible {
+		r.hidden()
+	}
+}
+
+// Exit 关闭当前会话并回到搜索模式；Esc、结束运行和隐藏超时共用。
+func (r *pluginRunner) Exit() {
+	if r == nil {
+		return
+	}
+	r.cx.Batch(func() {
+		r.invalidate()
+		r.phase.Set(pluginPhaseIdle)
+		r.title.Set("")
+		r.message.Set("")
+		r.mode.Set(panelModeLauncher)
+	})
+}
+
+// Close 在应用退出时释放会话与在途读取，不改变窗口或模式。
+func (r *pluginRunner) Close() {
+	if r == nil {
+		return
+	}
+	r.cx.Batch(func() {
+		r.invalidate()
+		r.phase.Set(pluginPhaseIdle)
+		r.title.Set("")
+		r.message.Set("")
+	})
+}
+
+// invalidate 使在途完成失效并释放当前会话；只由图线程调用。
+func (r *pluginRunner) invalidate() {
+	r.generation++
+	if r.openStop != nil {
+		r.openStop()
+		r.openStop = nil
+	}
+	r.stopRecovery()
+	if r.cancel != nil {
+		r.cancel()
+		r.cancel = nil
+	}
+	if r.session != nil {
+		session := r.session
+		r.session = nil
+		session.Close()
+	}
+	r.node = nil
+}
+
+// hidden 在窗口隐藏后启动恢复期；失败/结束提示没有会话，直接回到搜索。
+func (r *pluginRunner) hidden() {
+	if r.phase.GetUntracked() == pluginPhaseIdle || r.mode.GetUntracked() != panelModePlugin {
+		return
+	}
+	if r.session == nil && r.phase.GetUntracked() != pluginPhaseLoading {
+		r.Exit()
+		return
+	}
+	if r.recovery <= 0 {
+		r.Exit()
+		return
+	}
+	if r.recoverStop != nil {
+		return
+	}
+	r.recoverStop = r.cx.AfterFunc(r.recovery, func() {
+		r.recoverStop = nil
+		if r.mode.GetUntracked() != panelModePlugin || r.lastVisible {
+			return
+		}
+		r.Exit()
+	})
+}
+
+// stopRecovery 取消尚未到期的恢复期限；没有期限时不做任何事。
+func (r *pluginRunner) stopRecovery() {
+	if r.recoverStop != nil {
+		r.recoverStop()
+		r.recoverStop = nil
+	}
+}
+
+// Content 返回当前插件正文；idle 或缺失会话时返回 nil，由宿主保持搜索模式。
+func (r *pluginRunner) Content() *launcher.Content {
+	if r == nil {
+		return nil
+	}
+	switch r.phase.Get() {
+	case pluginPhaseLoading:
+		return &launcher.Content{
+			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-loading", pluginMessageLoading, false),
+			Back: r.Exit, End: r.Exit, FocusBack: true, Actions: r.actions(),
+		}
+	case pluginPhaseRunning:
+		if r.node == nil {
+			return nil
+		}
+		return &launcher.Content{
+			Title: r.title.Get(), Body: r.node,
+			Back: r.Exit, End: r.Exit, FocusBack: false, Actions: r.actions(),
+		}
+	case pluginPhaseFailed, pluginPhaseStopped:
+		alert := r.phase.Get() == pluginPhaseFailed
+		return &launcher.Content{
+			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-error", r.message.Get(), alert),
+			Back: r.Exit, End: r.Exit, FocusBack: true, Actions: r.actions(),
+		}
+	default:
+		return nil
+	}
+}
+
+// pluginNotice 是加载与结束状态的固定提示，不携带脚本错误或本地路径。
+func pluginNotice(testID, message string, alert bool) core.Node {
+	role := core.RoleNone
+	if alert {
+		role = core.RoleAlert
+	}
+	return core.View{
+		TestID: testID, Role: role,
+		Style: core.Style{Direction: core.Column, Padding: core.All(32), Gap: 12},
+		Children: []core.Node{
+			core.Text{Content: message, Style: core.Style{FontSize: 14}},
+			core.Text{Content: "按 Esc 返回搜索", Style: core.Style{FontSize: 12}},
+		},
+	}
+}
+
+// actions 提供与设置正文一致的品牌与上下文菜单，只暴露结束运行。
+func (r *pluginRunner) actions() core.Node {
+	if r.brand == nil {
+		return nil
+	}
+	brand := r.brand
+
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		dark := cx.Env().Dark()
+		text, background, border, hover := core.RGB(0x2D2A2A), core.RGB(0xF9F1F0), core.RGB(0xD8CAC7), core.RGB(0xF1E9E8)
+		if dark {
+			text, background, border, hover = core.RGB(0xF3EDEC), core.RGB(0x262120), core.RGB(0x4A403E), core.RGB(0x37302F)
+		}
+		itemStyle := core.Style{
+			Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter,
+			Padding: core.Symmetric(0, 12), CornerRadius: 4, FontSize: 13, Color: text,
+			Hover: &core.Style{Background: hover}, Focus: &core.Style{Background: hover},
+		}
+
+		return core.View{
+			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+			Children: []core.Node{base.Menu{
+				TestID: "plugin-panel-actions", Label: "插件操作", Align: core.AlignEnd, Offset: 4,
+				Style: core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
+					CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}},
+				PopupStyle: core.Style{Width: core.Pt(208), Background: background, BorderWidth: 1,
+					BorderColor: border, CornerRadius: 6, Padding: core.All(4)},
+				Trigger: core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
+					Children: []core.Node{
+						core.Text{TestID: "plugin-panel-more", Content: "⋮",
+							Style: core.Style{Color: text, FontSize: 22}},
+						core.SVGView{TestID: "plugin-panel-icon", SVG: brand,
+							Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
+					},
+				},
+				Children: []core.Node{
+					base.MenuItem{TestID: "plugin-action-exit", Style: itemStyle, OnSelect: r.Exit,
+						Children: []core.Node{core.Text{Content: "结束运行"},
+							core.Text{Content: "Esc", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}},
+				},
+			}},
+		}
+	})
+}

@@ -19,9 +19,11 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -109,7 +111,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 		showSettings := func() { showPanelMode(h.panel, mode, panelModeSettings) }
 		showLauncher := func() { showPanelMode(h.panel, mode, panelModeLauncher) }
 		h.search = core.NewSignal(cx, search.NewIndex(nil))
-		h.settings, h.receive, h.startup = pluginSettingsOptions(t.Context(), cx, installflow.Options{
+		options := installflow.Options{
 			Policy: installflow.DefaultPolicy(),
 			OpenStore: func(ctx context.Context, dataDir string) (*install.Store, error) {
 				// 即使被替换的测试根，也检查 NSGo 注入了真实且隔离的 DataDir。
@@ -130,12 +132,34 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 				}
 				return store, err
 			},
-		}, nil, showSettings, func(idx *search.Index) { h.search.Set(idx) })
+		}
+		var installer *installflow.Installer
+		h.settings, h.receive, h.startup, installer = pluginSettingsOptions(
+			t.Context(), cx, options, nil, showSettings, func(idx *search.Index) { h.search.Set(idx) })
 		brand := core.MustParseSVG(brandSVG)
+		// 与正式组合根相同地接入真实运行会话；夹具 bundle 故意抛错。
+		runner := newPluginRunner(cx, pluginRunnerOptions{
+			Open: func(ctx context.Context, id, transactionID string) (pluginSession, error) {
+				return pluginruntime.New(ctx, installer, id, transactionID, pluginruntime.Options{
+					ManifestBytes: options.Policy.ManifestBytes,
+					BundleBytes:   options.Policy.Limits.FileBytes,
+				})
+			},
+			Lookup: func(id string) (catalog.Record, bool) {
+				for _, record := range installer.Snapshot().Records {
+					if record.Manifest.ID == id {
+						return record.Clone(), true
+					}
+				}
+				return catalog.Record{}, false
+			},
+			Mode: mode, Brand: brand, Recovery: pluginRecoveryDefault,
+		})
 		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
-			h.search.Get, brand, mode, h.settings, showSettings, showLauncher,
+			h.search.Get, brand, mode, h.settings, runner, showSettings, showLauncher,
 			func() *mainPanel { return h.panel },
 		))
+		runner.Bind(h.panel.view)
 		// 与正式宿主一致：窗口关闭只隐藏，只有正文结束或应用退出才销毁。
 		h.panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()

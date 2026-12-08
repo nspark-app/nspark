@@ -44,7 +44,7 @@ func startSettingsWindowHarness(t *testing.T) *settingsWindowHarness {
 		index := search.NewIndex(nil)
 		h.main = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
-			options, showSettings, showLauncher,
+			options, nil, showSettings, showLauncher,
 			func() *mainPanel { return h.main },
 		))
 		h.main.OnClosing(cx, func(e *desktop.WindowClosing) {

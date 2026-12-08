@@ -10,11 +10,11 @@ import (
 	"github.com/nspark-dev/nspark/internal/search"
 )
 
-// errPluginNotRunnable 阻断静态插件搜索条目进入平台打开器或运行会话。
+// errPluginNotRunnable 表示启动器无法为该插件条目建立内嵌运行会话。
 var errPluginNotRunnable = errors.New("app: plugin runtime is not connected")
 
 // pluginSearchEntries 将经过目录校验的已安装快照转换为纯静态搜索条目。
-// Enabled 只控制静态发现，不授予能力或允许运行；不读取安装目录中的 entry/icon。
+// Enabled 同时是静态发现和内嵌运行的门槛，但不授予能力；不读取安装目录中的 entry/icon。
 func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 	validated := catalog.New()
 	if err := validated.Replace(records); err != nil {

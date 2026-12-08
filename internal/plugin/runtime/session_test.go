@@ -273,8 +273,8 @@ func TestNewRejectsInvalidInputs(t *testing.T) {
 		t.Fatalf("New(nil context) = %v, %v", s, err)
 	}
 	s, err = New(t.Context(), nil, sessionTestID, sessionTestTransaction, sessionOptions())
-	if s != nil || !errors.Is(err, install.ErrStoreClosed) {
-		t.Fatalf("New(nil Store) = %v, %v", s, err)
+	if s != nil || !errors.Is(err, ErrInvalidReader) {
+		t.Fatalf("New(nil reader) = %v, %v", s, err)
 	}
 	store, record, _ := sessionFixture(t, "not even JavaScript", nil)
 	s, err = New(t.Context(), store, sessionTestID, sessionTestTransaction, Options{})

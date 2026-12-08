@@ -152,7 +152,7 @@ func pluginDetailBody(
 			},
 			core.Text{
 				TestID:  "plugin-detail-runtime-note",
-				Content: "启用仅让插件参与搜索，不授予能力，也不会运行插件。插件运行尚未接入。",
+				Content: "启用后插件会出现在搜索，并可点击在内嵌面板运行。运行不授予能力，没有 Host API 或插件持久化；只应启用可信来源的插件。",
 				Style:   core.Style{Color: colors.subtle, FontSize: 12},
 			},
 		},

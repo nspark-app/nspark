@@ -427,8 +427,9 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail
 				},
 				Children: []core.Node{
 					core.Text{
-						TestID:  "plugin-record-status-" + record.Manifest.ID,
-						Content: pluginEnabledLabel(record.Enabled) + " · 未运行",
+						TestID: "plugin-record-status-" + record.Manifest.ID,
+						// 只有安装记录状态；面板内是否正在运行由运行会话单独决定。
+						Content: pluginEnabledLabel(record.Enabled),
 						Style:   core.Style{Color: colors.subtle, FontSize: 11},
 					},
 				},

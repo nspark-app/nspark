@@ -50,7 +50,7 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 
 		h.surface.Press("id:plugin-install-done")
 		h.surface.WaitFor("id:plugin-list", 3*time.Second)
-		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已禁用 · 未运行" {
+		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已禁用" {
 			t.Fatalf("新安装列表状态 = %q", got)
 		}
 		panelID := h.surface.Config().ID
@@ -95,9 +95,12 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		h.surface.Type("id:launcher-query", hostTestPluginID)
 		h.surface.WaitFor("id:launcher-results >> role:option "+enabled.Manifest.Name, time.Second)
 		h.surface.Press("id:launcher-results >> role:option " + enabled.Manifest.Name)
-		h.surface.WaitFor("id:launcher-error >> text:插件运行尚未接入", time.Second)
+		// 正式运行入口执行隔离夹具中的 throw 入口，只显示固定错误提示。
+		h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
 		checkPluginEnabledPanelIdentity(t, h, panelID)
 		assertPluginEnabledRecords(t, h, store, []catalog.Record{enabled})
+		h.surface.Key("Escape")
+		h.surface.WaitFor("id:launcher-query", time.Second)
 		h.surface.Press("id:launcher-brand")
 		assertPluginEnabledDetail(t, h, enabled)
 		if !reflect.DeepEqual(h.state(t), stable) {
@@ -129,7 +132,7 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		h.surface.Key("Escape")
 		h.surface.WaitFor("id:plugin-list", time.Second)
 		if h.surface.Exists("id:plugin-detail") ||
-			h.surface.Find("id:plugin-record-status-"+hostTestPluginID).Text != "已启用 · 未运行" {
+			h.surface.Find("id:plugin-record-status-"+hostTestPluginID).Text != "已启用" {
 			t.Fatal("详情 Escape 未仅返回正确的已启用列表")
 		}
 		h.surface.Key("Escape")
@@ -156,7 +159,7 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		h.surface.Key("Escape")
 		h.surface.Press("id:plugin-detail-back")
 		h.surface.WaitFor("id:plugin-list", time.Second)
-		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已禁用 · 未运行" {
+		if got := h.surface.Find("id:plugin-record-status-" + hostTestPluginID).Text; got != "已禁用" {
 			t.Fatalf("禁用后的列表状态 = %q", got)
 		}
 		checkPanel("详情返回列表")
@@ -289,7 +292,7 @@ func TestPluginEnabledDamagedEntryKeepsLastGoodSearch(t *testing.T) {
 	h.surface.Press("id:plugin-detail-back")
 	h.surface.WaitFor("id:plugin-list", time.Second)
 	for _, record := range []catalog.Record{disabled, survivor} {
-		if got := h.surface.Find("id:plugin-record-status-" + record.Manifest.ID).Text; got != "已禁用 · 未运行" {
+		if got := h.surface.Find("id:plugin-record-status-" + record.Manifest.ID).Text; got != "已禁用" {
 			t.Fatalf("损坏版本列表状态 = %q", got)
 		}
 	}
@@ -323,7 +326,8 @@ func TestPluginEnabledSearchNeverCallsPlatformOpener(t *testing.T) {
 	panel.Type("id:launcher-query", hostTestPluginID)
 	panel.WaitFor("id:launcher-results >> role:option "+record.Manifest.Name, 3*time.Second)
 	panel.Press("id:launcher-results >> role:option " + record.Manifest.Name)
-	panel.WaitFor("id:launcher-error >> text:插件运行尚未接入", time.Second)
+	// 已接入的真实会话执行 throw 夹具后收敛为固定错误正文，不进入平台打开器。
+	panel.WaitFor("id:plugin-runtime-error", 3*time.Second)
 	select {
 	case entry := <-opened:
 		t.Fatalf("插件搜索结果进入平台打开器：%+v", entry)
@@ -587,7 +591,7 @@ func assertPluginEnabledDetail(t *testing.T, h *hostInstallHarness, record catal
 			t.Fatalf("详情 %s = %q，期望 %q", field.id, got, field.text)
 		}
 	}
-	if note := h.surface.Find("id:plugin-detail-runtime-note").Text; !strings.Contains(note, "插件运行尚未接入") {
+	if note := h.surface.Find("id:plugin-detail-runtime-note").Text; !strings.Contains(note, "只应启用可信来源的插件") {
 		t.Fatalf("详情运行边界说明 = %q", note)
 	}
 }

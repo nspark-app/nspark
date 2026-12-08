@@ -4,6 +4,7 @@ package main
 import (
 	"context"
 	"errors"
+	"log"
 	"log/slog"
 	"os"
 	"os/signal"
@@ -17,7 +18,10 @@ func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
 
-	// 本轮只安装登记无能力包；Host 标记不代表插件运行或授权接口已实现。
+	// 沙箱插件的 console 日志由 NSGo 直接写入标准日志；入口层截断并限速。
+	log.SetOutput(newJSLogWriter(os.Stderr))
+
+	// 仍只支持无能力包内嵌运行；Host 标记不代表公开 Host API 或用户授权已经实现。
 	a := app.New(windows.SettingsEntries(), windows.Applications, windows.ApplicationIcons, windows.Open, slog.Default(),
 		installflow.Options{
 			Policy:    installflow.DefaultPolicy(),

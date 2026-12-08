@@ -1,8 +1,11 @@
 // Package runtime 为已安装的 .nspark bundle 提供宿主内部的原生 TSX 会话。
 //
-// 当前只接收已启用、固定事务且不声明能力的版本，不提供启用、授权、搜索、
-// Host API、持久化或窗口入口。进程内运行与 capability 约束不是 OS 沙箱。
-// NSGo 默认媒体 asset、WebView、字体和日志边界尚未收紧，禁止据此开放真实包入口。
+// 只接收已启用、固定事务且不声明能力的版本；不提供启用、授权、Host API、
+// 持久化或独立窗口。进程内运行与空 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
+// 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
+// 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
+// 按产品 D-30 接受这些残余风险，只运行用户信任的插件，不据此声称可安全执行
+// 任意不可信包，也不把本包描述为 OS 级隔离。
 package runtime
 
 import (
@@ -31,7 +34,16 @@ var (
 	ErrAlreadyMounted = errors.New("plugin runtime: session is already mounted")
 	// ErrClosed 表示会话已关闭或正在关闭，不可重新挂载。
 	ErrClosed = errors.New("plugin runtime: session is closed")
+	// ErrInvalidReader 表示调用方没有提供可读取固定已安装版本的入口。
+	ErrInvalidReader = errors.New("plugin runtime: a bundle reader is required")
 )
+
+// BundleReader 只读转交已安装版本的加载；*install.Store 与应用安装器均可满足。
+// 运行时不接受调用方自造的 Bundle、Record 或源码，也不持有 Store 的写入口。
+type BundleReader interface {
+	ReadBundle(ctx context.Context, id, expectedTransactionID string,
+		policy install.BundlePolicy) (install.Bundle, error)
+}
 
 const maxErrorSnapshotBytes = 4096
 
@@ -120,17 +132,20 @@ type Session struct {
 // ctx 同时约束读取及随后会话的整个存活期，调用方不可在读取后立即取消它。
 //
 // 只允许内部安装兼容标记 1、NSGo 0.5.0 和空能力；标记 1 不是公开 Host API。
-// 所有输入均经 Store.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
+// 所有输入均经 BundleReader.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
 func New(
 	ctx context.Context,
-	store *install.Store,
+	reader BundleReader,
 	id, expectedTransactionID string,
 	options Options,
 ) (*Session, error) {
 	if ctx == nil {
 		return nil, ErrInvalidContext
 	}
-	bundle, err := store.ReadBundle(ctx, id, expectedTransactionID, install.BundlePolicy{
+	if reader == nil {
+		return nil, ErrInvalidReader
+	}
+	bundle, err := reader.ReadBundle(ctx, id, expectedTransactionID, install.BundlePolicy{
 		ManifestBytes: options.ManifestBytes,
 		BundleBytes:   options.BundleBytes,
 		Host: manifest.Host{

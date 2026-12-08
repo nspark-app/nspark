@@ -345,6 +345,23 @@ func (p *Installer) Snapshot() State {
 	return p.state.Clone()
 }
 
+// ReadBundle 在安装器仍持有 Store 时只读转交固定版本的加载，不执行包内容。
+//
+// 它不隐式打开安装根：首次列表刷新尚未完成或安装器已关闭时明确不可用。
+// Store 的串行令牌保证与提交、恢复和关闭互斥；并发 Close 只会得到关闭错误。
+func (p *Installer) ReadBundle(ctx context.Context, id, expectedTransactionID string,
+	policy install.BundlePolicy,
+) (install.Bundle, error) {
+	p.mu.Lock()
+	store, closed := p.store, p.closed
+	p.mu.Unlock()
+	if closed || store == nil {
+		return install.Bundle{}, ErrUnavailable
+	}
+
+	return store.ReadBundle(ctx, id, expectedTransactionID, policy)
+}
+
 // Close 取消后台工作、等待 worker 退出并返回实际清理错误。
 // 首次观察到退出结果时如实返回错误；后续调用可串行重试仍持有的 Session。
 // Store 的句柄关闭错误不自动重试，也不会因 Session 后续释放而被抹去。

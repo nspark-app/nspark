@@ -105,7 +105,8 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 		index := search.NewIndex(entries)
 		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			h.scope = view
-			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil, func() bool { return true })(view)
+			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil,
+				func() bool { return true }, nil)(view)
 		})
 		panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()

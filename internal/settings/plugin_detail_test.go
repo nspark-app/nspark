@@ -137,7 +137,7 @@ func testPluginDetailRequestsExactState(t *testing.T, enabled bool) {
 	}
 	h.surface.Press("id:plugin-detail-back")
 	h.surface.Find("id:plugin-list")
-	if h.surface.Find("id:plugin-record-status-"+detailTestID).Text != pluginEnabledLabel(target.Enabled)+" · 未运行" {
+	if h.surface.Find("id:plugin-record-status-"+detailTestID).Text != pluginEnabledLabel(target.Enabled) {
 		t.Fatal("list status differs from detail result")
 	}
 }

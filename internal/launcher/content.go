@@ -21,7 +21,7 @@ func (s *state) contentBar(colors palette, content *Content) core.Node {
 		},
 		Children: []core.Node{
 			base.Button{
-				TestID: "panel-content-back", Label: "返回搜索", AutoFocus: true,
+				TestID: "panel-content-back", Label: "返回搜索", AutoFocus: content.FocusBack,
 				Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 				Style: core.Style{
 					Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter,

@@ -16,7 +16,9 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/nspark-dev/nspark/internal/launcher"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -27,6 +29,7 @@ const (
 
 	panelModeLauncher = "launcher"
 	panelModeSettings = "settings"
+	panelModePlugin   = "plugin"
 )
 
 //go:embed brand.svg
@@ -98,9 +101,16 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 	mode := core.NewSignal(cx, panelModeLauncher)
 	var panel *mainPanel
-	showSettings := func() { showPanelMode(panel, mode, panelModeSettings) }
+	var runner *pluginRunner
+	// 进入设置前释放内嵌会话：正文被替换后不应继续占用插件运行时。
+	showSettings := func() {
+		if runner != nil {
+			runner.Exit()
+		}
+		showPanelMode(panel, mode, panelModeSettings)
+	}
 	showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
-	settings, receivePackages, startupRefresh := pluginSettingsOptions(
+	settings, receivePackages, startupRefresh, installer := pluginSettingsOptions(
 		ctx,
 		cx,
 		a.pluginInstall,
@@ -127,10 +137,30 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		showSettings()
 	}
 
-	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置只占正文。
+	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置与插件只占正文。
 	brand := core.MustParseSVG(brandSVG)
-	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, showSettings, showLauncher,
+	runner = newPluginRunner(cx, pluginRunnerOptions{
+		// 读取与建会话复用安装器的只读转交，不在图线程访问安装目录。
+		Open: func(ctx context.Context, id, transactionID string) (pluginSession, error) {
+			return pluginruntime.New(ctx, installer, id, transactionID, pluginruntime.Options{
+				ManifestBytes: a.pluginInstall.Policy.ManifestBytes,
+				BundleBytes:   a.pluginInstall.Policy.Limits.FileBytes,
+			})
+		},
+		Lookup: func(id string) (catalog.Record, bool) {
+			for _, record := range installer.Snapshot().Records {
+				if record.Manifest.ID == id {
+					return record.Clone(), true
+				}
+			}
+			return catalog.Record{}, false
+		},
+		Mode: mode, Brand: brand, Log: a.log, Recovery: pluginRecoveryDefault,
+	})
+	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, runner, showSettings, showLauncher,
 		func() *mainPanel { return panel }))
+	runner.Bind(panel.view)
+	cx.Cleanup(runner.Close)
 	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
 	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
 		e.Cancel()
@@ -177,6 +207,7 @@ func (a *Application) launcherContent(
 	openSettings func(),
 	content func() *launcher.Content,
 	searchMode func() bool,
+	runner *pluginRunner,
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
@@ -190,7 +221,11 @@ func (a *Application) launcherContent(
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {
 				if entry.Kind == search.Plugin {
-					return errPluginNotRunnable
+					// 未接入运行器（测试或旧组合）时保持静态发现语义，不进入平台打开器。
+					if runner == nil {
+						return errPluginNotRunnable
+					}
+					return runner.Open(entry)
 				}
 				if entry.Kind == search.HostSetting {
 					if entry.ID != appSettingsID {

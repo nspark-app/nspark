@@ -18,9 +18,10 @@ import (
 
 // pluginSettingsOptions 将应用拥有的后台安装路径接到统一主面板中的设置内容。
 // Scope.Post 只传深复制的展示快照，Store/Session 从不转交给图线程回调。
+// 返回的安装器只用于宿主侧只读读取已启用版本；运行入口仍由应用组合层持有。
 func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installflow.Options,
 	log *slog.Logger, showSettings func(), publishSearch func(*search.Index),
-) (settingsview.Options, func([]string), func()) {
+) (settingsview.Options, func([]string), func(), *installflow.Installer) {
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
 	section := core.NewSignal(cx, settingsview.SectionAppearance)
@@ -163,7 +164,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		})
 	}
 
-	return settings, receive, startupRefresh
+	return settings, receive, startupRefresh, installer
 }
 
 // pluginSnapshotPublisher 只在图线程消费独立快照，展示状态与有效搜索各自单调前进。

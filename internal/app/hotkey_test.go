@@ -384,7 +384,7 @@ func TestLauncherHotkeyDetachedSettingsKeepsApplicationOwner(t *testing.T) {
 		// 使用生产组合组件并持有明确的 panel；OpenPanel 不自动成为 desktop.MainWindow。
 		main = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
-			options, showSettings, showLauncher, func() *mainPanel { return main },
+			options, nil, showSettings, showLauncher, func() *mainPanel { return main },
 		))
 		main.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()

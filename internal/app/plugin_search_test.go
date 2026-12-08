@@ -418,7 +418,10 @@ func TestPluginSearchStartupAndLateApplicationScan(t *testing.T) {
 	panel.Type("id:launcher-query", "时间")
 	panel.WaitFor("role:option 时间工具", 3*time.Second)
 	panel.Press("id:launcher-results >> role:option 时间工具")
-	panel.WaitFor("id:launcher-error >> text:\"插件运行尚未接入\"", time.Second)
+	// 运行入口在隔离夹具中执行 throw 入口，固定错误正文仍允许返回搜索继续。
+	panel.WaitFor("id:plugin-runtime-error", 3*time.Second)
+	panel.Key("Escape")
+	panel.WaitFor("id:launcher-query", time.Second)
 	select {
 	case entry := <-opened:
 		t.Fatalf("plugin was delegated to platform opener: %+v", entry)

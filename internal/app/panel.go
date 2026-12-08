@@ -17,6 +17,7 @@ func (a *Application) panelContent(
 	brand *core.SVG,
 	mode *core.Signal[string],
 	settings settingsview.Options,
+	runner *pluginRunner,
 	showSettings, showLauncher func(),
 	panel func() *mainPanel,
 ) func(*core.Scope) core.Node {
@@ -60,6 +61,12 @@ func (a *Application) panelContent(
 			current.transferring = false
 		}
 		content := func() *launcher.Content {
+			if mode.Get() == panelModePlugin {
+				if runner == nil {
+					return nil
+				}
+				return runner.Content()
+			}
 			if mode.Get() != panelModeSettings {
 				return nil
 			}
@@ -83,12 +90,12 @@ func (a *Application) panelContent(
 			}
 			return &launcher.Content{
 				Title: "设置", Body: holder.Place(), BackPress: session.options.Back.Handle,
-				Back: showLauncher, End: end, Detach: detach,
+				Back: showLauncher, End: end, Detach: detach, FocusBack: true,
 				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
 			}
 		}
 		return a.launcherContent(index, brand, showSettings, content,
-			func() bool { return mode.GetUntracked() == panelModeLauncher })(view)
+			func() bool { return mode.GetUntracked() == panelModeLauncher }, runner)(view)
 	}
 }
 

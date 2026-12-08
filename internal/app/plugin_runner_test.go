@@ -1,0 +1,270 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
+	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
+)
+
+const runnerTestID = "dev.fixture.runner"
+
+// fakePluginSession 只提供正文挂载与生命周期信号，不执行任何脚本。
+type fakePluginSession struct {
+	node core.Node
+	done chan struct{}
+	once sync.Once
+	mu   sync.Mutex
+	err  error
+}
+
+func newFakePluginSession(text string) *fakePluginSession {
+	return &fakePluginSession{node: core.Text{TestID: "fake-plugin", Content: text}, done: make(chan struct{})}
+}
+
+func (f *fakePluginSession) Mount(*core.Scope) (core.Node, error) { return f.node, nil }
+func (f *fakePluginSession) Close()                               { f.once.Do(func() { close(f.done) }) }
+func (f *fakePluginSession) Done() <-chan struct{}                { return f.done }
+
+func (f *fakePluginSession) State() pluginruntime.State {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return pluginruntime.State{Phase: pluginruntime.PhaseRunning, Err: f.err}
+}
+
+// crash 模拟插件内部结束；关闭信号表示会话已不可用。
+func (f *fakePluginSession) crash(err error) {
+	f.mu.Lock()
+	f.err = err
+	f.mu.Unlock()
+	f.Close()
+}
+
+type runnerHarness struct {
+	app      *nsgotest.App
+	surface  *nsgotest.Surface
+	mode     *core.Signal[string]
+	visible  *core.Signal[bool]
+	runner   *pluginRunner
+	sessions chan pluginSession
+	errors   chan error
+}
+
+// startRunnerHarness 复用生产主面板与正文切换，只把会话创建替换为假实现。
+func startRunnerHarness(t *testing.T, recovery time.Duration, open pluginSessionOpener) *runnerHarness {
+	t.Helper()
+	h := &runnerHarness{sessions: make(chan pluginSession, 4), errors: make(chan error, 4)}
+	if open == nil {
+		open = func(ctx context.Context, _, _ string) (pluginSession, error) {
+			select {
+			case session := <-h.sessions:
+				return session, nil
+			case err := <-h.errors:
+				return nil, err
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	}
+	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		h.mode = core.NewSignal(cx, panelModeLauncher)
+		h.visible = core.NewSignal(cx, true)
+		brand := core.MustParseSVG(brandSVG)
+		var panel *mainPanel
+		showSettings := func() { showPanelMode(panel, h.mode, panelModeSettings) }
+		showLauncher := func() { showPanelMode(panel, h.mode, panelModeLauncher) }
+		index := search.NewIndex(nil)
+		h.runner = newPluginRunner(cx, pluginRunnerOptions{
+			Open: open,
+			Lookup: func(id string) (catalog.Record, bool) {
+				if id != runnerTestID {
+					return catalog.Record{}, false
+				}
+				return pluginSearchRecord(t, runnerTestID, true), true
+			},
+			Mode: h.mode, Brand: brand, Recovery: recovery,
+			Visible: func() bool { return h.visible.Get() },
+		})
+		panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
+			func() *search.Index { return index }, brand, h.mode, settingsview.Options{}, h.runner,
+			showSettings, showLauncher, func() *mainPanel { return panel },
+		))
+		h.runner.Bind(panel.view)
+		panel.Focus()
+	}, testDesktopEnvironment())
+	h.surface = launcherPanel(t, h.app)
+	return h
+}
+
+// open 在图线程发起真实正文切换入口，不等待后台会话创建。
+func (h *runnerHarness) open(t *testing.T) {
+	t.Helper()
+	result := make(chan error, 1)
+	h.app.Post(func() {
+		result <- h.runner.Open(search.Entry{ID: "plugin:" + runnerTestID, Kind: search.Plugin})
+	})
+	h.app.Settle()
+	select {
+	case err := <-result:
+		if err != nil {
+			t.Fatalf("pluginRunner.Open() error = %v", err)
+		}
+	default:
+		t.Fatal("pluginRunner.Open() did not run")
+	}
+}
+
+func (h *runnerHarness) openAndWait(t *testing.T) *fakePluginSession {
+	t.Helper()
+	session := newFakePluginSession("插件正文")
+	h.sessions <- session
+	h.open(t)
+	h.surface.WaitFor("id:fake-plugin", 3*time.Second)
+	return session
+}
+
+func (h *runnerHarness) setVisible(t *testing.T, visible bool) {
+	t.Helper()
+	h.app.Post(func() { h.visible.Set(visible) })
+	h.app.Settle()
+}
+
+func requireSessionClosed(t *testing.T, session *fakePluginSession) {
+	t.Helper()
+	select {
+	case <-session.Done():
+	default:
+		t.Fatal("plugin session was not closed")
+	}
+}
+
+func TestPluginRunnerOpensEmbeddedAndEscapeExits(t *testing.T) {
+	h := startRunnerHarness(t, 5*time.Minute, nil)
+	session := h.openAndWait(t)
+	if title := h.surface.Find("id:panel-content-title").Text; title != "时间工具" {
+		t.Fatalf("content title = %q", title)
+	}
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	requireSessionClosed(t, session)
+	if h.surface.Exists("id:fake-plugin") {
+		t.Fatal("plugin body survived Escape")
+	}
+}
+
+func TestPluginRunnerOpenFailureStaysInContent(t *testing.T) {
+	h := startRunnerHarness(t, 5*time.Minute, nil)
+	h.errors <- errors.New("secret/path must not be shown")
+	h.open(t)
+	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
+	visible := strings.Join(h.surface.Texts(), "\n")
+	if !strings.Contains(visible, "插件启动失败") || strings.Contains(visible, "secret/path") {
+		t.Fatalf("failure content = %q", visible)
+	}
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+}
+
+func TestPluginRunnerCrashShowsFixedMessage(t *testing.T) {
+	h := startRunnerHarness(t, 5*time.Minute, nil)
+	session := h.openAndWait(t)
+	session.crash(errors.New("script boom"))
+	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
+	visible := strings.Join(h.surface.Texts(), "\n")
+	if !strings.Contains(visible, "插件运行出错") || strings.Contains(visible, "script boom") {
+		t.Fatalf("crash content = %q", visible)
+	}
+	// 普通脚本错误不终止宿主；用户仍可返回搜索。
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+}
+
+func TestPluginRunnerOpenTimeout(t *testing.T) {
+	h := startRunnerHarness(t, 5*time.Minute, nil)
+	h.open(t)
+	h.surface.WaitFor("id:plugin-runtime-loading", time.Second)
+	h.app.Advance(pluginOpenTimeout + time.Second)
+	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
+	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "插件启动超时") {
+		t.Fatalf("timeout content = %q", visible)
+	}
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+}
+
+func TestPluginRunnerStaleOpenCompletionIsClosed(t *testing.T) {
+	// 该实现故意忽略取消，模拟读取晚于用户退出才返回的会话。
+	late := make(chan pluginSession, 1)
+	h := startRunnerHarness(t, 5*time.Minute, func(context.Context, string, string) (pluginSession, error) {
+		return <-late, nil
+	})
+	h.open(t)
+	h.surface.WaitFor("id:plugin-runtime-loading", time.Second)
+	h.app.Post(h.runner.Exit)
+	h.app.Settle()
+	h.surface.WaitFor("id:launcher-query", time.Second)
+
+	stale := newFakePluginSession("晚到正文")
+	late <- stale
+	h.app.WaitUntil(3*time.Second, func() bool {
+		select {
+		case <-stale.Done():
+			return true
+		default:
+			return false
+		}
+	})
+	if h.surface.Exists("id:fake-plugin") {
+		t.Fatal("stale session reached the panel")
+	}
+}
+
+func TestPluginRunnerRecoveryWindowKeepsAndExpires(t *testing.T) {
+	const recovery = 2 * time.Minute
+	h := startRunnerHarness(t, recovery, nil)
+	session := h.openAndWait(t)
+
+	h.setVisible(t, false)
+	h.app.Advance(recovery / 2)
+	h.surface.Find("id:fake-plugin")
+	requireNotClosed(t, session)
+
+	// 恢复期内重新显示会取消期限，不额外关闭会话。
+	h.setVisible(t, true)
+	h.app.Advance(recovery)
+	h.surface.Find("id:fake-plugin")
+	requireNotClosed(t, session)
+
+	// 再次隐藏并超过期限后关闭会话并回到搜索。
+	h.setVisible(t, false)
+	h.app.Advance(recovery + time.Second)
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	requireSessionClosed(t, session)
+}
+
+func TestPluginRunnerRecoveryZeroClosesOnHide(t *testing.T) {
+	h := startRunnerHarness(t, 0, nil)
+	session := h.openAndWait(t)
+	h.setVisible(t, false)
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	requireSessionClosed(t, session)
+}
+
+func requireNotClosed(t *testing.T, session *fakePluginSession) {
+	t.Helper()
+	select {
+	case <-session.Done():
+		t.Fatal("plugin session closed before its recovery window ended")
+	default:
+	}
+}

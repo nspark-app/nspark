@@ -90,6 +90,10 @@ type pluginRunner struct {
 
 	view *core.Scope
 	// 以下字段只在图线程读写。
+	// detached 返回当前窗口是否已分离；closeWindow 结束独立窗口；detach 请求原地分离。
+	detached        func() bool
+	closeWindow     func(focusSearch bool)
+	detach          func()
 	generation      uint64
 	currentID       string
 	session         pluginSession
@@ -141,6 +145,62 @@ func (r *pluginRunner) Bind(view *core.Scope) {
 		}
 		r.hidden()
 	})
+}
+
+// BindChrome 绑定窗口分离状态与关闭入口；由宿主编排器在窗口创建后调用一次。
+func (r *pluginRunner) BindChrome(detached func() bool, closeWindow func(bool), detach func()) {
+	if r == nil {
+		return
+	}
+	r.detached = detached
+	r.closeWindow = closeWindow
+	r.detach = detach
+}
+
+// detachedNow 返回窗口是否已分离；查询本身不建立渲染依赖，避免正文重建。
+func (r *pluginRunner) detachedNow() bool {
+	return r != nil && r.detached != nil && core.Untracked(r.cx, r.detached)
+}
+
+// bodyStyle 让正文在启动器内保持固定高度，分离后填满独立窗口。
+// 由 View.StyleFunc 在渲染作用域调用，只更新样式而不重挂插件控件。
+func (r *pluginRunner) bodyStyle() core.Style {
+	if r.detached != nil && r.detached() {
+		return core.Style{FlexGrow: 1}
+	}
+	return core.Style{Height: core.Pt(pluginBodyHeight)}
+}
+
+// Title 返回当前插件标题；没有会话时为空。
+func (r *pluginRunner) Title() string {
+	if r == nil {
+		return ""
+	}
+	return r.title.GetUntracked()
+}
+
+// CanDetach 只允许正在启动或运行的会话原地分离。
+func (r *pluginRunner) CanDetach() bool {
+	if r == nil || r.detachedNow() || r.detach == nil {
+		return false
+	}
+	switch r.phase.GetUntracked() {
+	case pluginPhaseLoading, pluginPhaseRunning:
+		return true
+	default:
+		return false
+	}
+}
+
+// exitOrClose 在嵌入式正文中返回搜索，在独立窗口中结束该窗口。
+func (r *pluginRunner) exitOrClose() {
+	if r.detachedNow() {
+		if r.closeWindow != nil {
+			r.closeWindow(true)
+		}
+		return
+	}
+	r.Exit()
 }
 
 // Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
@@ -268,9 +328,15 @@ func (r *pluginRunner) sessionClosed(generation uint64, session pluginSession) {
 	}
 }
 
-// CloseID 在卸载移除文件前关闭匹配插件的会话；其他插件不受影响。
+// CloseID 在卸载移除文件前关闭匹配插件的会话；独立窗口一并关闭。
 func (r *pluginRunner) CloseID(id string) {
 	if r == nil || id == "" || r.currentID != id {
+		return
+	}
+	if r.detachedNow() {
+		if r.closeWindow != nil {
+			r.closeWindow(false)
+		}
 		return
 	}
 	r.Exit()
@@ -363,33 +429,42 @@ func (r *pluginRunner) stopRecovery() {
 }
 
 // Content 返回当前插件正文；idle 或缺失会话时返回 nil，由宿主保持搜索模式。
+// 分离后正文仍沿用同一节点，只把固定高度换成填满独立窗口。
 func (r *pluginRunner) Content() *launcher.Content {
 	if r == nil {
 		return nil
 	}
 	switch r.phase.Get() {
 	case pluginPhaseLoading:
-		return &launcher.Content{
+		content := &launcher.Content{
 			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-loading", pluginMessageLoading, false),
-			Back: r.Exit, End: r.Exit, FocusBack: true, Actions: r.actions(),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(),
 		}
+		if r.CanDetach() {
+			content.Detach = r.detach
+		}
+		return content
 	case pluginPhaseRunning:
 		if r.node == nil {
 			return nil
 		}
-		return &launcher.Content{
+		content := &launcher.Content{
 			Title: r.title.Get(),
 			Body: core.View{
-				Style:    core.Style{Height: core.Pt(pluginBodyHeight)},
-				Children: []core.Node{r.node},
+				StyleFunc: r.bodyStyle,
+				Children:  []core.Node{r.node},
 			},
-			Back: r.Exit, End: r.Exit, FocusBack: false, Actions: r.actions(),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false, Actions: r.actions(),
 		}
+		if r.CanDetach() {
+			content.Detach = r.detach
+		}
+		return content
 	case pluginPhaseFailed, pluginPhaseStopped:
 		alert := r.phase.Get() == pluginPhaseFailed
 		return &launcher.Content{
 			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-error", r.message.Get(), alert),
-			Back: r.Exit, End: r.Exit, FocusBack: true, Actions: r.actions(),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(),
 		}
 	default:
 		return nil

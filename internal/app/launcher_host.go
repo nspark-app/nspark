@@ -1,0 +1,204 @@
+package app
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
+	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
+)
+
+// launcherInstance 保存一次启动器窗口及其独立的插件运行器。
+// 分离后同一实例继续承载插件窗口，不再属于当前启动器。
+type launcherInstance struct {
+	panel  *mainPanel
+	mode   *core.Signal[string]
+	runner *pluginRunner
+}
+
+// launcherHost 管理当前启动器与所有仍存活的窗口。
+// 所有方法只在图线程调用；窗口关闭时通过视图清理移除实例。
+type launcherHost struct {
+	app   *Application
+	cx    *core.Scope
+	index func() *search.Index
+	brand *core.SVG
+	log   *slog.Logger
+	// installer 在插件设置初始化后可用；在此之前打开插件会明确失败。
+	installer *installflow.Installer
+	// settings 是所有启动器共享的内置设置选项；安装器与预览状态只有一份。
+	settings settingsview.Options
+	recovery func() time.Duration
+
+	current *launcherInstance
+	live    []*launcherInstance
+	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
+	settingsSession *settingsSession
+}
+
+// newLauncher 创建一个隐藏的启动器窗口；窗口与其运行器由此实例独占。
+func (h *launcherHost) newLauncher() *launcherInstance {
+	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
+	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
+		Open:   h.openSession,
+		Lookup: h.lookup,
+		Mode:   inst.mode, Brand: h.brand, Log: h.log, Recovery: h.recovery,
+	})
+	content := h.app.panelContent(
+		h.index, h.brand, inst.mode, h.settings, inst.runner,
+		h.showSettings, h.showLauncher,
+		func() *mainPanel { return inst.panel },
+	)
+	inst.panel = openLauncherPanel(h.cx, func(view *core.Scope) core.Node {
+		// 清理与关闭处理必须登记在窗口内容作用域上；在构造回调外调用
+		// Scope.Cleanup 会落到当前调用者的作用域，窗口关闭时不会执行。
+		view.Cleanup(func() {
+			inst.runner.Close()
+			h.remove(inst)
+		})
+		if window := desktop.CurrentWindow(view); window != nil {
+			// 启动器关闭只隐藏；独立窗口关闭结束自己的会话，不退出宿主。
+			window.OnClosing(view, func(e *desktop.WindowClosing) {
+				if inst.panel.Detached() {
+					return
+				}
+				e.Cancel()
+				inst.panel.Hide()
+			})
+		}
+		return content(view)
+	})
+	inst.panel.onSettingsChanged = h.trackSettings
+	inst.panel.onDetachedClosed = h.focus
+	inst.runner.Bind(inst.panel.view)
+	inst.runner.BindChrome(
+		func() bool { return inst.panel.detached.Get() },
+		inst.panel.closeDetached,
+		func() { h.detach(inst) },
+	)
+	h.live = append(h.live, inst)
+	return inst
+}
+
+// openSession 读取固定已安装版本并建立真实运行会话；测试可替换 Application 的入口。
+func (h *launcherHost) openSession(ctx context.Context, id, transactionID string) (pluginSession, error) {
+	if h.app.pluginSessions != nil {
+		return h.app.pluginSessions(ctx, id, transactionID)
+	}
+	if h.installer == nil {
+		return nil, errors.New("app: plugin installer unavailable")
+	}
+	return pluginruntime.New(ctx, h.installer, id, transactionID, pluginruntime.Options{
+		ManifestBytes: h.app.pluginInstall.Policy.ManifestBytes,
+		BundleBytes:   h.app.pluginInstall.Policy.Limits.FileBytes,
+	})
+}
+
+// lookup 返回已安装记录；测试可替换 Application 的入口。
+func (h *launcherHost) lookup(id string) (catalog.Record, bool) {
+	if h.app.pluginLookup != nil {
+		return h.app.pluginLookup(id)
+	}
+	if h.installer == nil {
+		return catalog.Record{}, false
+	}
+	for _, record := range h.installer.Snapshot().Records {
+		if record.Manifest.ID == id {
+			return record.Clone(), true
+		}
+	}
+	return catalog.Record{}, false
+}
+
+// ensure 返回可用的启动器；不存在或已关闭时按需创建。
+func (h *launcherHost) ensure() *launcherInstance {
+	if h.current != nil && h.current.panel != nil && h.current.panel.Window != nil &&
+		!h.current.panel.Window.Closed() {
+		return h.current
+	}
+	h.current = h.newLauncher()
+	return h.current
+}
+
+// focus 显示启动器；托盘、重开与快捷键都走此入口。
+func (h *launcherHost) focus() {
+	h.ensure().panel.Focus()
+}
+
+// toggle 在显示与隐藏之间切换启动器。
+func (h *launcherHost) toggle() {
+	h.ensure().panel.Toggle()
+}
+
+// showLauncher 结束正文并回到搜索；没有可用启动器时创建新的。
+func (h *launcherHost) showLauncher() {
+	inst := h.ensure()
+	showPanelMode(inst.panel, inst.mode, panelModeLauncher)
+}
+
+// showSettings 打开唯一内置设置；已有独立窗口时只聚焦，不再创建第二份。
+func (h *launcherHost) showSettings() {
+	if session := h.settingsSession; session != nil {
+		if window := session.window; window != nil && !window.Closed() {
+			window.Focus()
+			return
+		}
+	}
+	inst := h.ensure()
+	inst.runner.Exit()
+	showPanelMode(inst.panel, inst.mode, panelModeSettings)
+}
+
+// openPlugin 在当前启动器内打开已安装插件；没有启动器时先创建一个。
+func (h *launcherHost) openPlugin(id string) error {
+	inst := h.ensure()
+	if err := inst.runner.Open(search.Entry{ID: "plugin:" + id, Kind: search.Plugin}); err != nil {
+		return err
+	}
+	if !inst.panel.Visible() {
+		inst.panel.Focus()
+	}
+	return nil
+}
+
+// closePlugin 在卸载前结束所有实例；独立窗口随对应实例关闭。
+func (h *launcherHost) closePlugin(id string) {
+	for _, inst := range slices.Clone(h.live) {
+		inst.runner.CloseID(id)
+	}
+}
+
+// detach 把正在运行的插件原地转为独立窗口；下次唤起再创建新的启动器。
+func (h *launcherHost) detach(inst *launcherInstance) {
+	if inst == nil || inst.panel == nil || inst.panel.Detached() || !inst.runner.CanDetach() {
+		return
+	}
+	inst.panel.detachChrome(inst.runner.Title())
+	if h.current == inst {
+		h.current = nil
+	}
+}
+
+// trackSettings 登记或清除唯一设置实例；由主面板在创建和结束时回调。
+func (h *launcherHost) trackSettings(session *settingsSession) {
+	h.settingsSession = session
+}
+
+// remove 在窗口销毁后移除实例；当前启动器关闭时等待下次按需创建。
+func (h *launcherHost) remove(inst *launcherInstance) {
+	h.live = slices.DeleteFunc(h.live, func(current *launcherInstance) bool {
+		return current == inst
+	})
+	if h.current == inst {
+		h.current = nil
+	}
+}

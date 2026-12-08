@@ -109,7 +109,8 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 			h.scope = view
 			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil,
 				func() bool { return true }, nil,
-				func(bounds core.Bounds) { main.cardLaidOut(bounds) })(view)
+				func(bounds core.Bounds) { main.cardLaidOut(bounds) },
+				func() *mainPanel { return main })(view)
 		})
 		main.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()

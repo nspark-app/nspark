@@ -18,7 +18,6 @@ import (
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
-	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -47,6 +46,10 @@ type Application struct {
 	log       *slog.Logger
 	// pluginInstall 由正式组合根显式启用；未配置时安装界面只报告不可用。
 	pluginInstall installflow.Options
+	// pluginSessions 与 pluginLookup 只供同包测试注入假会话和记录；
+	// nil 时读取真实安装器并执行正式运行时。
+	pluginSessions pluginSessionOpener
+	pluginLookup   func(string) (catalog.Record, bool)
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -99,102 +102,52 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	index := core.NewMemo(cx, func() *search.Index {
 		return search.MergeIndexes(applicationIndex.Get(), pluginIndex.Get())
 	})
-	mode := core.NewSignal(cx, panelModeLauncher)
-	var panel *mainPanel
-	var runner *pluginRunner
-	// 进入设置前释放内嵌会话：正文被替换后不应继续占用插件运行时。
-	showSettings := func() {
-		if runner != nil {
-			runner.Exit()
-		}
-		showPanelMode(panel, mode, panelModeSettings)
+	brand := core.MustParseSVG(brandSVG)
+	host := &launcherHost{
+		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
 	}
-	showLauncher := func() { showPanelMode(panel, mode, panelModeLauncher) }
 	settings, receivePackages, startupRefresh, installer := pluginSettingsOptions(
-		ctx,
-		cx,
-		a.pluginInstall,
-		a.log,
-		showSettings,
+		ctx, cx, a.pluginInstall, a.log, host.showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
-		func(id string) error {
-			// 运行器在设置内容之后创建；详情打开回调只在其可用时建立会话。
-			if runner == nil {
-				return errPluginNotRunnable
-			}
-			return runner.Open(search.Entry{ID: "plugin:" + id, Kind: search.Plugin})
-		},
-		func(id string) {
-			// 卸载回调只关闭同一插件的会话。
-			if runner != nil {
-				runner.CloseID(id)
-			}
-		},
+		host.openPlugin, host.closePlugin,
 	)
-	key := newLauncherHotkey(cx, func() {
-		if panel != nil {
-			panel.Toggle()
-		}
-	})
+	host.installer = installer
+	key := newLauncherHotkey(cx, host.toggle)
 	login := newLoginItem(cx)
 	settings.Hotkey = key.options()
 	settings.LaunchAtLogin = login.options()
 	// 恢复期由设置页保存；信号让运行器在之后每次隐藏时读取最新值。
 	recovery := core.NewSignal(cx, settingsview.ReadSavedPluginRecovery(cx))
+	host.recovery = recovery.Get
 	settings.PluginRecovery = settingsview.PluginRecoveryOptions{
 		Value: recovery.Get, Change: recovery.Set,
 	}
+	// 首次启动器必须拿到已完成热键、登录项与恢复期接线的选项副本。
+	host.settings = settings
 	showHotkeySettings := func() {
 		settings.Section.Set(settingsview.SectionGeneral)
-		showSettings()
+		host.showSettings()
 	}
 	// 托盘“插件管理”与设置侧栏同样直接定位到插件分组，并按相同规则刷新列表。
 	showPlugins := func() {
 		settings.Section.Set(settingsview.SectionPlugins)
 		settingsview.RefreshPluginsOnSection(settings.Plugins)
-		showSettings()
+		host.showSettings()
 	}
 
-	// 只创建一个 panel：启动器卡片和顶部栏始终是主面板，设置与插件只占正文。
-	brand := core.MustParseSVG(brandSVG)
-	runner = newPluginRunner(cx, pluginRunnerOptions{
-		// 读取与建会话复用安装器的只读转交，不在图线程访问安装目录。
-		Open: func(ctx context.Context, id, transactionID string) (pluginSession, error) {
-			return pluginruntime.New(ctx, installer, id, transactionID, pluginruntime.Options{
-				ManifestBytes: a.pluginInstall.Policy.ManifestBytes,
-				BundleBytes:   a.pluginInstall.Policy.Limits.FileBytes,
-			})
-		},
-		Lookup: func(id string) (catalog.Record, bool) {
-			for _, record := range installer.Snapshot().Records {
-				if record.Manifest.ID == id {
-					return record.Clone(), true
-				}
-			}
-			return catalog.Record{}, false
-		},
-		Mode: mode, Brand: brand, Log: a.log, Recovery: recovery.Get,
-	})
-	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, runner, showSettings, showLauncher,
-		func() *mainPanel { return panel }))
-	runner.Bind(panel.view)
-	cx.Cleanup(runner.Close)
-	// 关闭面板视为隐藏，保留托盘、快捷键和可复用的面板。
-	panel.OnClosing(cx, func(e *desktop.WindowClosing) {
-		e.Cancel()
-		panel.Hide()
-	})
+	// 选项与安装器就绪后再创建首个启动器，正文读取的插件状态保持完整。
+	host.current = host.newLauncher()
 
 	desktop.NewTray(cx, desktop.TrayOptions{
-		Title: appName, Tooltip: appName, OnClick: panel.Focus,
+		Title: appName, Tooltip: appName, OnClick: host.focus,
 		View: func(*core.Scope) core.Node {
 			return core.SVGView{SVG: brand, Class: "w-full h-full"}
 		},
 		Menu: func() []desktop.MenuItem {
 			items := []desktop.MenuItem{
-				{Label: "打开 NSpark", OnSelect: panel.Focus},
+				{Label: "打开 NSpark", OnSelect: host.focus},
 				{Label: "插件管理", OnSelect: showPlugins},
-				{Label: settingsview.Title, OnSelect: showSettings},
+				{Label: settingsview.Title, OnSelect: host.showSettings},
 			}
 			if status := key.trayStatus(); status != "" {
 				items = append(items, desktop.MenuItem{Label: status, Disabled: true})
@@ -203,10 +156,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			return append(items, desktop.MenuItem{Separator: true}, desktop.MenuItem{Label: "退出 NSpark", OnSelect: cx.Quit})
 		},
 	})
-	desktop.OnReopen(cx, panel.Focus)
+	desktop.OnReopen(cx, host.focus)
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
 	a.loadApplicationsAsync(ctx, cx, applicationIndex)
-	panel.Focus()
+	host.focus()
 	// 初次启动的文件会在注册时排队交付；放在首次面板聚焦之后，避免抢回设置焦点。
 	desktop.OnOpenFiles(cx, func(paths []string) {
 		if len(paths) > 0 {
@@ -227,6 +180,7 @@ func (a *Application) launcherContent(
 	searchMode func() bool,
 	runner *pluginRunner,
 	cardLayout func(core.Bounds),
+	mainPanel func() *mainPanel,
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
@@ -237,6 +191,8 @@ func (a *Application) launcherContent(
 			Content:       content,
 			SearchMode:    searchMode,
 			CardLayout:    cardLayout,
+			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
+			CloseDetached: func(focus bool) { mainPanel().closeDetached(focus) },
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {

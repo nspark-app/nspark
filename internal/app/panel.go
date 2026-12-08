@@ -74,12 +74,20 @@ func (a *Application) panelContent(
 			}
 			if holder == nil {
 				session = newSettingsSession(view, settings, func() {
-					panel().settings = nil
+					if current := panel(); current != nil {
+						current.settings = nil
+						if current.onSettingsChanged != nil {
+							current.onSettingsChanged(nil)
+						}
+					}
 					if settings.Plugins.Cancel != nil {
 						settings.Plugins.Cancel()
 					}
 				})
 				panel().settings = session
+				if panel().onSettingsChanged != nil {
+					panel().onSettingsChanged(session)
+				}
 				current := session
 				current.options.Activate = func() {
 					if current.ended || view.Disposed() {
@@ -96,11 +104,11 @@ func (a *Application) panelContent(
 				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
 			}
 		}
-		// 卡片布局回调在渲染期才解析主面板：构造正文时外层尚未返回面板实例。
+		// 卡片布局与窗口状态回调在渲染期才解析主面板：构造正文时外层尚未返回面板实例。
 		cardLayout := func(bounds core.Bounds) { panel().cardLaidOut(bounds) }
 		return a.launcherContent(index, brand, showSettings, content,
 			func() bool { return mode.GetUntracked() == panelModeLauncher }, runner,
-			cardLayout)(view)
+			cardLayout, panel)(view)
 	}
 }
 
@@ -209,7 +217,7 @@ const (
 // 与 panel 不同，普通窗口可以在分离插件时原地去掉任务栏限制并保留同一
 // 视图树；尺寸由视觉卡片布局回传后显式设置。
 func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mainPanel {
-	panel := &mainPanel{}
+	panel := &mainPanel{detached: core.NewSignal(cx, false)}
 	panel.Window = desktop.OpenWindow(cx, desktop.WindowOptions{
 		Title: appName,
 		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
@@ -234,6 +242,12 @@ type mainPanel struct {
 	view *core.Scope
 	// settings 只登记唯一内置设置，分离后仍由同一主面板入口路由。
 	settings *settingsSession
+	// detached 表示窗口已从启动器原地转为独立正文窗口。
+	detached *core.Signal[bool]
+	// onSettingsChanged 在设置实例创建或结束时通知宿主单例登记。
+	onSettingsChanged func(*settingsSession)
+	// onDetachedClosed 在独立窗口按 Esc 结束后请求宿主回到搜索。
+	onDetachedClosed func()
 	// shown 表示窗口已显示过；此后内容变化保持用户已有位置。
 	shown bool
 	// focusStop 是当前前台轮询；只在图线程读写。
@@ -242,12 +256,47 @@ type mainPanel struct {
 	foreground func() bool
 }
 
+// Detached 返回窗口是否已转为独立正文窗口。
+func (p *mainPanel) Detached() bool {
+	return p != nil && p.detached != nil && p.detached.GetUntracked()
+}
+
 // cardLaidOut 接收视觉卡片布局后的尺寸，窗口高度始终包含四周阴影留白。
+// 独立窗口由用户调整尺寸，卡片铺满客户区，不再回写窗口 Frame。
 func (p *mainPanel) cardLaidOut(bounds core.Bounds) {
-	if p == nil || p.view == nil || p.view.Disposed() || bounds.Size.Height <= 0 {
+	if p == nil || p.view == nil || p.view.Disposed() || p.Detached() || bounds.Size.Height <= 0 {
 		return
 	}
 	p.fit(bounds.Size.Height + 2*launcher.PanelShadowInset)
+}
+
+// detachChrome 把当前窗口原地转为独立窗口，不重建视图树或插件正文。
+// 停止失焦轮询，恢复系统窗口按钮和普通层级，并打开任务栏入口与缩放。
+func (p *mainPanel) detachChrome(title string) {
+	if p == nil || p.view == nil || p.view.Disposed() || p.Detached() {
+		return
+	}
+	p.stopFocusWatch()
+	p.shown = true
+	p.detached.Set(true)
+	// 隐藏标题栏保留自绘高度，系统按钮回到右侧并占位。
+	desktop.SetTitleBar(p.view, desktop.TitleBarHidden, launcher.HeaderHeight)
+	desktop.SetWindowControls(p.view, desktop.WindowControls{})
+	desktop.SetWindowLevel(p.view, desktop.WindowLevelNormal)
+	desktop.SetWindowConstraints(p.view, desktop.WindowConstraints{MinWidth: 520, MinHeight: 360})
+	desktop.SetSkipTaskbar(p.view, false)
+	desktop.SetTitle(p.view, title)
+}
+
+// closeDetached 关闭独立窗口；focusSearch 为真时结束当前实例后回到搜索。
+func (p *mainPanel) closeDetached(focusSearch bool) {
+	if p == nil || !p.Detached() || p.Window == nil || p.Window.Closed() {
+		return
+	}
+	p.Window.Close()
+	if focusSearch && p.onDetachedClosed != nil {
+		p.onDetachedClosed()
+	}
 }
 
 // fit 设置透明窗口的实际尺寸；首次显示前居中，之后保持当前位置并夹在工作区内。

@@ -5,7 +5,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 
 	"github.com/nspark-dev/nspark/internal/search"
 )
@@ -51,6 +53,11 @@ type Options struct {
 	// CardLayout 在视觉卡片每次布局后报告其窗口坐标；宿主据此调整透明窗口尺寸。
 	// 它只观察布局，不拥有卡片内容或窗口生命周期。
 	CardLayout func(core.Bounds)
+	// Detached 返回窗口是否已从启动器转为独立正文窗口。
+	// 独立模式沿用同一棵树和正文节点，只替换窗口外壳。
+	Detached func() bool
+	// CloseDetached 请求关闭独立正文窗口；focusSearch 表示结束后回到搜索。
+	CloseDetached func(focusSearch bool)
 }
 
 // Content 是主面板当前展示的正文及其顶部导航；正文可以由宿主嵌入，
@@ -97,11 +104,16 @@ type state struct {
 	items *core.Memo[[]search.Entry]
 	// expanded 控制结果网格是否展开，查询变化时收起。
 	expanded *core.Signal[bool]
+	// pinned 记录独立窗口是否置顶；只在分离模式下显示对应按钮。
+	pinned *core.Signal[bool]
 
 	// queryRef 用于清空查询或展开结果后把焦点交还搜索框。
 	queryRef *core.Ref
 	// visible 是当前网格使用的快照，由图线程更新，供键盘事件复用。
 	visible []search.Entry
+	// active 是最近一次渲染的正文；根作用域快捷键经它读取当前动作，避免
+	// 只在头栏注册导致正文输入控件消费按键时收不到分离/结束。
+	active *Content
 
 	// width、columns 与 maxHeight 是当前环境下的布局参数，由 layout 在每次渲染前重算。
 	width     core.Points
@@ -122,10 +134,12 @@ func View(cx *core.Scope, opts Options) core.Node {
 		errMsg:          core.NewSignal(cx, ""),
 		recent:          core.NewSignalFunc[[]search.Entry](cx, nil, nil),
 		expanded:        core.NewSignal(cx, false),
+		pinned:          core.NewSignal(cx, false),
 		queryRef:        &core.Ref{},
 	}
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
 	s.watchVisibility()
+	s.bindContentKeys(cx)
 
 	// 外观与显示器信息变化时重建整体布局；选中项等交互状态不在此依赖内，
 	// 因此选中变化只会更新对应 Tile 的样式，不会重建结果元素。
@@ -135,37 +149,26 @@ func View(cx *core.Scope, opts Options) core.Node {
 		if s.opts.Content != nil {
 			content = s.opts.Content()
 		}
+		s.active = content
 		return s.render(content)
 	})
 }
 
-// render 构建透明窗口内的视觉卡片。
-// 外层用留白容纳描边与阴影，内层视觉内容仍保持设计尺寸；透明 panel 没有
-// 系统 DWM 阴影，因此阴影必须由公开内容在窗口范围内绘制。
+// render 构建窗口内的视觉卡片。
+// 普通启动器保留透明留白与浮动卡片；独立正文窗口改用铺满客户区的普通外壳。
+// 头栏、根容器与卡片的形态各自在渲染作用域内切换：分离只重建头栏并更新
+// 样式，不重建正文槽位，因此插件控件与输入内容保持不变。
 func (s *state) render(content *Content) core.Node {
 	colors := s.colors()
+	// 头栏是唯一随分离状态重建的子树；正文控件不在此依赖内。
 	header := core.Dynamic(func(cx *core.Scope) core.Node {
-		if content != nil {
-			// 返回事件先交给菜单、下拉和其它覆盖层；只有它们没有消费 Escape
-			// 时先转交正文内层导航，再离开正文；不使用会抢走覆盖层 Escape 的 KeyAlways。
-			cx.OnBackPress(func() bool {
-				if content.BackPress != nil && content.BackPress() {
-					return true
-				}
-				if content.Back == nil {
-					return false
-				}
-				content.Back()
-				return true
-			})
-			if content.Detach != nil {
-				cx.OnKeyWith("ctrl+d", core.KeyOptions{When: core.KeyAlways}, content.Detach)
+		if s.detached() {
+			if content != nil {
+				return s.detachedBar(colors, content)
 			}
-			cx.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, func() {
-				if content.End != nil {
-					content.End()
-				}
-			})
+			return s.searchBar(colors)
+		}
+		if content != nil {
 			return s.contentBar(colors, content)
 		}
 		s.bindKeys(cx)
@@ -179,35 +182,144 @@ func (s *state) render(content *Content) core.Node {
 	} else {
 		body = core.Group{s.errorLine(), core.Dynamic(s.results)}
 	}
+
+	rootStyle := func() core.Style {
+		if s.detached() {
+			// 独立窗口不再有浮动卡片外观，正文占满整个客户区。
+			return core.Style{Direction: core.Column, FlexGrow: 1, Background: colors.background}
+		}
+		// 阴影留在窗口内，窗口边缘由阴影自然结束，而不是被裁掉。
+		return core.Style{Padding: core.All(PanelShadowInset), Direction: core.Column}
+	}
+	cardStyle := func() core.Style {
+		if s.detached() {
+			return core.Style{Direction: core.Column, FlexGrow: 1, Background: colors.background, Overflow: core.Hidden}
+		}
+		return core.Style{
+			Width:        core.Pt(s.width),
+			Direction:    core.Column,
+			Background:   colors.background,
+			CornerRadius: windowRadius,
+			// 描边与阴影都绘制在布局之外，落在透明窗口的留白里。
+			OutlineWidth: cardOutlineWidth,
+			OutlineColor: colors.border,
+			Shadows: []core.BoxShadow{{
+				Offset: core.Point{Y: cardShadowOffsetY},
+				Blur:   cardShadowBlur,
+				Color:  colors.shadow,
+			}},
+			Overflow: core.Hidden,
+		}
+	}
 	return core.View{
-		TestID: "launcher-surface",
-		Style: core.Style{
-			// 阴影留在窗口内，窗口边缘由阴影自然结束，而不是被裁掉。
-			Padding:   core.All(PanelShadowInset),
-			Direction: core.Column,
-		},
+		TestID: "launcher-surface", StyleFunc: rootStyle,
 		Children: []core.Node{
-			core.View{
-				TestID: "launcher-panel", OnLayout: s.opts.CardLayout,
-				Style: core.Style{
-					Width:        core.Pt(s.width),
-					Direction:    core.Column,
-					Background:   colors.background,
-					CornerRadius: windowRadius,
-					// 描边与阴影都绘制在布局之外，落在透明窗口的留白里。
-					OutlineWidth: cardOutlineWidth,
-					OutlineColor: colors.border,
-					Shadows: []core.BoxShadow{{
-						Offset: core.Point{Y: cardShadowOffsetY},
-						Blur:   cardShadowBlur,
-						Color:  colors.shadow,
-					}},
-					Overflow: core.Hidden,
-				},
-				Children: []core.Node{header, body},
-			},
+			core.View{TestID: "launcher-panel", OnLayout: s.opts.CardLayout, StyleFunc: cardStyle,
+				Children: []core.Node{header, body}},
 		},
 	}
+}
+
+// detached 返回当前窗口是否已转为独立正文窗口。
+func (s *state) detached() bool {
+	return s.opts.Detached != nil && s.opts.Detached()
+}
+
+// bindContentKeys 在启动器根作用域注册正文快捷键，使正文内的输入控件
+// 获得焦点时仍能收到分离与结束按键。没有正文时这些处理器不消费按键。
+// 返回事件先交给菜单、下拉和其它覆盖层；只有它们没有消费 Escape
+// 时先转交正文内层导航，再离开正文；不使用会抢走覆盖层 Escape 的 KeyAlways。
+func (s *state) bindContentKeys(cx *core.Scope) {
+	cx.OnBackPress(func() bool {
+		content := s.active
+		if content == nil {
+			return false
+		}
+		if content.BackPress != nil && content.BackPress() {
+			return true
+		}
+		if content.Back == nil {
+			return false
+		}
+		content.Back()
+		return true
+	})
+	cx.OnKeyWith("ctrl+d", core.KeyOptions{When: core.KeyAlways}, func() {
+		if content := s.active; content != nil && content.Detach != nil {
+			content.Detach()
+		}
+	})
+	cx.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, func() {
+		if content := s.active; content != nil && content.End != nil {
+			content.End()
+		}
+	})
+}
+
+// detachedBar 绘制独立正文窗口的自绘标题栏。
+// 系统窗口按钮由隐藏标题栏保留在右侧；这里只提供拖动、标题、正文操作与置顶。
+func (s *state) detachedBar(colors palette, content *Content) core.Node {
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		controls := desktop.TitleBar(cx)
+		children := make([]core.Node, 0, 6)
+		if s.opts.Brand != nil {
+			children = append(children, core.SVGView{SVG: s.opts.Brand,
+				Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}})
+		}
+		children = append(children,
+			core.Text{TestID: "plugin-detached-title", Content: content.Title,
+				Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: colors.text}},
+			core.View{Style: core.Style{FlexGrow: 1}},
+		)
+		if content.Actions != nil {
+			children = append(children, content.Actions)
+		}
+		children = append(children, s.pinButton(colors))
+		return core.View{
+			TestID:  "plugin-detached-header",
+			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
+			Style: core.Style{
+				Height: core.Pt(max(HeaderHeight, controls.Top)), FlexShrink: core.NoShrink,
+				Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8,
+				Padding:    core.Edges{Left: 12 + controls.Left, Right: 8 + controls.Right},
+				Background: colors.background, Borders: core.Edges{Bottom: 1}, BorderColor: colors.border,
+			},
+			Children: children,
+		}
+	})
+}
+
+// pinButton 切换独立窗口置顶；按钮是普通控件，不参与标题栏拖动。
+func (s *state) pinButton(colors palette) core.Node {
+	pinned := s.pinned.Get()
+	label, background := "置顶", colors.background
+	if pinned {
+		label, background = "取消置顶", colors.selected
+	}
+	return base.Button{
+		TestID: "plugin-detached-pin", Label: label,
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		Style: core.Style{
+			Height: core.Pt(28), Direction: core.Row, AlignItems: core.AlignCenter,
+			Padding: core.Symmetric(0, 8), CornerRadius: 6, Background: background,
+			Color: colors.text, FontSize: 12,
+			Hover:        &core.Style{Background: colors.hover},
+			FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text},
+		},
+		OnPress:  func(core.PressEvent) { s.togglePin() },
+		Children: []core.Node{core.Text{Content: label}},
+	}
+}
+
+// togglePin 在普通与浮动窗口层级间切换，并在当前按钮上反映状态。
+func (s *state) togglePin() {
+	pinned := !s.pinned.GetUntracked()
+	s.pinned.Set(pinned)
+	level := desktop.WindowLevelNormal
+	if pinned {
+		level = desktop.WindowLevelFloating
+	}
+	desktop.SetWindowLevel(s.cx, level)
 }
 
 // bindKeys 注册结果导航与 Esc 按键。

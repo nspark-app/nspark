@@ -58,6 +58,7 @@ func (f *fakePluginSession) crash(err error) {
 type runnerHarness struct {
 	app      *nsgotest.App
 	surface  *nsgotest.Surface
+	panel    *mainPanel
 	mode     *core.Signal[string]
 	visible  *core.Signal[bool]
 	runner   *pluginRunner
@@ -73,6 +74,20 @@ func startRunnerHarness(t *testing.T, recovery time.Duration, open pluginSession
 
 // startRunnerHarnessWith 允许用例模拟设置页在运行期间更新恢复期。
 func startRunnerHarnessWith(t *testing.T, recovery func() time.Duration, open pluginSessionOpener) *runnerHarness {
+	t.Helper()
+	return startRunnerHarnessMode(t, recovery, open, false)
+}
+
+// startNativeRunnerHarness 不注入可见信号，由真实主面板窗口驱动隐藏与恢复。
+func startNativeRunnerHarness(t *testing.T, recovery time.Duration) *runnerHarness {
+	t.Helper()
+	return startRunnerHarnessMode(t, func() time.Duration { return recovery }, nil, true)
+}
+
+// startRunnerHarnessMode 组装生产主面板；nativeVisible 为真时使用真实窗口状态。
+func startRunnerHarnessMode(
+	t *testing.T, recovery func() time.Duration, open pluginSessionOpener, nativeVisible bool,
+) *runnerHarness {
 	t.Helper()
 	h := &runnerHarness{sessions: make(chan pluginSession, 4), errors: make(chan error, 4)}
 	if open == nil {
@@ -95,7 +110,7 @@ func startRunnerHarnessWith(t *testing.T, recovery func() time.Duration, open pl
 		showSettings := func() { showPanelMode(panel, h.mode, panelModeSettings) }
 		showLauncher := func() { showPanelMode(panel, h.mode, panelModeLauncher) }
 		index := search.NewIndex(nil)
-		h.runner = newPluginRunner(cx, pluginRunnerOptions{
+		options := pluginRunnerOptions{
 			Open: open,
 			Lookup: func(id string) (catalog.Record, bool) {
 				if id != runnerTestID {
@@ -104,12 +119,16 @@ func startRunnerHarnessWith(t *testing.T, recovery func() time.Duration, open pl
 				return pluginSearchRecord(t, runnerTestID, true), true
 			},
 			Mode: h.mode, Brand: brand, Recovery: recovery,
-			Visible: func() bool { return h.visible.Get() },
-		})
+		}
+		if !nativeVisible {
+			options.Visible = func() bool { return h.visible.Get() }
+		}
+		h.runner = newPluginRunner(cx, options)
 		panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, brand, h.mode, settingsview.Options{}, h.runner,
 			showSettings, showLauncher, func() *mainPanel { return panel },
 		))
+		h.panel = panel
 		h.runner.Bind(panel.view)
 		panel.Focus()
 	}, testDesktopEnvironment())
@@ -148,6 +167,20 @@ func (h *runnerHarness) setVisible(t *testing.T, visible bool) {
 	t.Helper()
 	h.app.Post(func() { h.visible.Set(visible) })
 	h.app.Settle()
+}
+
+// hide 关闭真实主面板并等待原生可见状态生效。
+func (h *runnerHarness) hide(t *testing.T) {
+	t.Helper()
+	h.app.Post(h.panel.Hide)
+	h.surface.WaitUntil(time.Second, func() bool { return !h.surface.WindowState().Visible })
+}
+
+// show 重新显示主面板，与快捷键/托盘恢复共用 Focus 路径。
+func (h *runnerHarness) show(t *testing.T) {
+	t.Helper()
+	h.app.Post(h.panel.Focus)
+	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
 }
 
 func requireSessionClosed(t *testing.T, session *fakePluginSession) {
@@ -318,6 +351,39 @@ func TestPluginRunnerRecoveryUsesLatestSetting(t *testing.T) {
 	h.setVisible(t, false)
 	h.surface.WaitFor("id:launcher-query", time.Second)
 	requireSessionClosed(t, session)
+}
+
+// TestNativePluginRunnerRecoversAcrossRealHide 用真实窗口的隐藏/显示验证：
+// 恢复期内重新显示保留同一正文；期限届满后关闭会话，下次显示回到搜索。
+// 原生测试的 NSGo 时钟仍需显式推进，这里不宣称真实墙钟时长已验收。
+func TestNativePluginRunnerRecoversAcrossRealHide(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口的隐藏与恢复")
+	}
+	const recovery = 500 * time.Millisecond
+	h := startNativeRunnerHarness(t, recovery)
+	session := h.openAndWait(t)
+
+	// 恢复期内重新显示，不得因原生隐藏重建或关闭会话。
+	h.hide(t)
+	h.app.Advance(recovery / 5)
+	h.show(t)
+	h.surface.Find("id:fake-plugin")
+	requireNotClosed(t, session)
+
+	// 再次隐藏并超过恢复期，会话关闭；重新显示为启动器搜索。
+	h.hide(t)
+	h.app.Advance(recovery + time.Second)
+	h.app.WaitUntil(3*time.Second, func() bool {
+		select {
+		case <-session.Done():
+			return true
+		default:
+			return false
+		}
+	})
+	h.show(t)
+	h.surface.WaitFor("id:launcher-query", time.Second)
 }
 
 func requireNotClosed(t *testing.T, session *fakePluginSession) {

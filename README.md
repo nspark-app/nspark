@@ -193,11 +193,11 @@ go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plug
 
 ```powershell
 nsgo test -target windows ./internal/launcher
-nsgo test -target windows -run 'TestNativeLauncher|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestLauncherKeyBinding|TestLauncherHotkey|TestSettingsSingleton|TestSettingsDetach|TestNativeDetachedSettings|TestPluginInstall|TestPluginSearch|TestPluginEnabled' ./internal/app
+nsgo test -target windows -run 'TestNativeLauncher|TestNativePluginRunner|TestNativeSettingsPanel|TestLauncherOpensHostSettings|TestLauncherSettingsEscape|TestLauncherKeyBinding|TestLauncherHotkey|TestSettingsSingleton|TestSettingsDetach|TestNativeDetachedSettings|TestPluginInstall|TestPluginSearch|TestPluginEnabled' ./internal/app
 nsgo test -target windows ./internal/settings
 ```
 
-官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。
+官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。`TestNativePluginRunnerRecoversAcrossRealHide` 用真实原生窗口的隐藏与显示验证恢复期内保留同一会话、期限届满后关闭；NSGo 测试时钟需显式推进，不等同于真实系统前台切换、墙钟时长或多显示器验收。
 
 内部运行会话另有受控 TSX 测试，**会执行测试文件内自制的代码**，不读取或运行真实用户包。它们使用临时 Store，在无头模式验证合同，并可经官方 CLI 验证原生视图、错误、加载取消与关闭：
 

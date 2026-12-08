@@ -2,5 +2,11 @@ name: NSpark
 id: dev.nspark.launcher
 version: 0.1.0
 
+# Windows 安装程序据此注册 .nspark 文件关联；双击只把文件路径交给运行中的
+# 应用，由应用打开本地插件安装预览，不直接执行插件，也不抢占其他扩展名。
+file_types:
+  - name: NSpark 插件包
+    extensions: [nspark]
+
 dev:
   target: native

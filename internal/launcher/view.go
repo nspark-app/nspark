@@ -48,6 +48,9 @@ type Options struct {
 	Content func() *Content
 	// SearchMode 在输入节点清理时报告宿主最新模式，区分视觉重建与正文切换。
 	SearchMode func() bool
+	// CardLayout 在视觉卡片每次布局后报告其窗口坐标；宿主据此调整透明窗口尺寸。
+	// 它只观察布局，不拥有卡片内容或窗口生命周期。
+	CardLayout func(core.Bounds)
 }
 
 // Content 是主面板当前展示的正文及其顶部导航；正文可以由宿主嵌入，
@@ -185,7 +188,7 @@ func (s *state) render(content *Content) core.Node {
 		},
 		Children: []core.Node{
 			core.View{
-				TestID: "launcher-panel",
+				TestID: "launcher-panel", OnLayout: s.opts.CardLayout,
 				Style: core.Style{
 					Width:        core.Pt(s.width),
 					Direction:    core.Column,

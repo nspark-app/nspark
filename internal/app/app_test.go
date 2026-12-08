@@ -29,8 +29,9 @@ func TestLauncherTrayAndQuit(t *testing.T) {
 	}
 	a := startTestApp(t, t.Context(), nil, noApplications, nsgotest.HotKeyTaken("alt+space"))
 	panel := launcherPanel(t, a)
-	if !panel.Config().HideOnBlur || !panel.Exists("id:launcher-query") {
-		t.Fatal("启动器应在原生失焦隐藏面板内显示搜索框")
+	if panel.Config().Kind != nsgotest.SurfaceWindow || !panel.Config().SkipTaskbar ||
+		!panel.Exists("id:launcher-query") {
+		t.Fatal("启动器应在不占任务栏的普通窗口内显示搜索框")
 	}
 	if panel.Close() {
 		t.Fatal("关闭请求不应销毁启动器面板")
@@ -103,16 +104,18 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		index := search.NewIndex(entries)
-		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
+		var main *mainPanel
+		main = openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			h.scope = view
 			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil,
-				func() bool { return true }, nil)(view)
+				func() bool { return true }, nil,
+				func(bounds core.Bounds) { main.cardLaidOut(bounds) })(view)
 		})
-		panel.OnClosing(cx, func(e *desktop.WindowClosing) {
+		main.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()
-			panel.Hide()
+			main.Hide()
 		})
-		panel.Focus()
+		main.Focus()
 	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
 
 	h.panel = launcherPanel(t, h.app)
@@ -282,17 +285,20 @@ func TestNativeLauncherExpansionStaysInWorkArea(t *testing.T) {
 
 	// 复用宿主的面板构造，只在内容回调中捕获供图线程使用的面板 Scope。
 	var panelScope *core.Scope
+	var main *mainPanel
 	a := nsgotest.StartApp(t, func(cx *core.Scope) {
-		panel := openLauncherPanel(cx, func(view *core.Scope) core.Node {
+		main = openLauncherPanel(cx, func(view *core.Scope) core.Node {
 			panelScope = view
 			index := search.NewIndex(entries)
 			return launcher.View(view, launcher.Options{
 				Index:      func() *search.Index { return index },
 				Brand:      core.MustParseSVG(brandSVG),
 				SearchMode: func() bool { return true },
+				// 直接构建视图时也要接线卡片布局，窗口才会随内容增减高度。
+				CardLayout: func(bounds core.Bounds) { main.cardLaidOut(bounds) },
 			})
 		})
-		panel.Focus()
+		main.Focus()
 	}, nsgotest.Environment(core.Environment{ReduceMotion: true})) // 禁用动画，不覆盖系统显示器信息。
 	panel := launcherPanel(t, a)
 	panel.WaitUntil(wait, func() bool { return panel.WindowState().Visible })
@@ -471,8 +477,8 @@ func TestLauncherOpensHostSettings(t *testing.T) {
 	before := a.Surfaces()
 	for _, surface := range before {
 		t.Logf("打开设置前 surface: %+v", surface.Config())
-		if kind := surface.Config().Kind; kind != nsgotest.SurfacePanel && kind != nsgotest.SurfaceTrayIcon {
-			t.Fatalf("应用不应创建额外窗口，surface = %+v", surface.Config())
+		if cfg := surface.Config(); cfg.ID != panel.Config().ID && cfg.Kind != nsgotest.SurfaceTrayIcon {
+			t.Fatalf("应用不应创建额外窗口，surface = %+v", cfg)
 		}
 	}
 	panel.Type(query, "shez")
@@ -613,14 +619,7 @@ func noApplications(context.Context) ([]search.Entry, error) { return nil, nil }
 
 func launcherPanel(t *testing.T, a *nsgotest.App) *nsgotest.Surface {
 	t.Helper()
-	var panels []*nsgotest.Surface
-	for _, surface := range a.Surfaces() {
-		if surface.Config().Kind == nsgotest.SurfacePanel {
-			panels = append(panels, surface)
-		}
-	}
-	if len(panels) != 1 {
-		t.Fatalf("期望一个启动器面板，实际 %d 个", len(panels))
-	}
-	return panels[0]
+	// 启动器可以是搜索内容，也可以显示设置或插件正文；用根内容标识定位，
+	// 不依赖窗口种类或标题。
+	return a.Surface("id:launcher-surface")
 }

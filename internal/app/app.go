@@ -226,6 +226,7 @@ func (a *Application) launcherContent(
 	content func() *launcher.Content,
 	searchMode func() bool,
 	runner *pluginRunner,
+	cardLayout func(core.Bounds),
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
@@ -235,6 +236,7 @@ func (a *Application) launcherContent(
 			OpenSettings:  openSettings,
 			Content:       content,
 			SearchMode:    searchMode,
+			CardLayout:    cardLayout,
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {

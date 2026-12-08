@@ -61,7 +61,8 @@ func settingsWindows(t *testing.T, app *nsgotest.App) []*nsgotest.Surface {
 	t.Helper()
 	var windows []*nsgotest.Surface
 	for _, surface := range app.Surfaces() {
-		if surface.Config().Kind == nsgotest.SurfaceWindow {
+		// 启动器本身也是普通窗口；只统计标题为内置设置的单例窗口。
+		if cfg := surface.Config(); cfg.Kind == nsgotest.SurfaceWindow && cfg.Title == settingsview.Title {
 			windows = append(windows, surface)
 		}
 	}

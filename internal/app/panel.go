@@ -1,6 +1,8 @@
 package app
 
 import (
+	"time"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -94,8 +96,11 @@ func (a *Application) panelContent(
 				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
 			}
 		}
+		// 卡片布局回调在渲染期才解析主面板：构造正文时外层尚未返回面板实例。
+		cardLayout := func(bounds core.Bounds) { panel().cardLaidOut(bounds) }
 		return a.launcherContent(index, brand, showSettings, content,
-			func() bool { return mode.GetUntracked() == panelModeLauncher }, runner)(view)
+			func() bool { return mode.GetUntracked() == panelModeLauncher }, runner,
+			cardLayout)(view)
 	}
 }
 
@@ -192,85 +197,103 @@ func showPanelMode(panel *mainPanel, mode *core.Signal[string], value string) {
 	}
 }
 
-// openLauncherPanel 使用原生面板承载启动器及嵌入正文，尺寸由内容决定。
-// 设置正文可以比搜索结果更高，但视觉宽度与四周透明阴影留白始终共用。
+// 启动器失焦轮询与首次显示的宽限期。
+// 原生窗口没有逐窗口失焦事件，使用有界轮询前台窗口句柄；宽限期避免窗口
+// 尚未取得前台时被自己的第一次检查隐藏。
+const (
+	launcherFocusPoll  = 60 * time.Millisecond
+	launcherFocusGrace = 750 * time.Millisecond
+)
+
+// openLauncherPanel 使用隐藏标题栏、不占任务栏的透明普通窗口承载启动器。
+// 与 panel 不同，普通窗口可以在分离插件时原地去掉任务栏限制并保留同一
+// 视图树；尺寸由视觉卡片布局回传后显式设置。
 func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mainPanel {
 	panel := &mainPanel{}
-	panel.Window = desktop.OpenPanel(cx, desktop.PanelOptions{
-		Width: launcher.PanelOuterWidth,
-		Height: max(launcher.PanelOuterMaxHeight,
-			settingsview.Height+launcher.HeaderHeight+2*launcher.PanelShadowInset),
-		FitContent: true, Transparent: true, HideOnBlur: true,
-		PointerEvents: desktop.WindowPointerPainted,
+	panel.Window = desktop.OpenWindow(cx, desktop.WindowOptions{
+		Title: appName,
+		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
+		Hidden: true, Transparent: true, NoShadow: true, SkipTaskbar: true,
+		TitleBar: desktop.TitleBarHidden, PointerEvents: desktop.WindowPointerPainted,
+		Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(view *core.Scope) core.Node {
 		panel.view = view
-		keepLauncherPanelInWorkArea(view)
-		panel.watchPosition()
+		// 隐藏标题栏保留零高度，正文自绘顶栏；系统控件全部隐藏。
+		desktop.SetTitleBar(view, desktop.TitleBarHidden, 0)
+		desktop.SetWindowControls(view, desktop.WindowControls{Hidden: true})
+		desktop.SetWindowLevel(view, desktop.WindowLevelFloating)
 		return content(view)
 	})
 	return panel
 }
 
-// mainPanel 集中管理所有唤起路径，记录原生最后位置；宽高仍由 FitContent 决定。
-// 不保存跨进程坐标，不改 NSGo panel 的默认首次显示策略。
+// mainPanel 集中管理启动器窗口的唤起、尺寸与失焦隐藏。
+// 分离插件后同一窗口转换为独立插件窗口，随后由新的启动器窗口承接搜索。
 type mainPanel struct {
 	*desktop.Window
 	view *core.Scope
-	last core.WindowFrame
-	// anchored 首次显示沿用 NSGo 默认定位，只有恢复时才启用显式锚点。
-	anchored bool
 	// settings 只登记唯一内置设置，分离后仍由同一主面板入口路由。
 	settings *settingsSession
+	// shown 表示窗口已显示过；此后内容变化保持用户已有位置。
+	shown bool
+	// focusStop 是当前前台轮询；只在图线程读写。
+	focusStop func() bool
+	// foreground 覆盖前台判断，仅测试使用；nil 时使用原生窗口句柄。
+	foreground func() bool
 }
 
-// watchPosition 只记住可见面板的实际位置，并同步原生定位锚点。
-// 拖动后 FitContent 也使用新锚点，不能再被上一次唤起的旧锚点拉回去。
-func (p *mainPanel) watchPosition() {
-	window := desktop.CurrentWindow(p.view)
-	p.view.Effect(func() {
-		if !window.Visible() || !desktop.CanPlaceWindows(p.view) {
-			return
-		}
-		frame := desktop.Frame(p.view)
-		if frame.Move && frame.Width > 0 && frame.Height > 0 && frame != p.last {
-			p.last = frame
-			if p.anchored {
-				p.placeBeforeShow()
-			}
-		}
-	})
-}
-
-// placeBeforeShow 使用 NSGo 0.5.0 公开的 MoveTo，让 OrderFront 在显示前完成定位。
-// 该版本锚点间隙为 6 points；锚点从工作区顶边向下覆盖，避免增高时翻到锚点上方。
-// 位置超出工作区时仍交由 NSGo 夹取，宽高继续由 FitContent 决定。
-func (p *mainPanel) placeBeforeShow() {
-	if p.view == nil || !p.last.Move {
+// cardLaidOut 接收视觉卡片布局后的尺寸，窗口高度始终包含四周阴影留白。
+func (p *mainPanel) cardLaidOut(bounds core.Bounds) {
+	if p == nil || p.view == nil || p.view.Disposed() || bounds.Size.Height <= 0 {
 		return
 	}
-	const anchorGap core.Points = 6
-	area := p.view.Env().Display().VisibleFrame
-	anchor := core.Bounds{
-		Origin: core.Point{X: p.last.X, Y: area.Origin.Y - anchorGap},
-		Size:   core.Size{Width: p.last.Width, Height: max(0, p.last.Y-area.Origin.Y)},
-	}
-	// 此 Window 始终是未 Dock 的 panel；MoveTo 只登记锚点，不显示隐藏窗口。
-	_ = p.Window.MoveTo(anchor, core.PlaceBottom)
+	p.fit(bounds.Size.Height + 2*launcher.PanelShadowInset)
 }
 
-// Focus 先登记定位锚点，再显示原有窗口；不在可见后追加 SetWindowFrame 造成闪动。
+// fit 设置透明窗口的实际尺寸；首次显示前居中，之后保持当前位置并夹在工作区内。
+func (p *mainPanel) fit(height core.Points) {
+	width := launcher.PanelOuterWidth
+	area := p.view.Env().Display().VisibleFrame
+	frame := desktop.Frame(p.view)
+	if area.Size.Width > 0 {
+		width = min(width, area.Size.Width)
+	}
+	if area.Size.Height > 0 {
+		height = min(height, area.Size.Height)
+	}
+
+	x, y := frame.X, frame.Y
+	if !p.shown || !frame.Move || frame.Width <= 0 || frame.Height <= 0 {
+		if area.Size.Width > 0 {
+			x = area.Origin.X + (area.Size.Width-width)/2
+		}
+		if area.Size.Height > 0 {
+			y = area.Origin.Y + (area.Size.Height-height)/2
+		}
+	}
+	next := core.WindowFrame{X: x, Y: y, Width: width, Height: height, Move: true}
+	if area.Size.Width > 0 && area.Size.Height > 0 {
+		next = next.Within(area)
+	}
+	// 原生帧按设备像素取整，小于一个点的差异不再重复设置。
+	if frame.Move && absPoints(frame.X, next.X) <= 1 && absPoints(frame.Y, next.Y) <= 1 &&
+		absPoints(frame.Width, next.Width) <= 1 && absPoints(frame.Height, next.Height) <= 1 {
+		return
+	}
+	desktop.SetWindowFrame(p.view, next)
+}
+
+// Focus 显示原窗口并开始前台轮询；不重建窗口或正文。
 func (p *mainPanel) Focus() {
 	if p == nil || p.Window == nil || p.Window.Closed() {
 		return
 	}
-	if p.last.Move {
-		p.anchored = true
-		p.placeBeforeShow()
-	}
+	p.shown = true
 	p.Window.Focus()
+	p.watchFocus()
 }
 
-// Toggle 与快捷键共用 Focus 的位置恢复，不直接调用会重新定位的原生 Toggle。
+// Toggle 与快捷键共用焦点路径，不调用会重新定位的原生 Toggle。
 func (p *mainPanel) Toggle() {
 	if p == nil || p.Window == nil || p.Window.Closed() {
 		return
@@ -282,21 +305,60 @@ func (p *mainPanel) Toggle() {
 	p.Focus()
 }
 
-// keepLauncherPanelInWorkArea 仅在随正文增高后超出工作区时移动原点。
-// 宽高始终交给 FitContent；空间足够时不重新居中、不改变已有位置。
-func keepLauncherPanelInWorkArea(view *core.Scope) {
-	view.Effect(func() {
-		if !desktop.CurrentWindow(view).Visible() || !desktop.CanPlaceWindows(view) {
+// Hide 隐藏窗口并停止前台轮询；窗口和正文保留给下次唤起。
+func (p *mainPanel) Hide() {
+	if p == nil {
+		return
+	}
+	p.stopFocusWatch()
+	if p.Window != nil && !p.Window.Closed() {
+		p.Window.Hide()
+	}
+}
+
+// watchFocus 轮询窗口是否仍是系统前台窗口，失焦后隐藏启动器。
+// 宽限期内尚未取得前台不立即隐藏；一旦取得过后台，下一次前台切换即隐藏。
+func (p *mainPanel) watchFocus() {
+	p.stopFocusWatch()
+	if p.view == nil || p.view.Disposed() {
+		return
+	}
+	foreground := p.foreground
+	if foreground == nil {
+		foreground = func() bool { return launcherForeground(p.view) }
+	}
+	deadline := p.view.Now().Add(launcherFocusGrace)
+	wasFocused := false
+	var check func()
+	check = func() {
+		if p.Window == nil || p.Window.Closed() || !p.Visible() || p.view.Disposed() {
+			p.focusStop = nil
 			return
 		}
-		frame := desktop.Frame(view)
-		area := view.Env().Display().VisibleFrame
-		if !frame.Move || frame.Width <= 0 || frame.Height <= 0 || area.Size.Width <= 0 || area.Size.Height <= 0 {
+		if foreground() {
+			wasFocused = true
+		} else if wasFocused || !p.view.Now().Before(deadline) {
+			p.focusStop = nil
+			p.Hide()
 			return
 		}
-		placed := frame.Within(area)
-		if placed.X != frame.X || placed.Y != frame.Y {
-			desktop.SetWindowFrame(view, desktop.WindowFrame{X: placed.X, Y: placed.Y, Move: true})
-		}
-	})
+		p.focusStop = p.view.AfterFunc(launcherFocusPoll, check)
+	}
+	p.focusStop = p.view.AfterFunc(launcherFocusPoll, check)
+}
+
+// stopFocusWatch 取消尚未执行的前台轮询；没有轮询时不做任何事。
+func (p *mainPanel) stopFocusWatch() {
+	if p.focusStop != nil {
+		p.focusStop()
+		p.focusStop = nil
+	}
+}
+
+// absPoints 返回两个布局点的绝对差，用于容忍原生像素取整。
+func absPoints(a, b core.Points) core.Points {
+	if a > b {
+		return a - b
+	}
+	return b - a
 }

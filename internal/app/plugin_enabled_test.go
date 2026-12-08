@@ -345,10 +345,10 @@ func TestPluginEnabledSearchNeverCallsPlatformOpener(t *testing.T) {
 	}
 	pluginEnabledCurrent(t, root, record)
 	if current := launcherPanel(t, app).Config(); current.ID != panelID {
-		t.Fatal("拒绝运行更换了主面板")
+		t.Fatal("拒绝运行更换了主窗口")
 	}
 	for _, surface := range app.Surfaces() {
-		if surface.Config().Kind == nsgotest.SurfaceWindow {
+		if surface.Config().Kind == nsgotest.SurfaceWindow && surface.Config().ID != panelID {
 			t.Fatalf("尚未接入运行时却创建了独立窗口：%+v", surface.Config())
 		}
 	}
@@ -609,11 +609,11 @@ func openPluginEnabledSettings(t *testing.T, h *hostInstallHarness, checked bool
 
 func checkPluginEnabledPanelIdentity(t *testing.T, h *hostInstallHarness, id uint32) {
 	t.Helper()
-	if got := launcherPanel(t, h.app).Config(); got.ID != id || got.Kind != nsgotest.SurfacePanel {
-		t.Fatalf("详情操作更换了主面板：%+v", got)
+	if got := launcherPanel(t, h.app).Config(); got.ID != id || got.Kind != nsgotest.SurfaceWindow {
+		t.Fatalf("详情操作更换了主窗口：%+v", got)
 	}
 	for _, surface := range h.app.Surfaces() {
-		if surface.Config().Kind == nsgotest.SurfaceWindow {
+		if surface.Config().Kind == nsgotest.SurfaceWindow && surface.Config().ID != id {
 			t.Fatalf("状态管理或拒绝运行额外创建独立窗口：%+v", surface.Config())
 		}
 	}

@@ -15,14 +15,12 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 const (
 	// pluginOpenTimeout 限制一次已安装入口的读取与沙箱创建，超时后不展示半启动内容。
 	pluginOpenTimeout = 10 * time.Second
-	// pluginRecoveryDefault 是失焦隐藏后保留内嵌会话的默认恢复期。
-	// 恢复期 0 表示隐藏后立即关闭；进程退出不恢复。用户可配置项尚未接入。
-	pluginRecoveryDefault = 5 * time.Minute
 
 	// 以下固定文案不包含脚本错误文本、插件路径或运行时细节。
 	pluginMessageLoading    = "正在启动插件…"
@@ -57,14 +55,14 @@ type pluginSession interface {
 type pluginSessionOpener func(ctx context.Context, id, transactionID string) (pluginSession, error)
 
 // pluginRunnerOptions 组装内嵌会话所需的应用依赖。
-// Recovery 必须由调用方显式给出；0 表示失焦隐藏后立即关闭。
+// Recovery 在每次隐藏时读取当前恢复期；nil 使用默认 5 分钟，0 表示立即关闭。
 type pluginRunnerOptions struct {
 	Open     pluginSessionOpener
 	Lookup   func(id string) (catalog.Record, bool)
 	Mode     *core.Signal[string]
 	Brand    *core.SVG
 	Log      *slog.Logger
-	Recovery time.Duration
+	Recovery func() time.Duration
 	// Visible 返回主面板真实可见状态；nil 时在 Bind 后读取宿主窗口。
 	Visible func() bool
 }
@@ -80,7 +78,7 @@ type pluginRunner struct {
 	mode     *core.Signal[string]
 	brand    *core.SVG
 	log      *slog.Logger
-	recovery time.Duration
+	recovery func() time.Duration
 	visible  func() bool
 
 	phase   *core.Signal[pluginPhase]
@@ -101,11 +99,9 @@ type pluginRunner struct {
 
 // newPluginRunner 创建会话状态；构造阶段不读取安装目录，也不挂载正文。
 func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner {
-	recovery := max(options.Recovery, 0)
-
 	return &pluginRunner{
 		cx: cx, open: options.Open, lookup: options.Lookup, mode: options.Mode,
-		brand: options.Brand, log: options.Log, recovery: recovery, visible: options.Visible,
+		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
@@ -319,14 +315,19 @@ func (r *pluginRunner) hidden() {
 		r.Exit()
 		return
 	}
-	if r.recovery <= 0 {
+	// 每个隐藏时刻读取最新配置；修改设置只影响之后的隐藏，不重排已启动的期限。
+	recovery := settingsview.DefaultPluginRecovery
+	if r.recovery != nil {
+		recovery = max(r.recovery(), 0)
+	}
+	if recovery <= 0 {
 		r.Exit()
 		return
 	}
 	if r.recoverStop != nil {
 		return
 	}
-	r.recoverStop = r.cx.AfterFunc(r.recovery, func() {
+	r.recoverStop = r.cx.AfterFunc(recovery, func() {
 		r.recoverStop = nil
 		if r.mode.GetUntracked() != panelModePlugin || r.lastVisible {
 			return

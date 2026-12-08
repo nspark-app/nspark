@@ -126,6 +126,11 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	login := newLoginItem(cx)
 	settings.Hotkey = key.options()
 	settings.LaunchAtLogin = login.options()
+	// 恢复期由设置页保存；信号让运行器在之后每次隐藏时读取最新值。
+	recovery := core.NewSignal(cx, settingsview.ReadSavedPluginRecovery(cx))
+	settings.PluginRecovery = settingsview.PluginRecoveryOptions{
+		Value: recovery.Get, Change: recovery.Set,
+	}
 	showHotkeySettings := func() {
 		settings.Section.Set(settingsview.SectionGeneral)
 		showSettings()
@@ -155,7 +160,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			}
 			return catalog.Record{}, false
 		},
-		Mode: mode, Brand: brand, Log: a.log, Recovery: pluginRecoveryDefault,
+		Mode: mode, Brand: brand, Log: a.log, Recovery: recovery.Get,
 	})
 	panel = openLauncherPanel(cx, a.panelContent(index.Get, brand, mode, settings, runner, showSettings, showLauncher,
 		func() *mainPanel { return panel }))

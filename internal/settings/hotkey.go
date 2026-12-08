@@ -363,7 +363,7 @@ func (r *hotkeyRecorder) request(key string) {
 	r.options.Change(key)
 }
 
-// generalSettingsPage 沿用 ZTools 的通用页布局，承载基础设置中的呼出快捷键与开机启动。
+// generalSettingsPage 沿用 ZTools 的通用页布局，承载基础设置中的呼出快捷键、开机启动与插件恢复期。
 // 页面作为独立 Func 挂载，局部按键及注册反馈不订阅外层设置 Dynamic。
 func generalSettingsPage(scope *core.Scope, settings Options, colors settingsTheme) core.Node {
 	r := newHotkeyRecorder(scope, settings.Hotkey, settings.Visible)
@@ -399,6 +399,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 						Style: core.Style{Color: colors.subtle, FontSize: 12},
 					},
 					launchAtLoginRow(scope, settings.LaunchAtLogin, colors),
+					pluginRecoveryRow(scope, settings.PluginRecovery, colors),
 				},
 			},
 			core.Dynamic(func(*core.Scope) core.Node {

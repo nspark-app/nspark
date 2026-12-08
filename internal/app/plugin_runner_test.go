@@ -29,7 +29,12 @@ type fakePluginSession struct {
 }
 
 func newFakePluginSession(text string) *fakePluginSession {
-	return &fakePluginSession{node: core.Text{TestID: "fake-plugin", Content: text}, done: make(chan struct{})}
+	return newFakePluginSessionNode(core.Text{TestID: "fake-plugin", Content: text})
+}
+
+// newFakePluginSessionNode 允许用例注入可聚焦正文，验证宿主焦点交接与 Escape 路由。
+func newFakePluginSessionNode(node core.Node) *fakePluginSession {
+	return &fakePluginSession{node: node, done: make(chan struct{})}
 }
 
 func (f *fakePluginSession) Mount(*core.Scope) (core.Node, error) { return f.node, nil }
@@ -62,6 +67,12 @@ type runnerHarness struct {
 
 // startRunnerHarness 复用生产主面板与正文切换，只把会话创建替换为假实现。
 func startRunnerHarness(t *testing.T, recovery time.Duration, open pluginSessionOpener) *runnerHarness {
+	t.Helper()
+	return startRunnerHarnessWith(t, func() time.Duration { return recovery }, open)
+}
+
+// startRunnerHarnessWith 允许用例模拟设置页在运行期间更新恢复期。
+func startRunnerHarnessWith(t *testing.T, recovery func() time.Duration, open pluginSessionOpener) *runnerHarness {
 	t.Helper()
 	h := &runnerHarness{sessions: make(chan pluginSession, 4), errors: make(chan error, 4)}
 	if open == nil {
@@ -162,6 +173,20 @@ func TestPluginRunnerOpensEmbeddedAndEscapeExits(t *testing.T) {
 	}
 }
 
+// TestPluginRunnerEscapeFromFocusedBody 验证焦点交给插件控件后，Esc 仍由宿主退出。
+func TestPluginRunnerEscapeFromFocusedBody(t *testing.T) {
+	h := startRunnerHarness(t, 5*time.Minute, nil)
+	session := newFakePluginSessionNode(core.Input{TestID: "fake-plugin", Label: "插件输入", AutoFocus: true})
+	h.sessions <- session
+	h.open(t)
+	h.surface.WaitFor("id:fake-plugin", 3*time.Second)
+	h.app.WaitUntil(3*time.Second, func() bool { return h.surface.Find("id:fake-plugin").Focused })
+
+	h.surface.Key("Escape")
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	requireSessionClosed(t, session)
+}
+
 func TestPluginRunnerOpenFailureStaysInContent(t *testing.T) {
 	h := startRunnerHarness(t, 5*time.Minute, nil)
 	h.errors <- errors.New("secret/path must not be shown")
@@ -255,6 +280,19 @@ func TestPluginRunnerRecoveryWindowKeepsAndExpires(t *testing.T) {
 func TestPluginRunnerRecoveryZeroClosesOnHide(t *testing.T) {
 	h := startRunnerHarness(t, 0, nil)
 	session := h.openAndWait(t)
+	h.setVisible(t, false)
+	h.surface.WaitFor("id:launcher-query", time.Second)
+	requireSessionClosed(t, session)
+}
+
+func TestPluginRunnerRecoveryUsesLatestSetting(t *testing.T) {
+	current := 2 * time.Minute
+	h := startRunnerHarnessWith(t, func() time.Duration { return current }, nil)
+	session := h.openAndWait(t)
+
+	// 设置页把恢复期改为 0 后，下一次隐藏立即关闭会话。
+	h.app.Post(func() { current = 0 })
+	h.app.Settle()
 	h.setVisible(t, false)
 	h.surface.WaitFor("id:launcher-query", time.Second)
 	requireSessionClosed(t, session)

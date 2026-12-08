@@ -153,7 +153,8 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 				}
 				return catalog.Record{}, false
 			},
-			Mode: mode, Brand: brand, Recovery: pluginRecoveryDefault,
+			Mode: mode, Brand: brand,
+			Recovery: func() time.Duration { return settingsview.DefaultPluginRecovery },
 		})
 		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			h.search.Get, brand, mode, h.settings, runner, showSettings, showLauncher,

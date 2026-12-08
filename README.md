@@ -139,16 +139,16 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 ```powershell
 go run ./cmd/nspark-dev create -id dev.example.minimal -name "示例插件" -host-api 1 -nsgo 0.5.0 .\minimal
-go run ./cmd/nspark-dev pack -host-api 1 -nsgo 0.5.0 -output .\minimal.nspark .\minimal
+go run ./cmd/nspark-dev pack -output .\minimal.nspark .\minimal
 go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 ```
 
-- 创建与打包只支持当前 NSGo **0.5.0** 编译器；`-host-api` 与 `-nsgo` 显式提供，示例 Host API 值不是已发布接口的声明。
+- 打包固定使用本轮支持的 Host API `1` 与 NSGo **0.5.0**，无需重复指定；create/check/test-install 仍显式提供兼容性参数，示例值不是已发布接口的声明。
 - 打包源入口默认 `src/main.tsx`，可用 `-source` 指定项目根内规范相对路径；清单 `entry` 是包中生成的 JS 文件名。不会把 bundle 写回源目录，只写入调用方指定的输出。
 - 清单声明的图标自动包含；其他资源用重复的 `-resource <根内路径>` 显式包含，目录递归收集，同一文件只写入一次。不会默认打包整个源码树、`.git`、`.env` 或本地凭据；显式资源及源码引用仍需开发者检查。
-- 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件、大小写冲突及已有输出会被拒绝。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
-- 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用，不自动覆盖旧包。
+- 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件及大小写冲突会被拒绝。已有普通输出会被同目录 rename 替换；替换失败时旧包保持不变。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
+- 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用。
 
 这是本地项目创建、编译、校验与安装演练工具；图形宿主已接入预览、确认、启用和主面板内运行。`run` 命令、能力授权、插件内容匹配、分离窗口/多实例、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
 

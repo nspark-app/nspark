@@ -14,7 +14,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
-// TestPackValidProject 验证有效项目编译、打包、正式复核和输出不覆盖。
+// TestPackValidProject 验证有效项目编译、打包、正式复核和输出替换。
 func TestPackValidProject(t *testing.T) {
 	dir, _ := createTestProject(t)
 	outParent := t.TempDir()
@@ -65,22 +65,11 @@ func TestPackValidProject(t *testing.T) {
 	verifyPackage(t, output)
 	assertNoStaging(t, outParent)
 
-	// 已有输出一律拒绝，且内容保持不变。
-	original, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatalf("ReadFile(output) error = %v", err)
+	// 同一路径再次打包应成功替换已有输出，且不影响同级文件。
+	if _, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile); err != nil {
+		t.Fatalf("second Pack() error = %v", err)
 	}
-	_, err = packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
-	if !errors.Is(err, ErrOutputExists) {
-		t.Fatalf("second Pack() error = %v, want ErrOutputExists", err)
-	}
-	after, err := os.ReadFile(output)
-	if err != nil {
-		t.Fatalf("ReadFile(output) error = %v", err)
-	}
-	if string(after) != string(original) {
-		t.Fatalf("existing output was modified")
-	}
+	verifyPackage(t, output)
 	if data, err := os.ReadFile(sibling); err != nil || string(data) != "keep" {
 		t.Fatalf("sibling file changed: data=%q err=%v", data, err)
 	}
@@ -557,25 +546,67 @@ func TestPackOutputValidation(t *testing.T) {
 		}
 	})
 
-	t.Run("existing output", func(t *testing.T) {
+	t.Run("existing directory", func(t *testing.T) {
 		parent := t.TempDir()
 		output := filepath.Join(parent, "existing.nspark")
-		if err := os.WriteFile(output, []byte("keep"), 0o644); err != nil {
-			t.Fatalf("WriteFile(output) error = %v", err)
+		if err := os.Mkdir(output, 0o755); err != nil {
+			t.Fatalf("Mkdir(output) error = %v", err)
 		}
 
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
-		if !errors.Is(err, ErrOutputExists) {
-			t.Fatalf("Pack() error = %v, want ErrOutputExists", err)
-		}
-		data, err := os.ReadFile(output)
-		if err != nil {
-			t.Fatalf("ReadFile(output) error = %v", err)
-		}
-		if string(data) != "keep" {
-			t.Fatalf("existing output changed to %q", data)
+		if !errors.Is(err, ErrInvalidOutput) {
+			t.Fatalf("Pack() error = %v, want ErrInvalidOutput", err)
 		}
 	})
+}
+
+// TestPackReplacesExistingOutput 验证已有普通文件被新包替换。
+func TestPackReplacesExistingOutput(t *testing.T) {
+	dir, _ := createTestProject(t)
+	parent := t.TempDir()
+	output := filepath.Join(parent, "existing.nspark")
+	if err := os.WriteFile(output, []byte("old package"), 0o644); err != nil {
+		t.Fatalf("WriteFile(output) error = %v", err)
+	}
+
+	bundle := "console.log('replacement');\n"
+	if _, err := packWithCompiler(context.Background(), dir, output,
+		PackOptions{Policy: testPolicy()}, stubBundle(t, bundle)); err != nil {
+		t.Fatalf("Pack() error = %v", err)
+	}
+
+	members := readZipMembers(t, output)
+	if members[defaultEntry] != bundle {
+		t.Fatalf("bundle member = %q, want replacement", members[defaultEntry])
+	}
+	verifyPackage(t, output)
+	assertNoStaging(t, parent)
+}
+
+// TestPackFailurePreservesExistingOutput 验证打包失败时旧输出不被截断。
+func TestPackFailurePreservesExistingOutput(t *testing.T) {
+	dir, _ := createTestProject(t)
+	parent := t.TempDir()
+	output := filepath.Join(parent, "existing.nspark")
+	if err := os.WriteFile(output, []byte("keep"), 0o644); err != nil {
+		t.Fatalf("WriteFile(output) error = %v", err)
+	}
+
+	compile := stubCompile(t, func(fs.FS, string) (string, error) {
+		return "", errors.New("compile failed")
+	})
+	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
+	if !errors.Is(err, ErrCompile) {
+		t.Fatalf("Pack() error = %v, want ErrCompile", err)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("ReadFile(output) error = %v", err)
+	}
+	if string(data) != "keep" {
+		t.Fatalf("existing output changed to %q", data)
+	}
+	assertNoStaging(t, parent)
 }
 
 // TestPackVerifyRejectsIncompatibleHost 验证正式 Prepare 的兼容性检查。

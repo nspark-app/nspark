@@ -6,7 +6,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"math"
 	"slices"
 	"strings"
 	"time"
@@ -23,13 +22,11 @@ const packTimeout = 2 * time.Minute
 
 // packOptions 是 pack 子命令解析后的输入。
 type packOptions struct {
-	directory      string
-	source         string
-	output         string
-	hostAPIVersion uint32
-	nsgoVersion    string
-	capabilities   []string
-	resources      []string
+	directory    string
+	source       string
+	output       string
+	capabilities []string
+	resources    []string
 }
 
 // packProjectFunc 与 project.Pack 的调用形状一致，便于测试注入桩。
@@ -79,11 +76,16 @@ func runPackWith(ctx context.Context, args []string, pack packProjectFunc, stdou
 	ctx, cancel := context.WithTimeout(ctx, packTimeout)
 	defer cancel()
 
-	// 显式传入宿主支持集；能力匹配只是支持集合，不代表用户授权。
+	// Host API 与 NSGo 版本固定为本轮支持版本；能力匹配只是支持集合，
+	// 不代表用户授权。
 	m, err := pack(ctx, opts.directory, opts.output, project.PackOptions{
 		Source:    opts.source,
 		Resources: slices.Clone(opts.resources),
-		Policy:    newDevPolicy(opts.hostAPIVersion, opts.nsgoVersion, opts.capabilities),
+		Policy: newDevPolicy(
+			project.SupportedHostAPIVersion,
+			project.SupportedNSGoVersion,
+			opts.capabilities,
+		),
 	})
 	if err != nil {
 		fmt.Fprintf(stderr, "nspark-dev pack: %s\n", sanitizeTerminal(err.Error()))
@@ -112,8 +114,6 @@ func parsePackFlags(args []string, stdout, stderr io.Writer) (packOptions, error
 	fs.Usage = func() {}
 
 	var (
-		hostAPI   = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
-		nsgo      = fs.String("nsgo", "", "调用方提供的宿主 NSGo 编译器版本（必填，本轮必须是 0.5.0）")
 		source    = fs.String("source", project.DefaultSource, "项目根内的源入口")
 		output    = fs.String("output", "", "输出 .nspark 文件路径（必填）")
 		caps      stringList
@@ -144,16 +144,6 @@ func parsePackFlags(args []string, stdout, stderr io.Writer) (packOptions, error
 	if strings.TrimSpace(fs.Arg(0)) == "" {
 		return fail("项目目录不能为空")
 	}
-	if *hostAPI == 0 || *hostAPI > math.MaxUint32 {
-		return fail(fmt.Sprintf("-host-api 必须是 1..%d 的整数", uint64(math.MaxUint32)))
-	}
-	if strings.TrimSpace(*nsgo) == "" {
-		return fail("必须提供 -nsgo 编译器版本")
-	}
-	// 编译器版本严格匹配：不把旧版本配置伪装成旧编译器，也不隐式补默认值。
-	if *nsgo != project.SupportedNSGoVersion {
-		return fail(fmt.Sprintf("本轮只支持 NSGo %s，收到 %q", project.SupportedNSGoVersion, *nsgo))
-	}
 	if strings.TrimSpace(*source) == "" {
 		return fail("-source 不能为空")
 	}
@@ -162,13 +152,11 @@ func parsePackFlags(args []string, stdout, stderr io.Writer) (packOptions, error
 	}
 
 	return packOptions{
-		directory:      fs.Arg(0),
-		source:         *source,
-		output:         *output,
-		hostAPIVersion: uint32(*hostAPI),
-		nsgoVersion:    *nsgo,
-		capabilities:   slices.Clone(caps),
-		resources:      slices.Clone(resources),
+		directory:    fs.Arg(0),
+		source:       *source,
+		output:       *output,
+		capabilities: slices.Clone(caps),
+		resources:    slices.Clone(resources),
 	}, nil
 }
 
@@ -179,15 +167,12 @@ func printPackUsage(w io.Writer) {
 读取项目 manifest.json，用 NSGo 0.5.0 的公开 tsx/bundler 编译源入口，
 收集图标与显式资源，生成新的 .nspark 包。不执行插件、bundle 或辅助程序，
 不运行 npm/shell，不联网，不改写源清单或源码；仅发布指定输出。
-若输出位于项目内，会新增该包文件。
+Host API 1 与 NSGo 0.5.0 固定为本轮支持版本，无需重复指定。
+若输出位于项目内，会新增或替换该包文件。
 
 选项:
-  -host-api uint
-        调用方提供的宿主 Host API 版本，必填正整数
-  -nsgo string
-        调用方提供的宿主 NSGo 编译器版本，必填且必须是 0.5.0
   -output path
-        必填的 .nspark 输出文件路径；父目录必须已存在，已有文件一律拒绝
+        必填的 .nspark 输出文件路径；父目录必须已存在，已有普通文件会被替换
   -source path
         项目根内的源入口，默认 src/main.tsx
   -resource path

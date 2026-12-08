@@ -23,6 +23,11 @@ import (
 // 旧编译器，也不在本轮加载其他 NSGo 版本。
 const SupportedNSGoVersion = "0.5.0"
 
+// SupportedHostAPIVersion 是本轮打包工具向正式 install.Prepare 声明的宿主版本。
+//
+// 该值只用于本地开发校验，不表示公开 Host API 已发布；图形宿主当前同样使用 1。
+const SupportedHostAPIVersion uint32 = 1
+
 // DefaultSource 是打包时未显式指定 -source 时的规范源入口。
 const DefaultSource = "src/main.tsx"
 
@@ -87,8 +92,6 @@ var (
 	ErrUnsupportedManifest = errors.New("project: unsupported manifest")
 	// ErrInvalidOutput 表示输出路径、扩展名或父目录不合法。
 	ErrInvalidOutput = errors.New("project: invalid output")
-	// ErrOutputExists 表示输出文件已存在，本包不提供覆盖选项。
-	ErrOutputExists = errors.New("project: output already exists")
 	// ErrInvalidPolicy 表示调用方没有提供完整的正数限额。
 	ErrInvalidPolicy = errors.New("project: invalid policy")
 	// ErrLimitExceeded 表示项目读取、资源或输出归档超过调用方限额。

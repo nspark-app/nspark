@@ -30,9 +30,9 @@ type compileFunc func(fsys fs.FS, entry string) (string, error)
 // bundle 只写进归档；若 output 位于项目内，归档及本次暂存会写入该目录。
 // 编译与资源清单准备完成后，在输出父目录创建独占暂存目录，写入 Store ZIP
 // 并同步关闭，再调用正式 install.Prepare 复核。只有复核与校验暂存清理都
-// 完成后，才以 O_EXCL 发布最终输出。
+// 完成后，才用同目录 rename 替换最终输出。
 //
-// 已有输出一律拒绝，不提供覆盖选项；发布 I/O 失败会删除本次部分文件。
+// 已有普通输出会被替换；替换失败时旧输出保持不变，本次暂存由调用方清理。
 // 本函数不执行插件、bundle 或辅助程序，也不声称具备进程强杀或断电原子性。
 func Pack(ctx context.Context, directory, output string, options PackOptions) (manifest.Manifest, error) {
 	return pack(ctx, directory, output, options, bundler.Compile)
@@ -192,7 +192,7 @@ func pack(
 		return manifest.Manifest{}, err
 	}
 
-	if err := publishExclusive(ctx, archivePath, outputPath, options.Policy.Limits.ArchiveBytes); err != nil {
+	if err := publishArchive(ctx, archivePath, outputPath); err != nil {
 		return manifest.Manifest{}, err
 	}
 	// 校验暂存与本次打包暂存都已释放后才报告成功。最终输出此时已经完整
@@ -317,8 +317,10 @@ func cleanOutput(output string) (string, string, error) {
 	if err := requireNoLinkComponents(parent); err != nil {
 		return "", "", fmt.Errorf("%w: parent %q: %w", ErrInvalidOutput, parent, err)
 	}
-	if _, err := os.Lstat(abs); err == nil {
-		return "", "", fmt.Errorf("%w: %q", ErrOutputExists, abs)
+	if info, err := os.Lstat(abs); err == nil {
+		if isLinkOrReparse(info) || !info.Mode().IsRegular() {
+			return "", "", fmt.Errorf("%w: %q exists and is not a regular file", ErrInvalidOutput, abs)
+		}
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return "", "", fmt.Errorf("%w: stat %q: %w", ErrInvalidOutput, abs, err)
 	}

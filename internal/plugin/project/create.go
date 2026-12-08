@@ -47,7 +47,7 @@ node_modules/
 
 // readmeFormat 说明本地命令与当前未实现边界。
 //
-// 按参数顺序：显示名称、Host API、pack/check/test-install 三个命令的版本。
+// 按参数顺序：显示名称、Host API、check/test-install 两个命令的版本。
 const readmeFormat = `# %s
 
 NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
@@ -60,10 +60,11 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 
 ## 本地命令
 
-    nspark-dev pack -host-api %d -nsgo 0.5.0 -output <package>.nspark .
+    nspark-dev pack -output <package>.nspark .
     nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspark
     nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspark
 
+pack 固定使用本轮支持的 Host API 1 与 NSGo 0.5.0。
 需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被
 pack 自动收集。
 
@@ -234,7 +235,6 @@ func writeProject(root *os.Root, manifestData []byte, options CreateOptions) err
 
 	readme := fmt.Sprintf(readmeFormat,
 		options.Name,
-		options.HostAPIVersion,
 		options.HostAPIVersion,
 		options.HostAPIVersion,
 		options.HostAPIVersion,

@@ -36,7 +36,7 @@ func TestRunPackHelp(t *testing.T) {
 				t.Fatalf("run(pack %s) = %d, want %d; stderr: %q", option, code, exitOK, stderr.String())
 			}
 			combined := stdout.String() + stderr.String()
-			for _, want := range []string{"-host-api", "-nsgo", "-output", "-source", "-resource", "-capability", "退出码"} {
+			for _, want := range []string{"-output", "-source", "-resource", "-capability", "Host API 1", "NSGo 0.5.0", "退出码"} {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("帮助缺少 %q: %q", want, combined)
 				}
@@ -51,17 +51,15 @@ func TestRunPackUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "缺少项目目录", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark"}},
-		{name: "空项目目录", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", " "}},
-		{name: "缺少 host-api", args: []string{"-nsgo", "0.5.0", "-output", "out.nspark", "project"}},
-		{name: "host-api 为 0", args: []string{"-host-api", "0", "-nsgo", "0.5.0", "-output", "out.nspark", "project"}},
-		{name: "缺少 nsgo", args: []string{"-host-api", "1", "-output", "out.nspark", "project"}},
-		{name: "错误 nsgo 版本", args: []string{"-host-api", "1", "-nsgo", "0.4.0", "-output", "out.nspark", "project"}},
-		{name: "缺少 output", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "project"}},
-		{name: "空 source", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-source", "", "-output", "out.nspark", "project"}},
-		{name: "空 resource", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "-resource", "", "project"}},
-		{name: "空 capability", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "-capability", "", "project"}},
-		{name: "多个目录参数", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "a", "b"}},
+		{name: "缺少项目目录", args: []string{"-output", "out.nspark"}},
+		{name: "空项目目录", args: []string{"-output", "out.nspark", " "}},
+		{name: "已移除 host-api 选项", args: []string{"-host-api", "1", "-output", "out.nspark", "project"}},
+		{name: "已移除 nsgo 选项", args: []string{"-nsgo", "0.5.0", "-output", "out.nspark", "project"}},
+		{name: "缺少 output", args: []string{"project"}},
+		{name: "空 source", args: []string{"-source", "", "-output", "out.nspark", "project"}},
+		{name: "空 resource", args: []string{"-output", "out.nspark", "-resource", "", "project"}},
+		{name: "空 capability", args: []string{"-output", "out.nspark", "-capability", "", "project"}},
+		{name: "多个目录参数", args: []string{"-output", "out.nspark", "a", "b"}},
 		{name: "未知选项", args: []string{"-unknown"}},
 	}
 
@@ -87,13 +85,12 @@ func TestRunPackUsageErrors(t *testing.T) {
 func TestParsePackFlagsDefaults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "project",
+		"-output", "out.nspark", "project",
 	}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("parsePackFlags() error = %v; stderr: %q", err, stderr.String())
 	}
-	if opts.directory != "project" || opts.output != "out.nspark" || opts.source != project.DefaultSource ||
-		opts.hostAPIVersion != 1 || opts.nsgoVersion != "0.5.0" {
+	if opts.directory != "project" || opts.output != "out.nspark" || opts.source != project.DefaultSource {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
 	if len(opts.capabilities) != 0 || len(opts.resources) != 0 {
@@ -105,7 +102,7 @@ func TestParsePackFlagsDefaults(t *testing.T) {
 func TestParsePackFlagsRepeated(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-host-api", "3", "-nsgo", "0.5.0", "-output", "out.nspark",
+		"-output", "out.nspark",
 		"-resource", "assets", "-resource", "bin/tool.exe",
 		"-capability", "clipboard.read", "-capability", "network", "project",
 	}, &stdout, &stderr)
@@ -127,7 +124,7 @@ func TestParsePackFlagsRepeated(t *testing.T) {
 func TestParsePackFlagsAllowsRepeatedValues(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark",
+		"-output", "out.nspark",
 		"-resource", "assets", "-resource", "assets",
 		"-capability", "network", "-capability", "network", "project",
 	}, &stdout, &stderr)
@@ -162,7 +159,7 @@ func TestRunPackSuccessAndDeadline(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-host-api", "3", "-nsgo", "0.5.0", "-output", "out.nspark",
+		"-output", "out.nspark",
 		"-source", "src/custom.tsx",
 		"-resource", "assets", "-resource", "bin/tool.exe",
 		"-capability", "clipboard.read", "-capability", "network", "project",
@@ -176,7 +173,8 @@ func TestRunPackSuccessAndDeadline(t *testing.T) {
 	if !slices.Equal(gotOptions.Resources, []string{"assets", "bin/tool.exe"}) {
 		t.Fatalf("resources = %v", gotOptions.Resources)
 	}
-	if gotOptions.Policy.Host.APIVersion != 3 || gotOptions.Policy.Host.NSGoVersion != "0.5.0" ||
+	if gotOptions.Policy.Host.APIVersion != project.SupportedHostAPIVersion ||
+		gotOptions.Policy.Host.NSGoVersion != project.SupportedNSGoVersion ||
 		!slices.Equal(gotOptions.Policy.Host.Capabilities, []string{"clipboard.read", "network"}) {
 		t.Fatalf("unexpected host policy: %+v", gotOptions.Policy.Host)
 	}
@@ -207,7 +205,7 @@ func TestRunPackCancellation(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(ctx, []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "project",
+		"-output", "out.nspark", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)
@@ -228,7 +226,7 @@ func TestRunPackInputErrorExitFailure(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "project",
+		"-output", "out.nspark", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d; stderr: %q", code, exitFailure, stderr.String())
@@ -246,7 +244,7 @@ func TestRunPackWriterFailure(t *testing.T) {
 
 	var stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "project",
+		"-output", "out.nspark", "project",
 	}, pack, failingWriter{}, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)
@@ -264,7 +262,7 @@ func TestRunPackSanitizesError(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", "out.nspark", "project",
+		"-output", "out.nspark", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)

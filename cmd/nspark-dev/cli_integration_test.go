@@ -131,7 +131,7 @@ func TestCLIChainCreatePackCheckTestInstall(t *testing.T) {
 	sourceBefore := readCLIFile(t, filepath.Join(projectDir, "src", "main.tsx"))
 
 	code, stdout, stderr = runCLI(t, "pack",
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir)
+		"-output", output, projectDir)
 	if code != exitOK {
 		t.Fatalf("pack = %d, want %d; stdout=%q stderr=%q", code, exitOK, stdout, stderr)
 	}
@@ -227,7 +227,7 @@ func TestCLIPackBrokenTSXLeavesNoOutput(t *testing.T) {
 
 	output := filepath.Join(outputDir, "broken.nspark")
 	code, stdout, stderr := runCLI(t, "pack",
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir)
+		"-output", output, projectDir)
 	if code != exitFailure {
 		t.Fatalf("pack = %d, want %d; stdout=%q stderr=%q", code, exitFailure, stdout, stderr)
 	}
@@ -259,7 +259,7 @@ func TestCLIPackWriterFailureKeepsOutput(t *testing.T) {
 	output := filepath.Join(outputDir, "minimal.nspark")
 	var writeStderr bytes.Buffer
 	code = runPackWith(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "-output", output, projectDir,
+		"-output", output, projectDir,
 	}, project.Pack, failingWriter{}, &writeStderr)
 	if code != exitFailure {
 		t.Fatalf("pack = %d, want %d", code, exitFailure)

@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"io/fs"
 	"os"
 	"time"
 
@@ -148,91 +147,19 @@ func copyBounded(ctx context.Context, dst io.Writer, src io.Reader, size int64) 
 	}
 }
 
-// publishExclusive 以 O_EXCL 创建最终输出，并复制已复核的暂存归档。
-func publishExclusive(ctx context.Context, source, output string, limit int64) (retErr error) {
-	in, err := os.Open(source)
-	if err != nil {
-		return fmt.Errorf("%w: open staged archive: %w", ErrInvalidOutput, err)
-	}
-	inClosed := false
-	defer func() {
-		if inClosed {
-			return
-		}
-		if closeErr := in.Close(); closeErr != nil {
-			retErr = errors.Join(retErr, fmt.Errorf("close staged archive: %w", closeErr))
-		}
-	}()
-
-	out, err := os.OpenFile(output, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)
-	if err != nil {
-		if errors.Is(err, fs.ErrExist) {
-			return fmt.Errorf("%w: %q", ErrOutputExists, output)
-		}
-
-		return fmt.Errorf("%w: create output %q: %w", ErrInvalidOutput, output, err)
-	}
-	outClosed := false
-	published := false
-	defer func() {
-		if !outClosed {
-			if closeErr := out.Close(); closeErr != nil {
-				retErr = errors.Join(retErr, fmt.Errorf("close output: %w", closeErr))
-			}
-		}
-		if published {
-			return
-		}
-		// 发布失败只删除本次 O_EXCL 创建的部分文件。
-		if removeErr := os.Remove(output); removeErr != nil && !errors.Is(removeErr, fs.ErrNotExist) {
-			retErr = errors.Join(retErr,
-				fmt.Errorf("%w: remove partial output %q: %w", ErrCleanup, output, removeErr))
-		}
-	}()
-
-	meter := &limitedWriter{writer: out, limit: limit}
-	if err := copyStream(ctx, meter, in); err != nil {
+// publishArchive 用同目录 rename 发布已复核的暂存归档。
+//
+// 暂存目录创建在输出父目录下，rename 只替换目标目录项；成功前旧输出保持
+// 不变，失败时也不会留下截断的部分文件。Windows 的 os.Rename 使用替换语义。
+func publishArchive(ctx context.Context, source, output string) error {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := out.Sync(); err != nil {
-		return fmt.Errorf("sync output: %w", err)
+	if err := os.Rename(source, output); err != nil {
+		return fmt.Errorf("%w: replace output %q: %w", ErrInvalidOutput, output, err)
 	}
-	closeErr := out.Close()
-	outClosed = true
-	if closeErr != nil {
-		return fmt.Errorf("close output: %w", closeErr)
-	}
-	inCloseErr := in.Close()
-	inClosed = true
-	if inCloseErr != nil {
-		return fmt.Errorf("close staged archive: %w", inCloseErr)
-	}
-	published = true
 
 	return nil
-}
-
-// copyStream 按块复制并在每块前检查取消。
-func copyStream(ctx context.Context, dst io.Writer, src io.Reader) error {
-	buffer := make([]byte, 32*1024)
-	for {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-
-		n, err := src.Read(buffer)
-		if n > 0 {
-			if writeErr := writeAll(ctx, dst, buffer[:n]); writeErr != nil {
-				return writeErr
-			}
-		}
-		if errors.Is(err, io.EOF) {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-	}
 }
 
 // writeAll 写完整块，并在每次写入前检查取消。

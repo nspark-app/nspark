@@ -134,12 +134,19 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 			},
 		}
 		var installer *installflow.Installer
+		var runner *pluginRunner
 		h.settings, h.receive, h.startup, installer = pluginSettingsOptions(
 			t.Context(), cx, options, nil, showSettings, func(idx *search.Index) { h.search.Set(idx) },
+			func(id string) error {
+				if runner == nil {
+					return errPluginNotRunnable
+				}
+				return runner.Open(search.Entry{ID: "plugin:" + id, Kind: search.Plugin})
+			},
 			func(string) {})
 		brand := core.MustParseSVG(brandSVG)
 		// 与正式组合根相同地接入真实运行会话；夹具 bundle 故意抛错。
-		runner := newPluginRunner(cx, pluginRunnerOptions{
+		runner = newPluginRunner(cx, pluginRunnerOptions{
 			Open: func(ctx context.Context, id, transactionID string) (pluginSession, error) {
 				return pluginruntime.New(ctx, installer, id, transactionID, pluginruntime.Options{
 					ManifestBytes: options.Policy.ManifestBytes,

@@ -117,8 +117,15 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		a.log,
 		showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
+		func(id string) error {
+			// 运行器在设置内容之后创建；详情打开回调只在其可用时建立会话。
+			if runner == nil {
+				return errPluginNotRunnable
+			}
+			return runner.Open(search.Entry{ID: "plugin:" + id, Kind: search.Plugin})
+		},
 		func(id string) {
-			// 运行器在设置内容之后创建；卸载回调只在其可用时关闭匹配会话。
+			// 卸载回调只关闭同一插件的会话。
 			if runner != nil {
 				runner.CloseID(id)
 			}

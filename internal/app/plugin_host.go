@@ -21,7 +21,7 @@ import (
 // 返回的安装器只用于宿主侧只读读取已启用版本；运行入口仍由应用组合层持有。
 func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installflow.Options,
 	log *slog.Logger, showSettings func(), publishSearch func(*search.Index),
-	closePlugin func(string),
+	openPlugin func(string) error, closePlugin func(string),
 ) (settingsview.Options, func([]string), func(), *installflow.Installer) {
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
@@ -73,6 +73,15 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					return
 				}
 				notice.Set(installflow.EnabledErrorMessage(err))
+			},
+			Open: func(expected catalog.Record) {
+				// 运行器在设置内容之后创建；失败只显示固定提示，不展示路径或脚本原文。
+				if openPlugin == nil {
+					return
+				}
+				if err := openPlugin(expected.Manifest.ID); err != nil && !cx.Disposed() {
+					notice.Set(pluginMessageOpenFailed)
+				}
 			},
 			Uninstall: func(expected catalog.Record) {
 				// 只在安装器确认可受理后关闭会话，避免被拒绝的请求无故结束插件；

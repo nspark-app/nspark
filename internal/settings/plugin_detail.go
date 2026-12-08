@@ -107,6 +107,7 @@ func pluginDetailBody(
 			},
 			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
 			core.View{Style: core.Style{FlexGrow: 1}},
+			pluginDetailOpenButton(plugins, state, colors, record),
 			pluginDetailUninstallButton(plugins, state, colors, detail),
 			pluginDetailSettings(plugins, state, colors, record, detail),
 		},
@@ -156,7 +157,7 @@ func pluginDetailBody(
 			},
 			core.Text{
 				TestID:  "plugin-detail-runtime-note",
-				Content: "启用后插件会出现在搜索，并可点击在内嵌面板运行。运行不授予能力，没有 Host API 或插件持久化；只应启用可信来源的插件。",
+				Content: "启用后可在此打开，也会出现在搜索并在内嵌面板运行。运行不授予能力，没有 Host API 或插件持久化；只应启用可信来源的插件。",
 				Style:   core.Style{Color: colors.subtle, FontSize: 12},
 			},
 		},
@@ -175,6 +176,29 @@ func pluginDetailBody(
 func pluginDetailActionsAllowed(state installflow.State) bool {
 	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
 	return stable && !state.Busy() && state.Preview == nil && !state.RecoveryRequired
+}
+
+// pluginDetailOpenButton 参考 ZTools 的详情工具栏，在主面板内打开已启用插件。
+// 禁用、忙碌、预览或恢复期间不建立运行会话，也不把打开动作伪装成可用。
+func pluginDetailOpenButton(plugins InstallViewOptions, state installflow.State,
+	colors settingsTheme, record catalog.Record,
+) core.Node {
+	allowed := plugins.Open != nil && record.Enabled && pluginDetailActionsAllowed(state)
+
+	return base.Button{
+		TestID:   "plugin-detail-open",
+		Label:    "打开插件",
+		Style:    pluginSettingsPrimaryButtonStyle(colors),
+		Disabled: func() bool { return !allowed },
+		OnPress: func(core.PressEvent) {
+			if !allowed {
+				return
+			}
+			// 只提交用户当前看到的完整记录；运行器会重新核对启用状态与固定版本。
+			plugins.Open(record.Clone())
+		},
+		Children: []core.Node{core.Text{Content: "打开"}},
+	}
 }
 
 // pluginDetailUninstallButton 参考 ZTools 的详情工具栏，用危险色文字打开二次确认。

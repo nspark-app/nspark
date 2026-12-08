@@ -78,6 +78,8 @@ type InstallViewOptions struct {
 	Touch   func()
 	// SetEnabled 只传递用户看到的完整记录与目标值；后台拥有持久化及结果判定。
 	SetEnabled func(catalog.Record, bool)
+	// Open 只传递用户明确打开的已启用记录；宿主负责建立内嵌运行会话。
+	Open func(catalog.Record)
 	// Uninstall 只传递用户确认的完整记录；宿主先结束该插件会话，后台再移除文件。
 	Uninstall func(catalog.Record)
 }

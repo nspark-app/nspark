@@ -52,6 +52,7 @@ type detailTestHarness struct {
 	scope      *core.Scope
 	requests   chan detailTestRequest
 	uninstalls chan catalog.Record
+	opens      chan catalog.Record
 }
 
 func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
@@ -59,6 +60,7 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 	h := &detailTestHarness{
 		requests:   make(chan detailTestRequest, 4),
 		uninstalls: make(chan catalog.Record, 4),
+		opens:      make(chan catalog.Record, 4),
 	}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		h.scope = cx
@@ -70,6 +72,9 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 				State: func() installflow.State { return h.state.Get().Clone() },
 				SetEnabled: func(expected catalog.Record, enabled bool) {
 					h.requests <- detailTestRequest{expected: expected, enabled: enabled}
+				},
+				Open: func(expected catalog.Record) {
+					h.opens <- expected.Clone()
 				},
 				Uninstall: func(expected catalog.Record) {
 					h.uninstalls <- expected.Clone()
@@ -174,6 +179,9 @@ func TestPluginDetailKeepsContentWhileChangingOrRecovery(t *testing.T) {
 			if uninstall := h.surface.Find("id:plugin-detail-uninstall"); !uninstall.Props.Disabled {
 				t.Fatal("busy or recovery detail allowed uninstall")
 			}
+			if open := h.surface.Find("id:plugin-detail-open"); !open.Props.Disabled {
+				t.Fatal("busy or recovery detail allowed open")
+			}
 			h.surface.Key("Escape")
 			if !h.surface.Exists("id:plugin-detail") {
 				t.Fatal("Escape on the settings dropdown left the detail")
@@ -190,6 +198,48 @@ func TestPluginDetailKeepsContentWhileChangingOrRecovery(t *testing.T) {
 		t.Fatalf("busy/recovery view submitted an uninstall: %+v", request)
 	default:
 	}
+	select {
+	case request := <-h.opens:
+		t.Fatalf("busy/recovery view submitted an open: %+v", request)
+	default:
+	}
+}
+
+// TestPluginDetailOpenRequiresEnabledAndStable 验证打开动作只提交当前已启用记录，
+// 禁用或忙碌时按钮拒绝输入，提交的是与来源隔离的完整副本。
+func TestPluginDetailOpenRequiresEnabledAndStable(t *testing.T) {
+	record := detailTestRecord(t, true)
+	h := startDetailTest(t, record)
+
+	// 禁用记录：按钮不可用，也不会提交打开请求。
+	disabled := record.Clone()
+	disabled.Enabled = false
+	h.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{disabled}})
+	if open := h.surface.Find("id:plugin-detail-open"); !open.Props.Disabled {
+		t.Fatal("disabled plugin allowed open")
+	}
+	select {
+	case got := <-h.opens:
+		t.Fatalf("disabled plugin submitted open: %+v", got)
+	default:
+	}
+
+	// 启用记录：按钮恢复可用并提交完整副本；详情不因提交而离开。
+	h.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
+	if open := h.surface.Find("id:plugin-detail-open"); open.Props.Disabled {
+		t.Fatal("enabled plugin rejected open")
+	}
+	h.surface.Press("id:plugin-detail-open")
+	select {
+	case got := <-h.opens:
+		if !reflect.DeepEqual(got, record) {
+			t.Fatalf("open request = %+v, want %+v", got, record)
+		}
+		got.Manifest.Capabilities[0] = "changed-by-caller"
+	default:
+		t.Fatal("open did not submit the user action")
+	}
+	h.surface.Find("id:plugin-detail")
 }
 
 // TestPluginDetailUninstallRequiresConfirmation 验证卸载只在危险确认按钮后提交，

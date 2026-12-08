@@ -107,6 +107,19 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 			t.Fatal("返回搜索或拒绝运行意外改变了安装状态")
 		}
 
+		// 详情工具栏的“打开”复用同一运行入口：切换到内嵌面板，失败后 Esc 回搜索，
+		// 再经品牌入口返回时设置详情仍保留。
+		h.surface.Press("id:plugin-detail-open")
+		h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
+		checkPluginEnabledPanelIdentity(t, h, panelID)
+		h.surface.Key("Escape")
+		h.surface.WaitFor("id:launcher-query", time.Second)
+		h.surface.Press("id:launcher-brand")
+		assertPluginEnabledDetail(t, h, enabled)
+		if !reflect.DeepEqual(h.state(t), stable) {
+			t.Fatal("从详情打开或退出意外改变了安装状态")
+		}
+
 		// 关闭请求仅隐藏同一面板；无头不读取 WindowState，原生才检查实际可见性。
 		if h.surface.Close() {
 			t.Fatal("主面板关闭请求不应销毁设置正文")

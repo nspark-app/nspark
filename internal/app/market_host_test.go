@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -34,7 +35,7 @@ const marketTestAssetPath = "/nspark-app/plugins/releases/download/v0.1.3/nspark
 
 // startMarketSessionTest 在应用图中创建市场会话，目录与资产都由本地服务器提供。
 func startMarketSessionTest(t *testing.T, catalog, asset []byte,
-	prepare func(string) error,
+	prepare func(path, expectedID, expectedVersion string) error,
 ) (*nsgotest.App, *marketSession, *core.Signal[string]) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
@@ -88,17 +89,21 @@ func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
 	var preparedMu sync.Mutex
 	var preparedPayload string
 	var prepared bool
-	app, session, notice := startMarketSessionTest(t, []byte(marketTestCatalog), payload, func(path string) error {
-		data, err := os.ReadFile(path)
-		if err != nil {
-			return err
-		}
-		preparedMu.Lock()
-		preparedPayload, prepared = string(data), true
-		preparedMu.Unlock()
+	app, session, notice := startMarketSessionTest(t, []byte(marketTestCatalog), payload,
+		func(path, expectedID, expectedVersion string) error {
+			if expectedID != "dev.example.nspark-playground" || expectedVersion != "0.1.3" {
+				return errors.New("unexpected identity")
+			}
+			data, err := os.ReadFile(path)
+			if err != nil {
+				return err
+			}
+			preparedMu.Lock()
+			preparedPayload, prepared = string(data), true
+			preparedMu.Unlock()
 
-		return nil
-	})
+			return nil
+		})
 	app.Post(session.refresh)
 	app.WaitUntil(3*time.Second, func() bool {
 		return marketSessionState(t, app, session).entries == 1
@@ -135,7 +140,7 @@ func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
 
 func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	app, session, _ := startMarketSessionTest(t, []byte(marketTestCatalog), []byte("payload"),
-		func(string) error { return nil })
+		func(string, string, string) error { return nil })
 	// 服务器不提供资产路径，下载应失败并保留固定中文提示。
 	app.Post(session.refresh)
 	app.WaitUntil(3*time.Second, func() bool {

@@ -32,6 +32,8 @@ var (
 	ErrNoPreview   = errors.New("app: no plugin preview to confirm")
 	ErrManyFiles   = errors.New("app: import one plugin package at a time")
 	ErrFile        = errors.New("app: select one local .nspark package")
+	// ErrIdentityMismatch 表示包内清单的 ID 或版本与市场目录条目不一致。
+	ErrIdentityMismatch = errors.New("app: plugin package identity does not match the market entry")
 )
 
 // State 是后台发布给图线程的独立展示快照，不含 Store/Session owner。

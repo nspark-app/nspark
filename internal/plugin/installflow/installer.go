@@ -36,6 +36,9 @@ type pluginWorkerCommand struct {
 	expected catalog.Record
 	enabled  bool
 	epoch    uint64
+	// 市场安装的期望身份；为空表示本地导入，不核对目录条目。
+	expectedID      string
+	expectedVersion string
 }
 
 // pluginWorkerCancel 只标识要清理的操作代次，不传递 Session 或其它资源 owner。
@@ -219,6 +222,22 @@ func (p *Installer) Refresh() error {
 
 // Prepare 请求准备一个本地 .nspark 包；忙碌或已有预览时立即拒绝。
 func (p *Installer) Prepare(filename string) error {
+	return p.prepare(filename, "", "")
+}
+
+// PrepareExpected 只准备与市场目录条目 ID/版本一致的包。
+//
+// 身份在清单解析完成后、预览发布前核对；不一致时关闭本次会话并拒绝预览。
+func (p *Installer) PrepareExpected(filename, expectedID, expectedVersion string) error {
+	if expectedID == "" || expectedVersion == "" {
+		return ErrIdentityMismatch
+	}
+
+	return p.prepare(filename, expectedID, expectedVersion)
+}
+
+// prepare 是本地导入与市场安装共用的预留与排队路径。
+func (p *Installer) prepare(filename, expectedID, expectedVersion string) error {
 	p.mu.Lock()
 	if err := p.admitLocked(); err != nil {
 		p.mu.Unlock()
@@ -240,9 +259,11 @@ func (p *Installer) Prepare(filename string) error {
 	p.pending = true
 	p.state.EnabledResult = nil
 	command := pluginWorkerCommand{
-		kind:     pluginWorkerCommandPrepare,
-		filename: filename,
-		epoch:    p.cancelEpoch,
+		kind:            pluginWorkerCommandPrepare,
+		filename:        filename,
+		epoch:           p.cancelEpoch,
+		expectedID:      expectedID,
+		expectedVersion: expectedVersion,
 	}
 	p.mu.Unlock()
 
@@ -662,7 +683,7 @@ func (p *Installer) handleCommand(command pluginWorkerCommand, timer *pluginWork
 	case pluginWorkerCommandRefresh:
 		p.handleRefresh(ctx)
 	case pluginWorkerCommandPrepare:
-		p.handlePrepare(ctx, command.filename, command.epoch, timer)
+		p.handlePrepare(ctx, command, timer)
 	case pluginWorkerCommandConfirm:
 		p.handleConfirm(ctx, timer)
 	case pluginWorkerCommandSetEnabled:
@@ -752,7 +773,8 @@ func (p *Installer) handleRefresh(ctx context.Context) {
 }
 
 // handlePrepare 打开安装根、准备会话并发布预览；准备失败时不发布半成品。
-func (p *Installer) handlePrepare(ctx context.Context, filename string, epoch uint64, timer *pluginWorkerTimer) {
+func (p *Installer) handlePrepare(ctx context.Context, command pluginWorkerCommand, timer *pluginWorkerTimer) {
+	filename, epoch := command.filename, command.epoch
 	timer.stop()
 
 	p.mu.Lock()
@@ -794,6 +816,14 @@ func (p *Installer) handlePrepare(ctx context.Context, filename string, epoch ui
 	}
 
 	preview := session.Preview()
+	// 市场条目身份在预览发布前核对；不一致的资产不进入可确认状态。
+	if command.expectedID != "" &&
+		(preview.Manifest.ID != command.expectedID || preview.Manifest.Version != command.expectedVersion) {
+		p.finishPrepareFailure(session, ErrIdentityMismatch, epoch)
+
+		return
+	}
+
 	p.mu.Lock()
 	// Cancel 在同一把锁内递增代次，锁外取消 active context；此检查与 owner 登记
 	// 原子化：取消要么先使结果过期，要么随后观察到已登记的 Session。

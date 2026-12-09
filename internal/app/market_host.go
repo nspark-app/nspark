@@ -33,7 +33,7 @@ type marketSession struct {
 	cancel  context.CancelFunc
 	cx      *core.Scope
 	client  *market.Client
-	prepare func(string) error
+	prepare func(filename, expectedID, expectedVersion string) error
 	notice  *core.Signal[string]
 	state   *core.Signal[*settingsview.MarketState]
 
@@ -49,7 +49,7 @@ type marketSession struct {
 // catalogURL 为空时使用官方目录，releaseBaseURL 为空时从 GitHub 下载资产；
 // 两者都只用于组合根与测试注入，生产入口不暴露给用户。
 func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBaseURL string,
-	prepare func(string) error, notice *core.Signal[string],
+	prepare func(filename, expectedID, expectedVersion string) error, notice *core.Signal[string],
 ) *marketSession {
 	if ctx == nil {
 		ctx = context.Background()
@@ -146,7 +146,8 @@ func (session *marketSession) install(entry market.Entry) {
 			if err != nil {
 				downloadErr = err
 			} else {
-				prepareErr = session.prepare(path)
+				// 目录条目的 ID/版本必须与包内清单一致，安装器在预览发布前核对。
+				prepareErr = session.prepare(path, entry.ID, entry.Version)
 			}
 		}
 		session.cx.Post(func() {

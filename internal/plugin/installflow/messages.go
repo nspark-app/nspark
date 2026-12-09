@@ -29,6 +29,7 @@ const (
 	MessageNoPreview         = "当前没有可确认的安装预览"
 	MessageManyFiles         = "一次只能导入一个插件包"
 	MessageFile              = "请选择一个本地 .nspark 插件包"
+	MessageIdentityMismatch  = "插件包与目录条目的 ID 或版本不一致，已拒绝安装"
 	MessageCanceled          = "安装操作已取消"
 	MessageTimeout           = "安装操作超时，请重试"
 	MessageConflict          = "插件在预览后已发生变化，请重新预览并确认"
@@ -248,6 +249,8 @@ func failureState(err error) (Phase, string, bool, bool) {
 		return Idle, MessageConflict, true, false
 	case errors.Is(err, ErrBusy):
 		return Idle, MessageBusy, false, false
+	case errors.Is(err, ErrIdentityMismatch):
+		return Idle, MessageIdentityMismatch, true, false
 	case errors.Is(err, ErrNoPreview):
 		return Idle, MessageNoPreview, false, false
 	case errors.Is(err, ErrManyFiles):

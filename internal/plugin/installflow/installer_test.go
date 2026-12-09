@@ -643,6 +643,40 @@ func TestPluginWorkerBusyRejectsAdditionalInput(t *testing.T) {
 }
 
 // TestPluginWorkerRejectsSecondPackageDuringPreview 验证已有预览时拒绝另一包。
+// TestPluginWorkerRejectsIdentityMismatch 验证市场目录身份与包内清单不一致时拒绝预览。
+func TestPluginWorkerRejectsIdentityMismatch(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	dataDir, sourceDir := t.TempDir(), t.TempDir()
+	installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
+	packagePath := testPackage(t, sourceDir, "identity.nspark", "1.0.0", false)
+
+	if err := installer.PrepareExpected(packagePath, "", ""); !errors.Is(err, ErrIdentityMismatch) {
+		t.Fatalf("PrepareExpected(empty identity) error = %v, want ErrIdentityMismatch", err)
+	}
+	if err := installer.PrepareExpected(packagePath, testID, "2.0.0"); err != nil {
+		t.Fatalf("PrepareExpected(mismatch) error = %v", err)
+	}
+	state := waitForState(t, installer, "拒绝身份不一致的包", func(state State) bool {
+		return state.Phase == Idle && state.Error
+	})
+	if state.Message != MessageIdentityMismatch || state.Preview != nil {
+		t.Fatalf("state = %+v, want identity mismatch without preview", state)
+	}
+
+	// 拒绝后不占用会话，可按正确身份重新预览。
+	if err := installer.PrepareExpected(packagePath, testID, "1.0.0"); err != nil {
+		t.Fatalf("PrepareExpected(match) error = %v", err)
+	}
+	state = waitForState(t, installer, "正确身份进入预览", func(state State) bool {
+		return state.Phase == Previewing
+	})
+	if state.Preview == nil || state.Preview.Manifest.ID != testID || state.Preview.Manifest.Version != "1.0.0" {
+		t.Fatalf("preview = %+v", state.Preview)
+	}
+}
+
 func TestPluginWorkerRejectsSecondPackageDuringPreview(t *testing.T) {
 	t.Parallel()
 	requireWindows(t)
@@ -851,7 +885,7 @@ func TestPluginWorkerDeadlineAfterPrepareResultReportsTimeout(t *testing.T) {
 			time.Sleep(time.Minute)
 			synctest.Wait()
 		})
-		installer.handlePrepare(operation, filename, 0, timer)
+		installer.handlePrepare(operation, pluginWorkerCommand{filename: filename}, timer)
 		if !errors.Is(operation.Err(), context.DeadlineExceeded) {
 			t.Fatalf("操作未在登记前到期：%v", operation.Err())
 		}

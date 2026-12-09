@@ -1,0 +1,115 @@
+package market
+
+import (
+	"errors"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+// testSnapshot 返回一份带抓取时间的有效快照。
+func testSnapshot(t *testing.T) Snapshot {
+	t.Helper()
+	catalog, err := ParseCatalog([]byte(validCatalogJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	return Snapshot{Catalog: catalog, Source: SourceOfficial, FetchedAt: "2026-12-09T12:00:00Z"}
+}
+
+func TestCacheRoundTrip(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "nested", "catalog.json")}
+	snapshot := testSnapshot(t)
+	if err := cache.Save(snapshot); err != nil {
+		t.Fatalf("Save() error = %v", err)
+	}
+	loaded, err := cache.Load()
+	if err != nil {
+		t.Fatalf("Load() error = %v", err)
+	}
+	if loaded.Source != snapshot.Source || loaded.FetchedAt != snapshot.FetchedAt ||
+		len(loaded.Plugins) != 1 || loaded.Plugins[0].ID != snapshot.Plugins[0].ID ||
+		loaded.Plugins[0].Release.Asset != snapshot.Plugins[0].Release.Asset {
+		t.Fatalf("Load() = %+v, want %+v", loaded, snapshot)
+	}
+}
+
+func TestCacheOverwritesAtomically(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
+	first := testSnapshot(t)
+	first.FetchedAt = "2026-12-09T12:00:00Z"
+	if err := cache.Save(first); err != nil {
+		t.Fatal(err)
+	}
+	second := testSnapshot(t)
+	second.FetchedAt = "2026-12-09T13:00:00Z"
+	if err := cache.Save(second); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := cache.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if loaded.FetchedAt != second.FetchedAt {
+		t.Fatalf("FetchedAt = %q, want %q", loaded.FetchedAt, second.FetchedAt)
+	}
+	// 保存成功后不应残留临时文件。
+	entries, err := os.ReadDir(filepath.Dir(cache.Path))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if entry.Name() != "catalog.json" {
+			t.Fatalf("缓存目录残留文件 %q", entry.Name())
+		}
+	}
+}
+
+func TestCacheMissing(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
+	if _, err := cache.Load(); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("Load() error = %v, want os.ErrNotExist", err)
+	}
+}
+
+func TestCacheRejectsInvalidContent(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data string
+	}{
+		{name: "损坏 JSON", data: `{`},
+		{name: "未知字段", data: `{"formatVersion":1,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]},"extra":1}`},
+		{name: "来源不符", data: `{"formatVersion":1,"source":"third-party","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]}}`},
+		{name: "时间非法", data: `{"formatVersion":1,"source":"official","fetchedAt":"yesterday","catalog":{"formatVersion":1,"plugins":[]}}`},
+		{name: "目录版本不符", data: `{"formatVersion":2,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]}}`},
+		{name: "目录内容非法", data: `{"formatVersion":1,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[{"id":"BAD"}]}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
+			if err := os.WriteFile(cache.Path, []byte(tc.data), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := cache.Load(); !errors.Is(err, ErrInvalidCache) {
+				t.Fatalf("Load() error = %v, want ErrInvalidCache", err)
+			}
+		})
+	}
+}
+
+func TestCacheSaveRejectsInvalidSnapshot(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
+	snapshot := testSnapshot(t)
+	snapshot.Source = "third-party"
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Save() error = %v, want ErrInvalidCache", err)
+	}
+	snapshot = testSnapshot(t)
+	snapshot.FetchedAt = "not-a-time"
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Save() error = %v, want ErrInvalidCache", err)
+	}
+	if err := (Cache{}).Save(testSnapshot(t)); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Save(empty path) error = %v, want ErrInvalidCache", err)
+	}
+}

@@ -43,6 +43,15 @@ nspark-pack-*/
 # 本地缓存与依赖
 .nspark-cache/
 node_modules/
+# 编辑器类型声明与工具缓存
+.nsgo/
+`
+
+// tsconfigTemplate 让编辑器继承 nspark-dev types 生成的 NSGo 声明。
+const tsconfigTemplate = `{
+  "extends": "./.nsgo/tsconfig.json",
+  "include": ["**/*.ts", "**/*.tsx"]
+}
 `
 
 // readmeFormat 说明本地命令与当前未实现边界。
@@ -56,10 +65,20 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 
 - manifest.json：插件清单，entry 为 bundle.js，默认不申请 capability。
 - src/main.tsx：最小原生 TSX 界面源码。
+- tsconfig.json：TypeScript 工程配置，继承 .nsgo/tsconfig.json。
 - bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
+
+## 编辑器类型提示
+
+项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui
+等模块的类型提示。依赖或 NSGo 版本变化后重新运行：
+
+    nspark-dev types .
 
 ## 本地命令
 
+    nspark-dev preview .
+    nspark-dev types .
     nspark-dev pack -output <package>.nspark .
     nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspark
     nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspark
@@ -253,6 +272,7 @@ func writeProject(root *os.Root, manifestData []byte, options CreateOptions) err
 	}{
 		{manifest.Filename, manifestData},
 		{"src/main.tsx", []byte(tsx)},
+		{"tsconfig.json", []byte(tsconfigTemplate)},
 		{"README.md", []byte(readme)},
 		{".gitignore", []byte(gitignoreTemplate)},
 	}

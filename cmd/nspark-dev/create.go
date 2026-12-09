@@ -7,11 +7,13 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
+	"github.com/nspark-dev/nspark/internal/plugin/tsxtypes"
 )
 
 // createTimeout 为创建最小项目设置明确期限，避免异常文件系统让命令无限等待。
@@ -37,11 +39,22 @@ type createProjectFunc func(context.Context, string, project.CreateOptions) (man
 
 // runCreate 使用正式项目创建流程。
 func runCreate(ctx context.Context, args []string, stdout, stderr io.Writer) int {
-	return runCreateWith(ctx, args, project.Create, stdout, stderr)
+	return runCreateConfigured(ctx, args, project.Create, tsxtypes.Sync, stdout, stderr)
 }
 
-// runCreateWith 解析参数、施加超时并创建项目，返回进程退出码。
+// runCreateWith 供测试注入创建流程，不执行编辑器类型生成。
 func runCreateWith(ctx context.Context, args []string, create createProjectFunc, stdout, stderr io.Writer) int {
+	return runCreateConfigured(ctx, args, create, nil, stdout, stderr)
+}
+
+// runCreateConfigured 解析参数、施加超时并创建项目，返回进程退出码。
+func runCreateConfigured(
+	ctx context.Context,
+	args []string,
+	create createProjectFunc,
+	sync syncTypesFunc,
+	stdout, stderr io.Writer,
+) int {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -78,12 +91,32 @@ func runCreateWith(ctx context.Context, args []string, create createProjectFunc,
 		return code
 	}
 
+	// 类型声明生成失败不回滚已创建项目；明确报告副作用并提示重试命令。
+	if sync != nil {
+		if _, err := sync(opts.directory); err != nil {
+			fmt.Fprintf(stderr,
+				"nspark-dev create: 项目已创建，但类型声明生成失败: %s；可运行 nspark-dev types %s 重试\n",
+				sanitizeTerminal(err.Error()), sanitizeTerminal(opts.directory))
+
+			return exitFailure
+		}
+	}
+
 	// 输出本身失败时项目目录可能已经生成，必须如实说明副作用。
 	if _, err := fmt.Fprintf(stdout, "已创建插件项目: %s\n", sanitizeTerminal(opts.directory)); err != nil {
 		fmt.Fprintf(stderr, "nspark-dev create: 写入创建结果失败: %s；项目可能已经创建: %s\n",
 			sanitizeTerminal(err.Error()), sanitizeTerminal(opts.directory))
 
 		return exitFailure
+	}
+	if sync != nil {
+		if _, err := fmt.Fprintf(stdout, "已写入 TypeScript 类型声明: %s\n",
+			sanitizeTerminal(filepath.Join(opts.directory, ".nsgo", "types"))); err != nil {
+			fmt.Fprintf(stderr, "nspark-dev create: 写入类型声明结果失败: %s；项目已创建且类型已生成: %s\n",
+				sanitizeTerminal(err.Error()), sanitizeTerminal(opts.directory))
+
+			return exitFailure
+		}
 	}
 
 	return exitOK
@@ -170,6 +203,7 @@ func printCreateUsage(w io.Writer) {
 
 在不存在的目标目录中创建最小 NSpark 插件项目，默认不申请任何能力。
 目标已存在（即使为空）也会拒绝；不执行插件、不联网，也不生成图标。
+创建成功后同时写入 .nsgo/types 与 tsconfig.json，供 GoLand 等编辑器使用。
 
 选项:
   -id string

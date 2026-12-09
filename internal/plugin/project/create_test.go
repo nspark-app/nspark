@@ -79,10 +79,18 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(.gitignore) error = %v", err)
 	}
-	for _, want := range []string{"*.nspark", "dist/", ".nspark-cache/"} {
+	for _, want := range []string{"*.nspark", "dist/", ".nspark-cache/", ".nsgo/"} {
 		if !strings.Contains(string(gitignore), want) {
 			t.Fatalf(".gitignore missing %q:\n%s", want, gitignore)
 		}
+	}
+
+	tsconfig, err := os.ReadFile(filepath.Join(dir, "tsconfig.json"))
+	if err != nil {
+		t.Fatalf("ReadFile(tsconfig.json) error = %v", err)
+	}
+	if !strings.Contains(string(tsconfig), "./.nsgo/tsconfig.json") {
+		t.Fatalf("tsconfig.json missing NSGo extends:\n%s", tsconfig)
 	}
 
 	// 只生成约定文件，不额外创建图标或构建产物。
@@ -103,7 +111,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		t.Fatalf("WalkDir() error = %v", err)
 	}
 	sort.Strings(names)
-	want := []string{".", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx"}
+	want := []string{".", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("project files = %v, want %v", names, want)
 	}

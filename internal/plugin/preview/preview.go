@@ -25,6 +25,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
 	_ "github.com/nspark-dev/nspark/internal/plugin/tsxicons"
+	"github.com/nspark-dev/nspark/internal/plugin/tsxtypes"
 )
 
 const (
@@ -79,6 +80,10 @@ func Run(ctx context.Context, options Options) error {
 	logger := options.Logger
 	if logger == nil {
 		logger = log.Default()
+	}
+	// 类型声明生成失败不阻塞预览，但要让开发者知道编辑器提示可能未更新。
+	if _, err := tsxtypes.Sync(options.Directory); err != nil {
+		logger.Printf("类型声明生成失败: %v", err)
 	}
 
 	compileCtx, cancel := context.WithTimeout(ctx, initialCompileTimeout)

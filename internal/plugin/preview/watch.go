@@ -133,6 +133,10 @@ func scanProject(directory string) (projectSnapshot, error) {
 		if path == "." {
 			return nil
 		}
+		// tsconfig 只影响编辑器，不参与插件 bundle 编译。
+		if entry.Name() == "tsconfig.json" || entry.Name() == "jsconfig.json" {
+			return nil
+		}
 		if entry.IsDir() {
 			if excludedWatchDir(entry.Name()) {
 				return fs.SkipDir

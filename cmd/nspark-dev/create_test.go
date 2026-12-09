@@ -134,6 +134,52 @@ func TestRunCreateSuccessAndDeadline(t *testing.T) {
 	}
 }
 
+// TestRunCreateGeneratesEditorTypes 验证创建成功后同步 TypeScript 类型声明。
+func TestRunCreateGeneratesEditorTypes(t *testing.T) {
+	create := func(context.Context, string, project.CreateOptions) (manifest.Manifest, error) {
+		return manifest.Manifest{ID: "dev.example.cli", Version: "0.1.0"}, nil
+	}
+	var synced string
+	sync := func(directory string) (bool, error) {
+		synced = directory
+
+		return false, nil
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runCreateConfigured(context.Background(), []string{
+		"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0", "minimal",
+	}, create, sync, &stdout, &stderr)
+	if code != exitOK {
+		t.Fatalf("runCreateConfigured() = %d, want %d; stderr: %q", code, exitOK, stderr.String())
+	}
+	if synced != "minimal" {
+		t.Fatalf("synced directory = %q", synced)
+	}
+	if !strings.Contains(stdout.String(), ".nsgo") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+// TestRunCreateReportsTypeFailure 验证类型生成失败时说明项目副作用。
+func TestRunCreateReportsTypeFailure(t *testing.T) {
+	create := func(context.Context, string, project.CreateOptions) (manifest.Manifest, error) {
+		return manifest.Manifest{ID: "dev.example.cli", Version: "0.1.0"}, nil
+	}
+	sync := func(string) (bool, error) { return false, errors.New("disk full") }
+
+	var stdout, stderr bytes.Buffer
+	code := runCreateConfigured(context.Background(), []string{
+		"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0", "minimal",
+	}, create, sync, &stdout, &stderr)
+	if code != exitFailure {
+		t.Fatalf("runCreateConfigured() = %d, want %d", code, exitFailure)
+	}
+	if !strings.Contains(stderr.String(), "项目已创建") || !strings.Contains(stderr.String(), "nspark-dev types") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
 // TestRunCreateCancellation 验证根 context 取消在创建前生效。
 func TestRunCreateCancellation(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())

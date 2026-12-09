@@ -142,6 +142,7 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 ```powershell
 go run ./cmd/nspark-dev create -id dev.example.minimal -name "示例插件" -host-api 1 -nsgo 0.5.0 .\minimal
 go run ./cmd/nspark-dev preview .\minimal
+go run ./cmd/nspark-dev types .\minimal
 go run ./cmd/nspark-dev pack -output .\minimal.nspark .\minimal
 go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
@@ -166,6 +167,16 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 ```
 
 映射由 `go generate ./internal/plugin/tsxicons` 从固定依赖生成；升级图标依赖后重新生成。未注册的名称不会绘制图标。
+
+### 编辑器类型提示
+
+插件项目包含 `tsconfig.json`，`nspark-dev create` 和 `nspark-dev preview` 会生成 `.nsgo/types` 下的 NSGo / `nsgo/ui` 类型声明，也可手动刷新：
+
+```powershell
+go run ./cmd/nspark-dev types .\minimal
+```
+
+GoLand 打开项目后会自动读取 `tsconfig.json`；若类型提示没有刷新，重启 GoLand 的 TypeScript 服务。`nsgo/ui` 的事件参数有明确类型，例如 `Input` 的 `onChange={({ value }) => ...}` 中 `value` 是 `string`，不会再报 `TS7031`。
 
 ## 本地插件包校验
 

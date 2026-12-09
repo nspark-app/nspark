@@ -101,9 +101,10 @@ func pluginDetailBody(
 		Children: []core.Node{
 			base.Button{
 				TestID: "plugin-detail-back", Label: "返回插件列表",
-				Style:    pluginSettingsSecondaryButtonStyle(colors),
-				OnPress:  func(core.PressEvent) { detail.close() },
-				Children: []core.Node{core.Text{Content: "‹"}},
+				Style:     pluginSettingsSecondaryButtonStyle(colors),
+				StyleFunc: colors.controlStyle,
+				OnPress:   func(core.PressEvent) { detail.close() },
+				Children:  []core.Node{core.Text{Content: "‹"}},
 			},
 			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
 			core.View{Style: core.Style{FlexGrow: 1}},
@@ -167,7 +168,7 @@ func pluginDetailBody(
 
 	return core.View{
 		TestID:   "plugin-detail",
-		Style:    core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12, Background: colors.background},
+		Style:    core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12},
 		Children: parts,
 	}
 }
@@ -210,10 +211,11 @@ func pluginDetailUninstallButton(plugins InstallViewOptions, state installflow.S
 	style.Color = colors.danger
 
 	return base.Button{
-		TestID:   "plugin-detail-uninstall",
-		Label:    "卸载插件",
-		Style:    style,
-		Disabled: func() bool { return !allowed },
+		TestID:    "plugin-detail-uninstall",
+		Label:     "卸载插件",
+		Style:     style,
+		StyleFunc: colors.controlStyle,
+		Disabled:  func() bool { return !allowed },
 		OnPress: func(core.PressEvent) {
 			if !allowed {
 				return
@@ -265,6 +267,7 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 			BorderColor:  colors.border,
 			CornerRadius: 6,
 		},
+		PopupStyleFunc: colors.popupStyle,
 		Children: []core.Node{
 			core.Text{
 				Content: title,
@@ -290,6 +293,7 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 					base.Button{
 						TestID:    "plugin-uninstall-cancel",
 						Style:     pluginSettingsSecondaryButtonStyle(colors),
+						StyleFunc: colors.controlStyle,
 						AutoFocus: true,
 						OnPress: func(core.PressEvent) {
 							detail.uninstallOpen.Set(false)
@@ -338,6 +342,8 @@ func pluginDetailSettings(
 		Open:         detail.settingsOpen.Get,
 		OnOpenChange: func(open bool, _ base.Reason) { detail.settingsOpen.Set(open) },
 		Style:        pluginSettingsSecondaryButtonStyle(colors), Align: core.AlignEnd, Offset: 4,
+		StyleFunc:      colors.controlStyle,
+		PopupStyleFunc: colors.popupStyle,
 		PopupStyle: core.Style{
 			Width: core.Pt(296), MaxWidth: core.Pct(100), Padding: core.All(14),
 			Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6,
@@ -363,9 +369,20 @@ func pluginDetailSettings(
 						Style: core.Style{
 							CornerRadius: 10,
 							FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2},
-							Disabled:     &core.Style{Opacity: core.Alpha(0.5)},
+							Disabled:     &core.Style{BorderWidth: 1, BorderColor: colors.border},
 						},
 						TrackStyle: track,
+						TrackStyleFunc: func() core.Style {
+							background := colors.border
+							if current := colors.surfaceColors(); current.background == core.Transparent {
+								// 关闭态轨道仍需和实色拇指区分，不能套用几乎同色的白色控件底。
+								background = colors.border.Faded(0.85)
+							}
+							if record.Enabled {
+								background = colors.text
+							}
+							return core.Style{Background: background}
+						},
 						ThumbStyle: core.Style{
 							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: colors.card,
 						},

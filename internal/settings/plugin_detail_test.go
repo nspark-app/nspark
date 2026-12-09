@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -164,26 +165,30 @@ func TestPluginDetailKeepsContentWhileChangingOrRecovery(t *testing.T) {
 		{name: "changing", state: installflow.State{Phase: installflow.ChangingEnabled, Message: "正在更改插件状态…"}},
 		{name: "recovery", state: installflow.State{Phase: installflow.Idle, Error: true, RecoveryRequired: true, Message: "状态已更改，但需要恢复"}},
 	} {
+		// 同一 App 的发布与输入留在建图的父 goroutine，子用例只断言脱图快照。
+		tc.state.Records = []catalog.Record{record.Clone()}
+		h.publish(tc.state)
+		h.surface.Find("id:plugin-detail")
+		progress := h.surface.Exists("id:plugin-progress")
+		h.surface.Press("id:plugin-detail-settings")
+		control := h.surface.Find("id:plugin-detail-enabled")
+		uninstall, open := h.surface.Find("id:plugin-detail-uninstall"), h.surface.Find("id:plugin-detail-open")
+		h.surface.Key("Escape")
+		detailRemains := h.surface.Exists("id:plugin-detail")
 		t.Run(tc.name, func(t *testing.T) {
-			tc.state.Records = []catalog.Record{record.Clone()}
-			h.publish(tc.state)
-			h.surface.Find("id:plugin-detail")
-			if h.surface.Exists("id:plugin-progress") {
+			if progress {
 				t.Fatal("state change replaced detail with installation progress")
 			}
-			h.surface.Press("id:plugin-detail-settings")
-			control := h.surface.Find("id:plugin-detail-enabled")
 			if !control.Props.Disabled || !control.Props.Checked {
 				t.Fatal("busy or recovery switch did not preserve confirmed value and reject further input")
 			}
-			if uninstall := h.surface.Find("id:plugin-detail-uninstall"); !uninstall.Props.Disabled {
+			if !uninstall.Props.Disabled {
 				t.Fatal("busy or recovery detail allowed uninstall")
 			}
-			if open := h.surface.Find("id:plugin-detail-open"); !open.Props.Disabled {
+			if !open.Props.Disabled {
 				t.Fatal("busy or recovery detail allowed open")
 			}
-			h.surface.Key("Escape")
-			if !h.surface.Exists("id:plugin-detail") {
+			if !detailRemains {
 				t.Fatal("Escape on the settings dropdown left the detail")
 			}
 		})
@@ -294,6 +299,111 @@ func TestPluginDetailUninstallRequiresConfirmation(t *testing.T) {
 	}
 	h.surface.Find("id:plugin-list")
 	h.surface.Find("id:plugin-status >> text:" + installflow.MessageUninstalled)
+}
+
+// TestPluginDetailMaterialKeepsPopoverAndConfirmation 验证详情不再用实色整页遮住材质，
+// 设置浮层、开关与卸载确认在材质/高对比度变化时保留原节点及明确危险状态。
+func TestPluginDetailMaterialKeepsPopoverAndConfirmation(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("材质报告模型仅在无头测试中设置，原生视觉需单独实机验证")
+	}
+	const title = "详情叠色测试"
+	record := detailTestRecord(t, false)
+	canceled, uninstalled := 0, 0
+	app := nsgotest.StartApp(t, func(scope *core.Scope) {
+		desktop.OpenWindow(scope, desktop.WindowOptions{Title: title, Width: Width, Height: Height}, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionPlugins),
+			Plugins: InstallViewOptions{
+				State: func() installflow.State {
+					return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
+				},
+				SetEnabled: func(catalog.Record, bool) {},
+				Uninstall:  func(catalog.Record) { uninstalled++ },
+				Cancel:     func() { canceled++ },
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := app.Surface("title:" + title)
+	rowID := surface.Find("id:plugin-record-" + record.Manifest.ID).ID
+	app.SetWindowEnvironment(title, func(env *core.Environment) { env.WindowMaterial = desktop.WindowMaterialMica })
+	card, control := settingsMaterialTestColors(false)
+	colors := settingsColorsFor(false)
+	row := surface.Find("id:plugin-record-" + record.Manifest.ID)
+	if row.ID != rowID || row.Style.Background != card || row.Style.Opacity != 1 {
+		t.Fatal("实际材质没有原位更新插件卡片叠色")
+	}
+	surface.Press("id:plugin-record-" + record.Manifest.ID)
+	if _, _, _, alpha := surface.Find("id:plugin-detail").Style.Background.Components(); alpha != 0 {
+		t.Fatal("插件详情仍用不透明整页底色遮住材质")
+	}
+	// 卸载入口的危险文字保持实色，交互反馈只在底层叠色。
+	surface.Hover("id:plugin-detail-uninstall")
+	if _, _, _, alpha := surface.Find("id:plugin-detail-uninstall").Style.Background.Components(); alpha <= 0 || alpha >= 1 {
+		t.Fatal("普通危险入口悬停仍用不透明固定底色")
+	}
+	if got := surface.Find("id:plugin-detail-uninstall >> text:卸载").TextStyle.Color; got != colors.danger {
+		t.Fatal("普通危险入口悬停淡化了危险文字")
+	}
+	surface.HoverOut()
+	surface.Press("id:plugin-detail-settings")
+	rootID := surface.Find("id:app-settings").ID
+	detailID := surface.Find("id:plugin-detail").ID
+	triggerID := surface.Find("id:plugin-detail-settings").ID
+	popupID := surface.Find("id:plugin-detail-settings-popup").ID
+	switchID := surface.Find("id:plugin-detail-enabled").ID
+	for _, tc := range []struct {
+		name     string
+		material desktop.WindowMaterial
+		contrast bool
+	}{
+		{name: "云母保留浮层", material: desktop.WindowMaterialMica},
+		{name: "高对比实色", material: desktop.WindowMaterialMica, contrast: true},
+		{name: "无材质实色"},
+		{name: "亚克力叠色", material: desktop.WindowMaterialAcrylic},
+	} {
+		// 浮层保持同一生命周期；材质更新及查询留在建图的父 goroutine。
+		app.SetWindowEnvironment(title, func(env *core.Environment) {
+			env.WindowMaterial, env.IncreaseContrast = tc.material, tc.contrast
+		})
+		popup := *surface.Find("id:plugin-detail-settings-popup")
+		layer := *surface.Find("role:dialog") // base.Popover 为真实叠色容器声明 dialog 角色。
+		trigger := *surface.Find("id:plugin-detail-settings")
+		switchView := *surface.Find("id:plugin-detail-enabled")
+		detail, root := *surface.Find("id:plugin-detail"), *surface.Find("id:app-settings")
+		t.Run(tc.name, func(t *testing.T) {
+			wantControl, wantPopup := colors.control, colors.card
+			if tc.material != desktop.WindowMaterialNone && !tc.contrast {
+				wantControl, wantPopup = control, colors.background.Faded(0.96)
+			}
+			if popup.ID != popupID || layer.Style.Background != wantPopup ||
+				trigger.ID != triggerID || trigger.Style.Background != wantControl || trigger.Style.Opacity != 1 ||
+				switchView.ID != switchID || switchView.Props.Checked || switchView.Style.Opacity != 1 ||
+				detail.ID != detailID || root.ID != rootID {
+				t.Fatal("材质切换重挂详情浮层/开关、改变状态或没有更新叠色")
+			}
+			if canceled != 0 || uninstalled != 0 {
+				t.Fatal("材质/高对比度样式更新提交了安装会话动作")
+			}
+		})
+	}
+	surface.Key("escape")
+	surface.Press("id:plugin-detail-uninstall")
+	confirmID := surface.Find("id:plugin-uninstall-dialog").ID
+	app.SetWindowEnvironment(title, func(env *core.Environment) { env.IncreaseContrast = true })
+	confirm := surface.Find("id:plugin-uninstall-dialog")
+	if confirm.ID != confirmID || confirm.Style.Background != colors.card || confirm.Style.Opacity != 1 ||
+		surface.Find("id:plugin-uninstall-confirm").Style.Background != colors.danger {
+		t.Fatal("高对比度回退没有保留实色卸载确认和危险按钮")
+	}
+	surface.Focus("id:plugin-uninstall-confirm")
+	button := surface.Find("id:plugin-uninstall-confirm")
+	if button.Style.Outline.Width != 2 || button.Style.Outline.Color != colors.danger || button.Style.Opacity != 1 {
+		t.Fatal("危险确认焦点不可读或淡化了文字")
+	}
+	surface.Key("escape")
+	if canceled != 0 || uninstalled != 0 || surface.Find("id:plugin-detail").ID != detailID {
+		t.Fatal("取消卸载确认改变了详情或安装会话")
+	}
 }
 
 func TestPluginDetailEscapeAndThemePreserveSelection(t *testing.T) {

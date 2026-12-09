@@ -41,7 +41,7 @@ const (
 	minColumnWidth core.Points = 86
 )
 
-// palette 是启动器在当前系统外观下使用的暖中性色。
+// palette 使用中性回退色；云母等效果的壁纸透色由系统材质提供。
 type palette struct {
 	background  core.Color
 	text        core.Color
@@ -54,54 +54,51 @@ type palette struct {
 	shadow core.Color
 }
 
-// colors 按系统深浅外观选择配色；读取 Env.Dark 让外观变化时重建面板。
+// colors 按应用深浅外观选择配色；只在头栏、结果或局部样式中建立主题依赖。
 func (s *state) colors() palette {
 	if s.cx.Env().Dark() {
 		return palette{
-			background:  core.RGB(0x1F1B1A),
-			text:        core.RGB(0xF3EDEC),
-			subtle:      core.RGB(0xA79F9E),
-			selected:    core.RGB(0x37302F),
-			hover:       core.RGB(0x2A2524),
-			placeholder: core.RGB(0x77706F),
-			border:      core.RGB(0x4A403E),
+			background:  core.RGB(0x202020),
+			text:        core.RGB(0xF2F2F2),
+			subtle:      core.RGB(0xAAAAAA),
+			selected:    core.RGB(0x3D3D3D),
+			hover:       core.RGB(0x333333),
+			placeholder: core.RGB(0x777777),
+			border:      core.RGB(0x484848),
 			shadow:      core.RGBA(0x000000, 0.65),
 		}
 	}
 
 	return palette{
-		background:  core.RGB(0xF9F1F0),
-		text:        core.RGB(0x2D2A2A),
-		subtle:      core.RGB(0x6D6665),
-		selected:    core.RGB(0xEAE3E2),
-		hover:       core.RGB(0xF1E9E8),
-		placeholder: core.RGB(0xA7A1A0),
-		border:      core.RGB(0xD8CAC7),
-		shadow:      core.RGBA(0x2D2A2A, 0.30),
+		background:  core.RGB(0xFCFCFC),
+		text:        core.RGB(0x222222),
+		subtle:      core.RGB(0x666666),
+		selected:    core.RGB(0xE4E4E4),
+		hover:       core.RGB(0xEEEEEE),
+		placeholder: core.RGB(0xA7A7A7),
+		border:      core.RGB(0xD6D6D6),
+		shadow:      core.RGBA(0x000000, 0.30),
 	}
 }
 
-// layout 根据当前显示器可用区域计算面板宽度、列数与最大高度。
-// 没有显示器元数据时沿用设计尺寸。
-func (s *state) layout() {
-	width := PanelWidth
-	maxHeight := PanelMaxHeight
-	if display := s.cx.Env().Display(); display.VisibleFrame.Size.Width > 0 {
-		// 实际窗口包含四周的阴影留白；先扣除留白，视觉内容才能连同阴影放进工作区。
-		if available := display.VisibleFrame.Size.Width - 2*PanelShadowInset; available > 0 && available < width {
-			width = available
-		}
-		if available := display.VisibleFrame.Size.Height - 2*PanelShadowInset; available > 0 && available < maxHeight {
-			maxHeight = available
-		}
-	}
+// layoutMetrics 保存一次搜索布局计算需要的实际可用客户区尺寸。
+type layoutMetrics struct {
+	width  core.Points
+	height core.Points
+}
 
-	// 保证至少放得下一列，避免极小工作区算出负宽度。
-	width = max(width, 2*gridPadX+minColumnWidth)
-	columns := int((width - 2*gridPadX) / minColumnWidth)
-	s.width = width
+// calculateMetrics 只计算实际可用内容尺寸，WindowInsets 读取外框和客户区报告。
+func (s *state) calculateMetrics() layoutMetrics {
+	size := ContentSizeWithinWorkArea(s.cx, core.Size{Width: PanelWidth, Height: PanelMaxHeight})
+	return layoutMetrics{width: size.Width, height: size.Height}
+}
+
+// layout 只把 memo 的实际尺寸结果应用到本次渲染的计算字段。
+func (s *state) layout() {
+	metrics := s.metrics.Get()
+	s.width, s.maxHeight = metrics.width, metrics.height
+	columns := int((metrics.width - 2*gridPadX) / minColumnWidth)
 	s.columns = max(1, min(maxColumns, columns))
-	s.maxHeight = maxHeight
 }
 
 // searchBar 构建紧凑搜索栏：左侧受控输入框，右侧可选的 NSpark 品牌标识。
@@ -119,17 +116,18 @@ func (s *state) searchBar(colors palette) core.Node {
 					text = "搜索应用和设置"
 				}
 				font := core.Font{Size: inputFontSize}
-				width := core.Points(s.cx.MeasureText(text, font).Width)
+				textWidth := core.Points(s.cx.MeasureText(text, font).Width)
 				if composition.Composing {
 					// Windows 编辑值已包含组合片段；不能拼接旧查询，否则替换选区会重复计宽。
 					// 仅报告组合片段的路径至少容纳该片段，不猜测光标或替换范围。
-					width = max(width, core.Points(s.cx.MeasureText(composition.Text, font).Width))
+					textWidth = max(textWidth, core.Points(s.cx.MeasureText(composition.Text, font).Width))
 				}
-				maximum := s.width - 16
+				// 尺寸只更新局部样式，保留输入节点、选区与原生撤销历史。
+				maximum := s.metrics.Get().width - 16
 				if s.opts.Brand != nil {
 					maximum -= brandSize + 8
 				}
-				return core.Style{Width: core.Pt(min(maximum, max(24, width+16))), Height: core.Pt(searchBarHeight)}
+				return core.Style{Width: core.Pt(min(maximum, max(24, textWidth+16))), Height: core.Pt(searchBarHeight)}
 			},
 			Children: []core.Node{core.Dynamic(func(input *core.Scope) core.Node {
 				_ = s.inputGeneration.Get()
@@ -245,6 +243,7 @@ func (s *state) errorLine() core.Node {
 
 // results 构建结果区：空查询展示最近使用，非空查询展示最佳搜索结果。
 func (s *state) results(cx *core.Scope) core.Node {
+	s.layout()
 	idle := strings.TrimSpace(s.query.Get()) == ""
 	items := s.items.Get()
 	expanded := s.expanded.Get()

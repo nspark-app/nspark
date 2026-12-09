@@ -126,9 +126,14 @@ func startRunnerHarnessMode(
 		h.runner = newPluginRunner(cx, options)
 		panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, brand, h.mode, settingsview.Options{}, h.runner,
-			showSettings, showLauncher, func() *mainPanel { return panel },
+			showSettings, showLauncher, func() *mainPanel { return panel }, nil,
 		))
 		h.panel = panel
+		if !nativeVisible {
+			// 此分支显式模拟可见性与恢复时钟；推进时钟不能让真实前台轮询
+			// 同时隐藏测试窗口。原生隐藏/恢复用例仍保留实际前台判断。
+			panel.foreground = func() bool { return true }
+		}
 		h.runner.Bind(panel.view)
 		panel.Focus()
 	}, testDesktopEnvironment())
@@ -278,6 +283,9 @@ func TestPluginRunnerOpenTimeout(t *testing.T) {
 	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "插件启动超时") {
 		t.Fatalf("timeout content = %q", visible)
 	}
+	if !h.surface.WindowState().Visible {
+		t.Fatal("合成加载超时时钟不应触发原生前台轮询隐藏窗口")
+	}
 	h.surface.Key("Escape")
 	h.surface.WaitFor("id:launcher-query", time.Second)
 }
@@ -351,6 +359,52 @@ func TestPluginRunnerRecoveryUsesLatestSetting(t *testing.T) {
 	h.setVisible(t, false)
 	h.surface.WaitFor("id:launcher-query", time.Second)
 	requireSessionClosed(t, session)
+}
+
+// TestPluginRunnerRecoverySettingChangeKeepsPendingDeadline 验证恢复期信号只影响下次隐藏，
+// 改值不能取消已启动的期限，也不能把新的零值当成当前隐藏的立即退出请求。
+func TestPluginRunnerRecoverySettingChangeKeepsPendingDeadline(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("本测试使用合成可见性与恢复时钟，不代替原生隐藏验证")
+	}
+	const recovery = 2 * time.Minute
+	for _, tc := range []struct {
+		name string
+		next time.Duration
+	}{
+		{name: "改为更长", next: 5 * time.Minute},
+		{name: "改为更短", next: time.Minute},
+		{name: "改为立即关闭"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startRunnerHarness(t, recovery, nil)
+			var saved *core.Signal[time.Duration]
+			h.app.Post(func() {
+				saved = core.NewSignal(h.panel.owner, recovery)
+				h.runner.recovery = saved.Get
+			})
+			h.app.Settle()
+			session := h.openAndWait(t)
+			h.setVisible(t, false)
+			h.app.Advance(recovery / 2)
+			h.app.Post(func() { saved.Set(tc.next) })
+			h.app.Settle()
+			requireNotClosed(t, session)
+			h.app.Advance(recovery/2 + time.Second)
+			requireSessionClosed(t, session)
+
+			// 下一次隐藏必须使用刚保存的值，而不是永久沿用旧期限。
+			h.setVisible(t, true)
+			nextSession := h.openAndWait(t)
+			h.setVisible(t, false)
+			if tc.next > 0 {
+				h.app.Advance(tc.next / 2)
+				requireNotClosed(t, nextSession)
+				h.app.Advance(tc.next/2 + time.Second)
+			}
+			requireSessionClosed(t, nextSession)
+		})
+	}
 }
 
 // TestNativePluginRunnerRecoversAcrossRealHide 用真实窗口的隐藏/显示验证：

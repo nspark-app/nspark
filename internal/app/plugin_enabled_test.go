@@ -79,7 +79,10 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		stable := h.state(t)
 		h.surface.Press("id:panel-content-back")
 		h.surface.WaitFor("id:launcher-query", time.Second)
-		h.surface.Type("id:launcher-query", hostTestPluginID)
+		h.surface.Type("id:launcher-query", "loc")
+		if query := h.surface.Find("id:launcher-query").Text; query != "loc" {
+			t.Fatalf("插件搜索实际输入 = %q，期望 loc", query)
+		}
 		h.surface.WaitFor("id:launcher-results >> role:option "+enabled.Manifest.Name, time.Second)
 		h.surface.Press("id:launcher-results >> role:option " + enabled.Manifest.Name)
 		// 正式运行入口执行隔离夹具中的 throw 入口，只显示固定错误提示。
@@ -325,7 +328,10 @@ func TestPluginEnabledSearchNeverCallsPlatformOpener(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) { host.start(t.Context(), cx) }, testDesktopEnvironment())
 	panel := launcherPanel(t, app)
 	panelID := panel.Config().ID
-	panel.Type("id:launcher-query", hostTestPluginID)
+	panel.Type("id:launcher-query", "loc")
+	if query := panel.Find("id:launcher-query").Text; query != "loc" {
+		t.Fatalf("插件搜索实际输入 = %q，期望 loc", query)
+	}
 	panel.WaitFor("id:launcher-results >> role:option "+record.Manifest.Name, 3*time.Second)
 	panel.Press("id:launcher-results >> role:option " + record.Manifest.Name)
 	// 已接入的真实会话执行 throw 夹具后收敛为固定错误正文，不进入平台打开器。
@@ -377,32 +383,34 @@ func TestPluginEnabledSnapshotPublicationOrdering(t *testing.T) {
 		{name: "newer error retains newer candidate", order: []int{0, 4, 3, 1}, wantRevision: 5},
 		{name: "published finalize error still confirms", order: []int{0, 3, 1}, wantRevision: 4, wantEnabled: true, finalizeFailed: true},
 	} {
+		snapshots := []installflow.State{
+			{Revision: 1, Phase: installflow.Idle, Records: []catalog.Record{old}},
+			{Revision: 2, Phase: installflow.Idle, Records: []catalog.Record{confirmed}, EnabledResult: &confirmed},
+			{Revision: 3, Phase: installflow.ChangingEnabled, Records: []catalog.Record{confirmed}},
+			{Revision: 4, Phase: installflow.Idle, Records: []catalog.Record{confirmed}, Error: true},
+			{Revision: 5, Phase: installflow.Idle, Records: []catalog.Record{old}, EnabledResult: &old},
+		}
+		if tc.finalizeFailed {
+			snapshots[1].Error = true
+			snapshots[1].RecoveryRequired = true
+		}
+		var displayed installflow.State
+		var index *search.Index
+		// 每个场景创建独立发布状态，但只启动一份原生 App。无头 Post/Settle
+		// 必须在建图的父 goroutine 执行；子用例只读取已脱离响应式图的结果。
+		app.Post(func() {
+			state := core.NewSignal(scope, &installflow.State{})
+			lastGood := core.NewSignal(scope, search.NewIndex(nil))
+			publish := pluginSnapshotPublisher(state, lastGood.Set)
+			for _, i := range tc.order {
+				snapshot := snapshots[i].Clone()
+				publish(snapshot, pluginSearchIndex(snapshot))
+			}
+			displayed = state.GetUntracked().Clone()
+			index = lastGood.GetUntracked()
+		})
+		app.Settle()
 		t.Run(tc.name, func(t *testing.T) {
-			snapshots := []installflow.State{
-				{Revision: 1, Phase: installflow.Idle, Records: []catalog.Record{old}},
-				{Revision: 2, Phase: installflow.Idle, Records: []catalog.Record{confirmed}, EnabledResult: &confirmed},
-				{Revision: 3, Phase: installflow.ChangingEnabled, Records: []catalog.Record{confirmed}},
-				{Revision: 4, Phase: installflow.Idle, Records: []catalog.Record{confirmed}, Error: true},
-				{Revision: 5, Phase: installflow.Idle, Records: []catalog.Record{old}, EnabledResult: &old},
-			}
-			if tc.finalizeFailed {
-				snapshots[1].Error = true
-				snapshots[1].RecoveryRequired = true
-			}
-			var displayed installflow.State
-			var index *search.Index
-			app.Post(func() {
-				state := core.NewSignal(scope, &installflow.State{})
-				lastGood := core.NewSignal(scope, search.NewIndex(nil))
-				publish := pluginSnapshotPublisher(state, lastGood.Set)
-				for _, i := range tc.order {
-					snapshot := snapshots[i].Clone()
-					publish(snapshot, pluginSearchIndex(snapshot))
-				}
-				displayed = state.GetUntracked().Clone()
-				index = lastGood.GetUntracked()
-			})
-			app.Settle()
 			if displayed.Revision != tc.wantRevision {
 				t.Fatalf("展示 Revision = %d，期望 %d", displayed.Revision, tc.wantRevision)
 			}

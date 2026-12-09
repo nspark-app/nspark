@@ -6,12 +6,14 @@ import (
 	"math"
 	"reflect"
 	"slices"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	_ "github.com/nsgo-dev/nsgo" // 链接 NSGo 的原生测试宿主。
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/launcher"
@@ -35,8 +37,8 @@ const (
 	columnsAt800 = 9
 	collapsed    = 2 * columnsAt800
 
-	lightSelectedRGB = 0xEAE3E2
-	lightHoverRGB    = 0xF1E9E8
+	lightSelectedRGB = 0xE4E4E4
+	lightHoverRGB    = 0xEEEEEE
 	layoutTolerance  = 1 // 允许显示缩放产生的亚像素取整。
 )
 
@@ -252,7 +254,7 @@ func TestViewGridFits720PointWorkArea(t *testing.T) {
 	visualWidth := width - 2*launcher.PanelShadowInset
 	entries := gridEntries(20)
 	// 显示器全幅与可用工作区不同，测试窗口按工作区宽度设置。
-	app := startView(t, launcher.Options{Index: staticIndex(entries)},
+	app, surface := startTransparentView(t, launcher.Options{Index: staticIndex(entries)},
 		nsgotest.Size(width, 600),
 		nsgotest.Environment(core.Environment{
 			OS: core.OSWindows, Idiom: core.IdiomDesktop, DisplayID: "test-display",
@@ -263,19 +265,34 @@ func TestViewGridFits720PointWorkArea(t *testing.T) {
 			}},
 		}),
 	)
-	app.Type(queryField, "grid")
-	requireGrid(t, app, columns, entryTitles(entries)[:2*columns]...)
-	app.Find(expandButton + ` >> text:"展开 (20)"`)
-	viewport := app.Find(resultList)
-	gridWidth, viewportWidth := app.Find(resultGrid).Bounds().Size.Width, viewport.Bounds().Size.Width
+	surface.Type(queryField, "grid")
+	settleSearchFrame(app)
+	want := entryTitles(entries)[:2*columns]
+	surface.WaitUntil(time.Second, func() bool {
+		rows := surface.Query(resultOptions)
+		if len(rows) != len(want) {
+			return false
+		}
+		for i, row := range rows {
+			if row.Props.Label != want[i] {
+				return false
+			}
+		}
+		return true
+	})
+	// 使用窗口自身的模型检查行列，不能把手动创建的窗口当作 App 主表面。
+	requireGridLayout(t, surface, columns, want...)
+	surface.Find(expandButton + ` >> text:"展开 (20)"`)
+	viewport := surface.Find(resultList)
+	gridWidth, viewportWidth := surface.Find(resultGrid).Bounds().Size.Width, viewport.Bounds().Size.Width
 	if math.Abs(float64(gridWidth-visualWidth)) > layoutTolerance || math.Abs(float64(viewportWidth-visualWidth)) > layoutTolerance {
 		t.Fatalf("网格和视口宽度 = %v、%v pt，期望均为 %v pt", gridWidth, viewportWidth, visualWidth)
 	}
 	// 视觉内容加两侧留白正好占满工作区。
-	if got := app.Find(surfaceRoot).Bounds().Size.Width; math.Abs(float64(got-width)) > layoutTolerance {
+	if got := surface.Find(surfaceRoot).Bounds().Size.Width; math.Abs(float64(got-width)) > layoutTolerance {
 		t.Fatalf("含阴影留白的窗口宽度 = %v pt，期望 %v pt", got, width)
 	}
-	for _, card := range app.Query(resultOptions) {
+	for _, card := range surface.Query(resultOptions) {
 		requireCardInViewport(t, card, viewport)
 	}
 }
@@ -536,6 +553,133 @@ func TestViewSubmitBeforeSearchFrame(t *testing.T) {
 	}
 }
 
+// TestViewWindowMoveKeepsSearchInput 用合成报告约束输入保留及局部尺寸响应，不替代多屏/DPI 实测。
+func TestViewWindowMoveKeepsSearchInput(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("此用例模拟窗口及工作区环境报告")
+	}
+	for _, tc := range []struct {
+		name      string
+		client    core.Size
+		area      core.Size
+		wantWidth core.Points
+	}{
+		{name: "同屏移动", client: core.Size{Width: 704, Height: 411},
+			area: core.Size{Width: 720, Height: 420}, wantWidth: 704},
+		{name: "客户区变化", client: core.Size{Width: 624, Height: 400},
+			area: core.Size{Width: 720, Height: 420}, wantWidth: 624},
+		{name: "工作区收窄", client: core.Size{Width: 704, Height: 411},
+			area: core.Size{Width: 600, Height: 380}, wantWidth: 584},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := core.Environment{
+				OS: core.OSWindows, Idiom: core.IdiomDesktop,
+				WindowFrame: core.WindowFrame{X: 20, Y: 40, Move: true, Width: 720, Height: 420},
+				Displays: []core.DisplayInfo{{ID: "fixture", Main: true, Scale: 1,
+					VisibleFrame: core.Bounds{Size: core.Size{Width: 720, Height: 420}},
+				}},
+				DisplayID: "fixture",
+			}
+			brand := core.MustParseSVG([]byte(`<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/></svg>`))
+			app := startView(t, launcher.Options{Brand: brand},
+				nsgotest.Size(704, 411), nsgotest.Environment(env))
+			// 长文本触发输入最大宽度，工作区变窄时只改输入局部样式。
+			text := strings.Repeat("tool", 48)
+			app.Type(queryField, text)
+			app.Select(queryField, 1, 3)
+			before := app.Find(queryField)
+			inputID, selection := before.ID, before.Selection
+
+			if tc.name != "工作区收窄" {
+				// 位置只改变 X，客户区与显示器报告保持不变。
+				env.WindowFrame.X += 64
+				app.SetEnvironment(env)
+			} else {
+				env.Displays[0].VisibleFrame.Size = tc.area
+				app.SetEnvironment(env)
+			}
+			if tc.name == "客户区变化" {
+				app.Resize(tc.client.Width, tc.client.Height)
+			}
+			after := app.Find(queryField)
+			if after.ID != inputID || after.Text != text || after.Selection != selection || !after.Focused {
+				t.Fatalf("窗口报告变化重建或改写了输入：id=%d（期望 %d），文本=%q，选区=%+v（期望 %+v），焦点=%v",
+					after.ID, inputID, after.Text, after.Selection, selection, after.Focused)
+			}
+			card := app.Find(panelRoot).Bounds()
+			region := app.Find("id:launcher-query-region").Bounds()
+			brandBounds := app.Find(brandMark).Bounds()
+			// 卡片比窗口外框小透明阴影留白；这里只断言客户区报告驱动的实际布局宽度。
+			if card.Size.Width != tc.wantWidth || region.Size.Width != tc.wantWidth-58 ||
+				brandBounds.Origin.X+brandBounds.Size.Width > card.Origin.X+card.Size.Width+layoutTolerance {
+				t.Fatalf("局部宽度或品牌留白未更新：card=%+v region=%+v brand=%+v，期望卡片宽度=%v",
+					card, region, brandBounds, tc.wantWidth)
+			}
+		})
+	}
+}
+
+// TestNativeViewGeometryKeepsSearchEditing 验证公开窗口 API 调整后仍保留原生选区与撤销历史。
+// API 移动/调整客户区不是物理拖动边缘的验收，也不读取其它应用窗口或用户剪贴板。
+func TestNativeViewGeometryKeepsSearchEditing(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生输入及撤销历史")
+	}
+	for _, phase := range []string{"移动", "调整尺寸"} {
+		t.Run(phase, func(t *testing.T) {
+			var view *core.Scope
+			app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+				view = cx
+				return launcher.View(cx, launcher.Options{Index: staticIndex(toolEntries())})
+			}, nsgotest.Size(launcher.PanelOuterWidth, 360),
+				nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, ReduceMotion: true}))
+			app.Type(queryField, "tool")
+			requireQuery(t, app, "tool")
+			// NSGo 的 Select 回退为左右键；启动器将这些键用于结果导航，
+			// 因此用不与导航冲突的 Home/End 构造真实选区与独立删除记录。
+			app.Key("ctrl+end")
+			app.Key("Backspace")
+			requireQuery(t, app, "too")
+			app.Key("ctrl+home")
+			app.Key("ctrl+shift+end")
+			inputID := app.Find(queryField).ID
+
+			if phase == "移动" {
+				var want core.WindowFrame
+				app.Post(func() {
+					want = desktop.Frame(view)
+					want.X += 24
+					want.Move, want.Animated = true, false
+					desktop.SetWindowFrame(view, want)
+				})
+				app.Settle()
+				app.WaitUntil(2*time.Second, func() bool {
+					var frame core.WindowFrame
+					app.Post(func() { frame = desktop.Frame(view) })
+					app.Settle()
+					return frame.Move && math.Abs(float64(frame.X-want.X)) <= layoutTolerance
+				})
+			} else {
+				app.Resize(960, 440)
+			}
+			after := app.Find(queryField)
+			if after.ID != inputID || after.Text != "too" || !after.Focused {
+				t.Fatalf("原生窗口变化丢失编辑状态：id=%d（期望 %d），文本=%q，焦点=%v",
+					after.ID, inputID, after.Text, after.Focused)
+			}
+			// Input 没有订阅选区通知；模型的 Selection 不是原生回读。
+			// 直接输入一个字符，必须替换仍保留的选区，而不是追加。
+			app.Type(queryField, "x")
+			requireQuery(t, app, "x")
+			app.Key("ctrl+z")
+			requireQuery(t, app, "too")
+			// 前一条删除记录也必须保留，证明不只是最后一次编辑可以撤销。
+			app.Key("ctrl+z")
+			requireQuery(t, app, "tool")
+		})
+	}
+}
+
 // TestViewEnvironmentChangeKeepsPendingEdit 覆盖搜索帧之前的外观和显示环境重建。
 // 这些是公开环境报告的无头时序测试，不替代系统主题、跨屏或 DPI 实测。
 func TestViewEnvironmentChangeKeepsPendingEdit(t *testing.T) {
@@ -566,7 +710,8 @@ func TestViewEnvironmentChangeKeepsPendingEdit(t *testing.T) {
 				app.Type(queryField, "a")
 				requireOptions(t, app, "A", "AB")
 				before := reads.Load()
-				app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: app.Find(queryField).ID, Text: "ab", Count: 10})
+				// Type 同时更新输入模型和编辑通知；Report 只发通知，不能模拟真实编辑值。
+				app.Type(queryField, "b")
 				app.SetEnvironment(environment.env)
 				requireQuery(t, app, "ab")
 				if reads.Load() != before {
@@ -586,22 +731,27 @@ func TestViewEnvironmentChangeKeepsPendingEdit(t *testing.T) {
 
 // TestViewContentSwitchDropsPendingEdit 保持离开搜索正文时丢弃未发布编辑的合同。
 func TestViewContentSwitchDropsPendingEdit(t *testing.T) {
-	var contentMode bool
-	app := startView(t, launcher.Options{
-		SearchMode: func() bool { return !contentMode },
-		Content: func() *launcher.Content {
-			if contentMode {
-				return &launcher.Content{Title: "设置", Body: core.Text{Content: "设置正文", TestID: "settings-body"}}
-			}
-			return nil
-		},
-	})
+	var contentMode *core.Signal[bool]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		contentMode = core.NewSignal(cx, false)
+		return launcher.View(cx, launcher.Options{
+			SearchMode: func() bool { return !contentMode.Get() },
+			Content: func() *launcher.Content {
+				if contentMode.Get() {
+					return &launcher.Content{Title: "设置", Body: core.Text{Content: "设置正文", TestID: "settings-body"}}
+				}
+				return nil
+			},
+		})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop,
+	}))
 	app.Report(nsgotest.Event{Kind: nsgotest.EventChangeText, ID: app.Find(queryField).ID, Text: "ab", Count: 10})
-	contentMode = true
-	app.SetEnvironment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: true})
+	app.Post(func() { contentMode.Set(true) })
+	app.Settle()
 	app.Find("id:settings-body")
-	contentMode = false
-	app.SetEnvironment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, Dark: false})
+	app.Post(func() { contentMode.Set(false) })
+	app.Settle()
 	if field := app.Find(queryField); field.Text != "" {
 		t.Fatalf("返回搜索时应丢弃切换正文前未发布的编辑，得到 %q", field.Text)
 	}
@@ -656,9 +806,17 @@ func TestViewHideReleasesInputSession(t *testing.T) {
 }
 
 func TestViewPanelDrawsOutlineAndShadow(t *testing.T) {
-	app := startView(t, launcher.Options{})
-	panel := app.Find(panelRoot)
-	surface := app.Find(surfaceRoot)
+	_, window := startTransparentView(t, launcher.Options{})
+	panel := window.Find(panelRoot)
+	surface := window.Find(surfaceRoot)
+	// painted 命中不能依赖材质的透明背景或阴影；只让卡片监听悬停，
+	// 不扩大到外层留白，也不把容器变成会抢输入的点击/焦点控件。
+	if !panel.Events.Has(nsgotest.EventMouseEnter) || surface.Events.Has(nsgotest.EventMouseEnter) {
+		t.Fatal("指针命中监听必须限定在视觉卡片内")
+	}
+	if panel.Events.Has(nsgotest.EventPress) || panel.Props.FocusStop(panel.Events) {
+		t.Fatal("卡片的指针监听不应捕获子控件点击或增加键盘焦点停靠点")
+	}
 	if panel.Style.Outline.Width <= 0 || panel.Style.Outline.Color == 0 {
 		t.Fatalf("视觉卡片应有可见描边：%+v", panel.Style.Outline)
 	}
@@ -978,11 +1136,33 @@ func startView(t *testing.T, opts launcher.Options, testOptions ...nsgotest.Opti
 	t.Helper()
 	// 同一组用例可无头运行，也可由 NSGo 挂载到 Windows 原生测试窗口。
 	defaults := []nsgotest.Option{nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
-		OS: core.OSWindows, Idiom: core.IdiomDesktop,
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, WindowTransparent: true,
 	})}
 	return nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		return launcher.View(cx, opts)
 	}, append(defaults, testOptions...)...)
+}
+
+// startTransparentView 创建真正透明的普通窗口，供卡片留白和阴影验收。
+// 默认原生测试窗没有透明合成通道；环境标记或事后切换不能替代创建选项。
+// 手动打开的窗口不是测试宿主的主表面，测试必须使用返回的 Surface 操作它。
+func startTransparentView(t *testing.T, opts launcher.Options, testOptions ...nsgotest.Option) (*nsgotest.App, *nsgotest.Surface) {
+	t.Helper()
+	defaults := []nsgotest.Option{
+		nsgotest.Size(launcher.PanelOuterWidth, 360),
+		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}),
+	}
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		window := desktop.OpenWindow(cx, desktop.WindowOptions{
+			Title: "启动器卡片测试", Transparent: true, NoShadow: true,
+			TitleBar: desktop.TitleBarHidden, PointerEvents: desktop.WindowPointerPainted,
+		}, func(view *core.Scope) core.Node {
+			desktop.SetWindowControls(view, desktop.WindowControls{Hidden: true})
+			return launcher.View(view, opts)
+		})
+		window.Focus()
+	}, append(defaults, testOptions...)...)
+	return app, app.Surface("title:启动器卡片测试")
 }
 
 // staticIndex 为固定测试数据只建立一次索引。
@@ -1059,6 +1239,17 @@ func requireQuery(t *testing.T, app *nsgotest.App, want string) {
 func requireGrid(t *testing.T, app *nsgotest.App, columns int, want ...string) {
 	t.Helper()
 	requireOptions(t, app, want...)
+	requireGridLayout(t, app, columns, want...)
+}
+
+// gridView 让主表面与独立测试窗口复用同一套布局断言，不放宽验收。
+type gridView interface {
+	Find(string) *nsgotest.View
+	Query(string) []*nsgotest.View
+}
+
+func requireGridLayout(t *testing.T, app gridView, columns int, want ...string) {
+	t.Helper()
 	app.Find(resultGrid)
 	items := app.Query(resultGrid + " >> role:option")
 	if len(items) != len(want) {

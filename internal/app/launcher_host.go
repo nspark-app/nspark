@@ -39,6 +39,8 @@ type launcherHost struct {
 	settings settingsview.Options
 	recovery func() time.Duration
 
+	// recent 不归属任一窗口；分离后新建启动器仍保留本次运行的成功打开记录。
+	recent  *core.Signal[[]search.Entry]
 	current *launcherInstance
 	live    []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
@@ -47,6 +49,9 @@ type launcherHost struct {
 
 // newLauncher 创建一个隐藏的启动器窗口；窗口与其运行器由此实例独占。
 func (h *launcherHost) newLauncher() *launcherInstance {
+	if h.recent == nil {
+		h.cx.Run(func() { h.recent = core.NewSignalFunc[[]search.Entry](h.cx, nil, nil) })
+	}
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,
@@ -56,7 +61,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 	content := h.app.panelContent(
 		h.index, h.brand, inst.mode, h.settings, inst.runner,
 		h.showSettings, h.showLauncher,
-		func() *mainPanel { return inst.panel },
+		func() *mainPanel { return inst.panel }, h.recent,
 	)
 	inst.panel = openLauncherPanel(h.cx, func(view *core.Scope) core.Node {
 		// 清理与关闭处理必须登记在窗口内容作用域上；在构造回调外调用
@@ -78,7 +83,6 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		return content(view)
 	})
 	inst.panel.onSettingsChanged = h.trackSettings
-	inst.panel.onDetachedClosed = h.focus
 	inst.runner.Bind(inst.panel.view)
 	inst.runner.BindChrome(
 		func() bool { return inst.panel.detached.Get() },
@@ -183,14 +187,19 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 		return
 	}
 	inst.panel.detachChrome(inst.runner.Title())
+	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.current = nil
 	}
 }
 
-// trackSettings 登记或清除唯一设置实例；由主面板在创建和结束时回调。
-func (h *launcherHost) trackSettings(session *settingsSession) {
-	h.settingsSession = session
+// trackSettings 登记唯一设置实例；旧窗口只能结束自己仍拥有的登记和预览。
+func (h *launcherHost) trackSettings(previous, next *settingsSession) bool {
+	if previous != nil && h.settingsSession != previous {
+		return false
+	}
+	h.settingsSession = next
+	return true
 }
 
 // remove 在窗口销毁后移除实例；当前启动器关闭时等待下次按需创建。

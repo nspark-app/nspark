@@ -338,6 +338,114 @@ func TestHotkeyRecordingCommitsOnRelease(t *testing.T) {
 	}
 }
 
+// TestHotkeyMaterialChangesKeepRecording 验证材质与高对比度只改局部叠色，
+// 按住的候选输入、原控件焦点及录入令牌在样式更新期间保持不变。
+func TestHotkeyMaterialChangesKeepRecording(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("材质报告模型仅在无头测试中设置，原生视觉需单独实机验证")
+	}
+	const title = "通用叠色测试"
+	started, ended := 0, 0
+	requests := []string{}
+	app := nsgotest.StartApp(t, func(scope *core.Scope) {
+		desktop.OpenWindow(scope, desktop.WindowOptions{Title: title, Width: Width, Height: Height}, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionGeneral),
+			Hotkey: HotkeyOptions{
+				Value:  func() string { return DefaultHotkey },
+				Status: func() core.HotKeyState { return core.HotKeyRegistered },
+				Change: func(key string) { requests = append(requests, key) },
+				BeginRecording: func() func() {
+					started++
+					return func() { ended++ }
+				},
+			},
+			PluginRecovery: PluginRecoveryOptions{
+				Value:  func() time.Duration { return DefaultPluginRecovery },
+				Change: func(time.Duration) {},
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := app.Surface("title:" + title)
+	surface.Press("id:app-settings-hotkey")
+	surface.KeyDown("ctrl")
+	surface.KeyDown("k")
+	controlID := surface.Find("id:app-settings-hotkey").ID
+	rootID := surface.Find("id:app-settings").ID
+	basicID := surface.Find("id:app-settings-general-basic").ID
+	colors := settingsColorsFor(false)
+	for _, tc := range []struct {
+		name     string
+		material desktop.WindowMaterial
+		contrast bool
+	}{
+		{name: "无材质"},
+		{name: "实际云母", material: desktop.WindowMaterialMica},
+		{name: "高对比", material: desktop.WindowMaterialMica, contrast: true},
+		{name: "实际亚克力", material: desktop.WindowMaterialAcrylic},
+		{name: "回到实色"},
+	} {
+		// 这些场景连续持有同一次录入。无头 Post 由 Settle 的调用者执行，
+		// 所以图操作留在建图的父 goroutine；子用例只断言已读取的视图快照。
+		app.SetWindowEnvironment(title, func(env *core.Environment) {
+			env.WindowMaterial, env.IncreaseContrast = tc.material, tc.contrast
+		})
+		control := surface.Find("id:app-settings-hotkey")
+		surface.Find("id:app-settings-hotkey >> text:Ctrl+K")
+		basic, root := surface.Find("id:app-settings-general-basic"), surface.Find("id:app-settings")
+		t.Run(tc.name, func(t *testing.T) {
+			if control.ID != controlID || !control.Focused || control.Style.Opacity != 1 ||
+				started != 1 || ended != 0 || len(requests) != 0 {
+				t.Fatalf("材质切换改变了录入节点/焦点/令牌：start=%d end=%d requests=%v", started, ended, requests)
+			}
+			card := colors.card
+			_, _, _, alpha := control.Style.Background.Components()
+			overlay := tc.material != desktop.WindowMaterialNone && !tc.contrast
+			if overlay {
+				card, _ = settingsMaterialTestColors(false)
+			}
+			translucent := alpha > 0 && alpha < 1
+			if overlay != translucent || !overlay && control.Style.Background != colors.selected {
+				t.Fatalf("录入状态底色 = %#x，叠色应启用 %v", control.Style.Background, overlay)
+			}
+			if basic.ID != basicID || basic.Style.Background != card || root.ID != rootID {
+				t.Fatal("材质切换重挂通用正文或没有更新基础卡片")
+			}
+			if control.Style.BorderWidth != 2 || control.Style.BorderColor != colors.text {
+				t.Fatal("录入状态丢失可读的实色边框")
+			}
+		})
+	}
+	surface.KeyUp("ctrl")
+	surface.KeyUp("k")
+	if !slices.Equal(requests, []string{"ctrl+k"}) || started != 1 || ended != 1 {
+		t.Fatalf("材质切换后释放候选未正常提交/清理：requests=%v start=%d end=%d", requests, started, ended)
+	}
+
+	// 通用页的菜单与恢复期下拉也在展开期间原位更新，不重建选项。
+	surface.Press("id:app-settings-hotkey-quick")
+	menuID := surface.Find("role:menu").ID
+	itemID := surface.Find("id:app-settings-hotkey-reset").ID
+	app.SetWindowEnvironment(title, func(env *core.Environment) {
+		env.WindowMaterial, env.IncreaseContrast = desktop.WindowMaterialMica, false
+	})
+	menu := surface.Find("role:menu")
+	if menu.ID != menuID || menu.Style.Background != colors.background.Faded(0.96) ||
+		surface.Find("id:app-settings-hotkey-reset").ID != itemID {
+		t.Fatal("通用快捷菜单未在原展开层上更新叠色")
+	}
+	surface.Key("escape")
+	surface.Focus("id:app-settings-plugin-recovery")
+	surface.Key("down")
+	optionID := surface.Find("role:option /^5 分钟$/").ID
+	app.SetWindowEnvironment(title, func(env *core.Environment) { env.IncreaseContrast = true })
+	option := surface.Find("role:option /^5 分钟$/")
+	if option.ID != optionID || !option.Props.Selected || option.Style.Opacity != 1 ||
+		surface.Find("id:app-settings-plugin-recovery").Style.Background != colors.control {
+		t.Fatal("高对比度回退重挂恢复期下拉或未恢复实色")
+	}
+	surface.Key("escape")
+}
+
 // TestHotkeyRecordingPhysicalRelease 同名的主 Enter 与小键盘 Enter 不能相互结束录入。
 func TestHotkeyRecordingPhysicalRelease(t *testing.T) {
 	var requests []string

@@ -45,6 +45,9 @@ func launchAtLoginRow(scope *core.Scope, options LaunchAtLoginOptions, colors se
 						Style: core.Style{
 							FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2},
 						},
+						TrackStyleFunc: func() core.Style {
+							return core.Style{Background: colors.surfaceColors().control}
+						},
 						TrackStyle: core.Style{
 							Width: core.Pt(36), Height: core.Pt(20), CornerRadius: 10,
 							Background: colors.control, BorderWidth: 1, BorderColor: colors.border,

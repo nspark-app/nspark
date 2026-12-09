@@ -89,6 +89,7 @@ type launcherHarness struct {
 	t      *testing.T
 	app    *nsgotest.App
 	panel  *nsgotest.Surface
+	window *mainPanel
 	scope  *core.Scope
 	opened []string
 }
@@ -110,8 +111,9 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 			return host.launcherContent(func() *search.Index { return index }, nil, nil, nil,
 				func() bool { return true }, nil,
 				func(bounds core.Bounds) { main.cardLaidOut(bounds) },
-				func() *mainPanel { return main })(view)
+				func() *mainPanel { return main }, nil)(view)
 		})
+		h.window = main
 		main.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()
 			main.Hide()
@@ -127,7 +129,8 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 func (h *launcherHarness) show() {
 	h.t.Helper()
 	const wait = 2 * time.Second
-	h.panel.Post(func() { desktop.CurrentWindow(h.scope).Focus() })
+	// 与托盘/快捷键共用宿主 Focus，恢复时重新登记失焦轮询，而非只发原生显示命令。
+	h.panel.Post(h.window.Focus)
 	h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
 }
 
@@ -191,6 +194,8 @@ func TestNativeLauncherBlurClearsQuery(t *testing.T) {
 		{ID: "atlas", Title: "Tool Atlas", Kind: search.Setting},
 	}
 	h := startLauncherHarness(t, entries)
+	// 脚本输入不证明窗口取得系统前台；先确认真实前台，再测试隐藏与再唤起。
+	h.panel.WaitUntil(2*time.Second, func() bool { return h.panel.WindowState().Focused })
 	h.panel.Type("id:launcher-query", "tool")
 	h.panel.Key("Enter")
 	h.waitHidden()

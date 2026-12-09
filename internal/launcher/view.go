@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	// PanelWidth 是启动器视觉内容的设计宽度；宿主以 FitContent 打开面板时使用。
+	// PanelWidth 是启动器视觉内容的设计宽度；宿主按实际卡片尺寸约束客户区。
 	PanelWidth core.Points = 800
 	// PanelMaxHeight 是启动器视觉内容的最大高度；超过后结果区在内部滚动。
 	PanelMaxHeight core.Points = 520
@@ -34,6 +34,9 @@ const (
 type Options struct {
 	// Index 返回已构建的搜索索引；异步发布时替换快照，不在按键时重新转写。
 	Index func() *search.Index
+	// Recent 由宿主在应用作用域持有，让新启动器沿用本次运行的最近使用。
+	// nil 时视图自行持有；不写磁盘，不改变重启后不恢复会话的约定。
+	Recent *core.Signal[[]search.Entry]
 	// Open 打开一个选中项，返回错误表示打开失败。
 	Open func(search.Entry) error
 	// Hide 在空查询下按 Esc 时请求宿主隐藏启动器。
@@ -56,8 +59,6 @@ type Options struct {
 	// Detached 返回窗口是否已从启动器转为独立正文窗口。
 	// 独立模式沿用同一棵树和正文节点，只替换窗口外壳。
 	Detached func() bool
-	// CloseDetached 请求关闭独立正文窗口；focusSearch 表示结束后回到搜索。
-	CloseDetached func(focusSearch bool)
 }
 
 // Content 是主面板当前展示的正文及其顶部导航；正文可以由宿主嵌入，
@@ -66,6 +67,9 @@ type Options struct {
 type Content struct {
 	Title string
 	Body  core.Node
+	// Icon/DetachedActions 供独立标题栏使用；不提供时分别回退通用图标和内嵌动作。
+	Icon            *core.SVG
+	DetachedActions core.Node
 	// BackPress 先处理当前正文的内层 Escape；返回 false 后再调用 Back 离开正文。
 	BackPress func() bool
 	Actions   core.Node
@@ -115,7 +119,8 @@ type state struct {
 	// 只在头栏注册导致正文输入控件消费按键时收不到分离/结束。
 	active *Content
 
-	// width、columns 与 maxHeight 是当前环境下的布局参数，由 layout 在每次渲染前重算。
+	// metrics 去重实际可用尺寸；搜索栏局部样式、卡片和结果布局按需更新。
+	metrics   *core.Memo[layoutMetrics]
 	width     core.Points
 	columns   int
 	maxHeight core.Points
@@ -123,6 +128,10 @@ type state struct {
 
 // View 构建启动器搜索视图：顶部紧凑搜索栏，下方为可折叠的结果网格。
 func View(cx *core.Scope, opts Options) core.Node {
+	recent := opts.Recent
+	if recent == nil {
+		recent = core.NewSignalFunc[[]search.Entry](cx, nil, nil)
+	}
 	s := &state{
 		cx:              cx,
 		opts:            opts,
@@ -132,19 +141,19 @@ func View(cx *core.Scope, opts Options) core.Node {
 		inputGeneration: core.NewSignal(cx, uint64(0)),
 		selected:        core.NewSignal(cx, ""),
 		errMsg:          core.NewSignal(cx, ""),
-		recent:          core.NewSignalFunc[[]search.Entry](cx, nil, nil),
+		recent:          recent,
 		expanded:        core.NewSignal(cx, false),
 		pinned:          core.NewSignal(cx, false),
 		queryRef:        &core.Ref{},
 	}
+	s.metrics = core.NewMemo(cx, s.calculateMetrics)
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
 	s.watchVisibility()
 	s.bindContentKeys(cx)
 
-	// 外观与显示器信息变化时重建整体布局；选中项等交互状态不在此依赖内，
-	// 因此选中变化只会更新对应 Tile 的样式，不会重建结果元素。
+	// 正文模式决定可见子树；主题、窗口尺寸与材质只由局部布局/样式绑定读取，
+	// 避免外观或报告变化重挂插件正文。选中项仅更新对应 Tile 的样式。
 	return core.Dynamic(func(*core.Scope) core.Node {
-		s.layout()
 		var content *Content
 		if s.opts.Content != nil {
 			content = s.opts.Content()
@@ -159,20 +168,19 @@ func View(cx *core.Scope, opts Options) core.Node {
 // 头栏、根容器与卡片的形态各自在渲染作用域内切换：分离只重建头栏并更新
 // 样式，不重建正文槽位，因此插件控件与输入内容保持不变。
 func (s *state) render(content *Content) core.Node {
-	colors := s.colors()
-	// 头栏是唯一随分离状态重建的子树；正文控件不在此依赖内。
+	// 头栏只因主题或分离形态重建；尺寸由搜索栏局部样式读取，不销毁输入。
 	header := core.Dynamic(func(cx *core.Scope) core.Node {
 		if s.detached() {
 			if content != nil {
-				return s.detachedBar(colors, content)
+				return s.detachedBar(content)
 			}
-			return s.searchBar(colors)
+			return s.searchBar(s.colors())
 		}
 		if content != nil {
-			return s.contentBar(colors, content)
+			return s.contentBar(s.colors(), content)
 		}
 		s.bindKeys(cx)
-		return s.searchBar(colors)
+		return s.searchBar(s.colors())
 	})
 	// 按键属于实际显示的头栏，而不是一直存活的启动器 Scope。设置正文的
 	// 方向键和 Tab 交给控件处理；风险弹层、菜单打开时沿用 NSGo 的模态优先级。
@@ -184,21 +192,30 @@ func (s *state) render(content *Content) core.Node {
 	}
 
 	rootStyle := func() core.Style {
+		// 背景只在卡片绘制一层；父容器保持透明，避免材质主题叠层被重复合成。
 		if s.detached() {
 			// 独立窗口不再有浮动卡片外观，正文占满整个客户区。
-			return core.Style{Direction: core.Column, FlexGrow: 1, Background: colors.background}
+			return core.Style{Direction: core.Column, FlexGrow: 1}
+		}
+		if !desktop.Transparent(s.cx) {
+			return core.Style{Direction: core.Column, Width: core.Pt(s.cardWidth())}
 		}
 		// 阴影留在窗口内，窗口边缘由阴影自然结束，而不是被裁掉。
 		return core.Style{Padding: core.All(PanelShadowInset), Direction: core.Column}
 	}
 	cardStyle := func() core.Style {
+		colors := s.colors()
+		background := WindowSurfaceBackground(s.cx, colors.background)
 		if s.detached() {
-			return core.Style{Direction: core.Column, FlexGrow: 1, Background: colors.background, Overflow: core.Hidden}
+			return core.Style{Direction: core.Column, FlexGrow: 1, Background: background, Overflow: core.Hidden}
+		}
+		if !desktop.Transparent(s.cx) {
+			return core.Style{Direction: core.Column, Width: core.Pt(s.cardWidth()), Background: background, Overflow: core.Hidden}
 		}
 		return core.Style{
-			Width:        core.Pt(s.width),
+			Width:        core.Pt(s.cardWidth()),
 			Direction:    core.Column,
-			Background:   colors.background,
+			Background:   background,
 			CornerRadius: windowRadius,
 			// 描边与阴影都绘制在布局之外，落在透明窗口的留白里。
 			OutlineWidth: cardOutlineWidth,
@@ -214,10 +231,21 @@ func (s *state) render(content *Content) core.Node {
 	return core.View{
 		TestID: "launcher-surface", StyleFunc: rootStyle,
 		Children: []core.Node{
-			core.View{TestID: "launcher-panel", OnLayout: s.opts.CardLayout, StyleFunc: cardStyle,
-				Children: []core.Node{header, body}},
+			core.View{
+				TestID: "launcher-panel", OnLayout: s.opts.CardLayout, StyleFunc: cardStyle,
+				// WindowPointerPainted 也把接收指针的视图计入命中。材质背景可全透明，
+				// 因此卡片显式监听悬停；不注册 OnPress，不抢子控件点击或键盘焦点。
+				// 外层无监听，卡片外的阴影留白仍然穿透；描边/阴影本身不计入命中。
+				OnMouseEnter: func(core.MouseEvent) {},
+				Children:     []core.Node{header, body},
+			},
 		},
 	}
+}
+
+// cardWidth 在局部样式内响应工作区和原生装饰变化，不依赖搜索结果先行布局。
+func (s *state) cardWidth() core.Points {
+	return s.metrics.Get().width
 }
 
 // detached 返回当前窗口是否已转为独立正文窗口。
@@ -256,58 +284,49 @@ func (s *state) bindContentKeys(cx *core.Scope) {
 	})
 }
 
-// detachedBar 绘制独立正文窗口的自绘标题栏。
-// 系统窗口按钮由隐藏标题栏保留在右侧；这里只提供拖动、标题、正文操作与置顶。
-func (s *state) detachedBar(colors palette, content *Content) core.Node {
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		controls := desktop.TitleBar(cx)
-		children := make([]core.Node, 0, 6)
-		if s.opts.Brand != nil {
-			children = append(children, core.SVGView{SVG: s.opts.Brand,
-				Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}})
-		}
-		children = append(children,
-			core.Text{TestID: "plugin-detached-title", Content: content.Title,
-				Style: core.Style{FontSize: 14, FontWeight: core.FontWeightSemibold, Color: colors.text}},
-			core.View{Style: core.Style{FlexGrow: 1}},
-		)
-		if content.Actions != nil {
-			children = append(children, content.Actions)
-		}
-		children = append(children, s.pinButton(colors))
-		return core.View{
-			TestID:  "plugin-detached-header",
-			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-			Style: core.Style{
-				Height: core.Pt(max(HeaderHeight, controls.Top)), FlexShrink: core.NoShrink,
-				Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8,
-				Padding:    core.Edges{Left: 12 + controls.Left, Right: 8 + controls.Right},
-				Background: colors.background, Borders: core.Edges{Bottom: 1}, BorderColor: colors.border,
-			},
-			Children: children,
-		}
+// detachedBar 沿用统一独立标题栏；只有已实现的正文操作与置顶工具。
+func (s *state) detachedBar(content *Content) core.Node {
+	actions := content.DetachedActions
+	if actions == nil {
+		actions = content.Actions
+	}
+	tools := make([]core.Node, 0, 2)
+	if actions != nil {
+		tools = append(tools, actions)
+	}
+	tools = append(tools, s.pinButton())
+	return DetachedHeader(s.cx, DetachedHeaderOptions{
+		TestID: "plugin-detached-header", TitleTestID: "plugin-detached-title",
+		Title: content.Title, Icon: content.Icon, Actions: tools,
 	})
 }
 
-// pinButton 切换独立窗口置顶；按钮是普通控件，不参与标题栏拖动。
-func (s *state) pinButton(colors palette) core.Node {
-	pinned := s.pinned.Get()
-	label, background := "置顶", colors.background
-	if pinned {
-		label, background = "取消置顶", colors.selected
-	}
+// pinButton 使用紧凑图标及响应式状态，切换置顶不重挂按钮或抢走焦点。
+func (s *state) pinButton() core.Node {
 	return base.Button{
-		TestID: "plugin-detached-pin", Label: label,
-		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		Style: core.Style{
-			Height: core.Pt(28), Direction: core.Row, AlignItems: core.AlignCenter,
-			Padding: core.Symmetric(0, 8), CornerRadius: 6, Background: background,
-			Color: colors.text, FontSize: 12,
-			Hover:        &core.Style{Background: colors.hover},
-			FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text},
+		TestID: "plugin-detached-pin",
+		LabelFunc: func() string {
+			if s.pinned.Get() {
+				return "取消置顶"
+			}
+			return "置顶窗口"
 		},
-		OnPress:  func(core.PressEvent) { s.togglePin() },
-		Children: []core.Node{core.Text{Content: label}},
+		Selected: s.pinned.Get,
+		Desktop:  core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		StyleFunc: func() core.Style {
+			style := TitlebarToolStyle(s.cx)
+			if s.pinned.Get() {
+				style.Color = core.RGB(0x006BE0)
+				if s.cx.Env().Dark() {
+					style.Color = core.RGB(0x76B9FF)
+				}
+				style.Background = style.Color.Faded(0.12)
+			}
+			return style
+		},
+		OnPress: func(core.PressEvent) { s.togglePin() },
+		Children: []core.Node{core.Icon{SVG: titlebarPinIcon,
+			Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}},
 	}
 }
 

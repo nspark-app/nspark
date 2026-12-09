@@ -182,8 +182,10 @@ func pluginRecoveryRow(scope *core.Scope, options PluginRecoveryOptions, colors 
 							BorderWidth:  1,
 							BorderColor:  colors.border,
 							CornerRadius: 6,
+							FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
 						},
-						Offset: 4,
+						StyleFunc: colors.controlStyle,
+						Offset:    4,
 						PopupStyle: core.Style{
 							Background:   colors.card,
 							BorderWidth:  1,
@@ -191,7 +193,9 @@ func pluginRecoveryRow(scope *core.Scope, options PluginRecoveryOptions, colors 
 							CornerRadius: 6,
 							Padding:      core.All(4),
 						},
-						ListStyle: core.Style{MaxHeight: core.Pt(240)},
+						PopupStyleFunc: colors.popupStyle,
+						ListStyle:      core.Style{MaxHeight: core.Pt(240)},
+						ItemStyleFunc:  colors.itemStyle,
 						ItemStyle: core.Style{
 							Height:       core.Pt(30),
 							Direction:    core.Row,

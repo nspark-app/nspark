@@ -168,7 +168,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 		})
 		h.panel = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			h.search.Get, brand, mode, h.settings, runner, showSettings, showLauncher,
-			func() *mainPanel { return h.panel },
+			func() *mainPanel { return h.panel }, nil,
 		))
 		runner.Bind(h.panel.view)
 		// 与正式宿主一致：窗口关闭只隐藏，只有正文结束或应用退出才销毁。

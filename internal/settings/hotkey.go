@@ -366,6 +366,7 @@ func (r *hotkeyRecorder) request(key string) {
 // generalSettingsPage 沿用 ZTools 的通用页布局，承载基础设置中的呼出快捷键、开机启动与插件恢复期。
 // 页面作为独立 Func 挂载，局部按键及注册反馈不订阅外层设置 Dynamic。
 func generalSettingsPage(scope *core.Scope, settings Options, colors settingsTheme) core.Node {
+	colors.view = scope
 	r := newHotkeyRecorder(scope, settings.Hotkey, settings.Visible)
 	return core.View{
 		TestID: "app-settings-general",
@@ -373,7 +374,9 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 		Children: []core.Node{
 			core.Text{Content: "通用", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
 			core.View{
-				Role: core.RoleGroup,
+				TestID:    "app-settings-general-basic",
+				Role:      core.RoleGroup,
+				StyleFunc: colors.cardStyle,
 				Style: core.Style{
 					Direction: core.Column, Gap: 12, Padding: core.All(16),
 					Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8,
@@ -425,16 +428,17 @@ func (r *hotkeyRecorder) control(colors settingsTheme) core.Node {
 		OnPress: func(core.PressEvent) { r.start() }, OnBlur: r.cancel,
 		OnKeyDown: r.keyDown, OnKeyUp: r.keyUp,
 		StyleFunc: func() core.Style {
+			current := colors.surfaceColors()
 			style := core.Style{
 				Width: core.Pt(170), MinWidth: core.Pt(150), Height: core.Pt(34),
 				Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-				Padding: core.Symmetric(0, 10), Background: colors.control, Color: colors.text,
+				Padding: core.Symmetric(0, 10), Background: current.control, Color: colors.text,
 				BorderWidth: 2, BorderColor: colors.border, CornerRadius: 6,
-				Hover:        &core.Style{Background: colors.hover},
+				Hover:        &core.Style{Background: current.hover},
 				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
 			}
 			if r.recording.Get() {
-				style.Background, style.BorderColor = colors.selected, colors.text
+				style.Background, style.BorderColor = current.selected, colors.text
 			}
 			return style
 		},
@@ -453,7 +457,7 @@ func (r *hotkeyRecorder) quickMenu(scope *core.Scope, colors settingsTheme) core
 	}
 	item := func(testID, title, key string) core.Node {
 		return base.MenuItem{
-			TestID: testID, Style: itemStyle, Disabled: r.menuDisabled,
+			TestID: testID, Style: itemStyle, StyleFunc: colors.itemStyle, Disabled: r.menuDisabled,
 			OnSelect: func() { r.request(key) }, Children: []core.Node{core.Text{Content: title}},
 		}
 	}
@@ -475,11 +479,13 @@ func (r *hotkeyRecorder) quickMenu(scope *core.Scope, colors settingsTheme) core
 				Hover:        &core.Style{Background: colors.hover},
 				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
 			},
-			Trigger: core.Text{Content: "⚙", Style: core.Style{FontSize: 16, Color: colors.text}},
+			StyleFunc: colors.controlStyle,
+			Trigger:   core.Text{Content: "⚙", Style: core.Style{FontSize: 16, Color: colors.text}},
 			PopupStyle: core.Style{
 				Width: core.Pt(200), Background: colors.card, BorderWidth: 1,
 				BorderColor: colors.border, CornerRadius: 6, Padding: core.All(4),
 			},
+			PopupStyleFunc: colors.popupStyle,
 			Children: []core.Node{
 				item("app-settings-hotkey-alt-space", "Alt + Space", DefaultHotkey),
 				item("app-settings-hotkey-ctrl-space", "Ctrl + Space", "ctrl+space"),

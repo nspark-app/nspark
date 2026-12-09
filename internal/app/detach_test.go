@@ -22,14 +22,29 @@ type detachHarness struct {
 	sessions chan *fakePluginSession
 }
 
-func startDetachHarness(t *testing.T) *detachHarness {
+func startDetachHarness(t *testing.T, options ...nsgotest.Option) *detachHarness {
+	t.Helper()
+	return startDetachHarnessWithSettings(t, nil, options...)
+}
+
+// startDetachHarnessWithSettings 可接入真实应用级安装器，不替换窗口所有权与关闭编排。
+func startDetachHarnessWithSettings(
+	t *testing.T,
+	configure func(*core.Scope, *launcherHost),
+	options ...nsgotest.Option,
+) *detachHarness {
 	t.Helper()
 	h := &detachHarness{sessions: make(chan *fakePluginSession, 4)}
 	record := pluginSearchRecord(t, runnerTestID, true)
+	entries, err := pluginSearchEntries([]catalog.Record{record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	index := search.NewIndex(append(entries, search.Entry{ID: "fixture-app", Title: "Fixture App", Kind: search.Application}))
 	host := &launcherHost{
 		app: New(nil, noApplications, nil, func(search.Entry) error { return nil }, nil),
 		index: func() *search.Index {
-			return search.NewIndex(nil)
+			return index
 		},
 		brand:    core.MustParseSVG(brandSVG),
 		recovery: func() time.Duration { return settingsview.DefaultPluginRecovery },
@@ -52,13 +67,16 @@ func startDetachHarness(t *testing.T) *detachHarness {
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		host.cx = cx
 		host.settings = settingsview.Options{}
+		if configure != nil {
+			configure(cx, host)
+		}
 		// 宿主是托盘常驻应用：窗口关闭不结束进程，与正式启动配置一致。
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 		host.current = host.newLauncher()
 		// App.Window 只公开主窗口记录；仅测试用它观察分离时的窗口策略命令。
 		desktop.SetMainWindow(cx, host.current.panel.Window)
 		host.focus()
-	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+	}, append([]nsgotest.Option{testDesktopEnvironment()}, options...)...)
 	return h
 }
 
@@ -136,7 +154,7 @@ func (h *detachHarness) detachWindow(t *testing.T, surface *nsgotest.Surface, ch
 	if !checkPolicy {
 		return
 	}
-	var skipTaskbar, level, constraints, titleBar bool
+	var skipTaskbar, level, constraints, titleBar, framed, shadow, controls, pointer bool
 	for _, request := range h.app.Window[marker:] {
 		switch request.Action {
 		case nsgotest.WindowSetSkipTaskbar:
@@ -144,14 +162,26 @@ func (h *detachHarness) detachWindow(t *testing.T, surface *nsgotest.Surface, ch
 		case nsgotest.WindowSetLevel:
 			level = request.Level == core.WindowLevelNormal
 		case nsgotest.WindowSetConstraints:
-			constraints = request.Constraints.MinWidth == 520 && request.Constraints.MinHeight == 360
+			limits := request.Constraints
+			constraints = limits.MinWidth == 520 && limits.MinHeight == 360 &&
+				!limits.NoResize && !limits.NoMinimize && !limits.NoMaximize
 		case nsgotest.WindowSetTitleBar:
 			titleBar = request.Height >= launcher.HeaderHeight
+		case nsgotest.WindowSetTransparent:
+			framed = !request.On
+		case nsgotest.WindowSetShadow:
+			shadow = request.On
+		case nsgotest.WindowSetControls:
+			controls = !request.Controls.Hidden && request.Controls.Style == desktop.WindowControlsSystem
+		case nsgotest.WindowSetPointerEvents:
+			pointer = request.PointerEvents == desktop.WindowPointerAuto
 		}
 	}
-	if !skipTaskbar || !level || !constraints || !titleBar {
-		t.Fatalf("分离窗口策略不完整：taskbar=%v level=%v constraints=%v titlebar=%v，marker=%d，全部请求 %+v",
-			skipTaskbar, level, constraints, titleBar, marker, h.app.Window)
+	complete := skipTaskbar && level && constraints && titleBar && framed && shadow && controls && pointer
+	if !complete {
+		t.Fatalf("分离窗口未恢复原生外壳与三按钮：taskbar=%v level=%v constraints=%v titlebar=%v "+
+			"framed=%v shadow=%v controls=%v pointer=%v；请求 %+v",
+			skipTaskbar, level, constraints, titleBar, framed, shadow, controls, pointer, h.app.Window[marker:])
 	}
 }
 
@@ -204,6 +234,74 @@ func TestLauncherDetachPreservesPluginInputAndStartsFreshSearch(t *testing.T) {
 	}
 }
 
+// TestLauncherDetachKeepsRecentAcrossNewWindows 通过真实搜索/成功打开生成历史，
+// 分离和独立关闭都不丢失应用级记录；仅用户主动唤起时创建新搜索窗。
+func TestLauncherDetachKeepsRecentAcrossNewWindows(t *testing.T) {
+	h := startDetachHarness(t)
+	searchWindow := windowSurfaces(h.app)[0]
+	h.app.WaitUntil(2*time.Second, func() bool { return searchWindow.Find("id:launcher-query").Focused })
+	// 短查询仍走真实搜索；核对原生实际输入，避免漏字被误判为最近使用失效。
+	searchWindow.Type("id:launcher-query", "app")
+	if text := searchWindow.Find("id:launcher-query").Text; text != "app" {
+		t.Fatalf("搜索输入 = %q，期望 app", text)
+	}
+	searchWindow.WaitFor("id:launcher-results >> role:option", 2*time.Second)
+	searchWindow.Key("Enter")
+	h.app.Settle()
+	h.app.Post(h.host.focus)
+	h.app.Settle()
+	if searchWindow.Find("id:launcher-section-title").Text != "最近使用" {
+		t.Fatal("成功打开后未生成最近使用")
+	}
+
+	// 假会话只提供内存节点；搜索路径仍由正式 launcher.Open 分派。
+	session := newFakePluginSessionNode(core.Input{TestID: "fake-plugin", AutoFocus: true})
+	h.sessions <- session
+	searchWindow.Type("id:launcher-query", "time")
+	if text := searchWindow.Find("id:launcher-query").Text; text != "time" {
+		t.Fatalf("插件搜索输入 = %q，期望 time", text)
+	}
+	searchWindow.WaitFor("id:launcher-results >> role:option", 2*time.Second)
+	searchWindow.Key("Enter")
+	searchWindow.WaitFor("id:fake-plugin", 3*time.Second)
+	h.app.WaitUntil(2*time.Second, func() bool { return searchWindow.Find("id:fake-plugin").Focused })
+	searchWindow.Type("id:fake-plugin", "最近使用不能影响独立输入")
+	h.detachWindow(t, searchWindow, false)
+	originalID := searchWindow.Config().ID
+
+	h.app.Post(h.host.focus)
+	h.app.Settle()
+	var next *nsgotest.Surface
+	for _, window := range windowSurfaces(h.app) {
+		if window.Config().ID != originalID && window.Exists("id:launcher-query") {
+			next = window
+		}
+	}
+	if next == nil {
+		t.Fatal("主动唤起未创建新的启动器")
+	}
+	next.WaitFor("id:launcher-results", 2*time.Second)
+	if next.Find("id:launcher-query").Text != "" || next.Find("id:launcher-section-title").Text != "最近使用" {
+		t.Fatal("新启动器未以空查询显示历史")
+	}
+	items := next.Query("id:launcher-results >> role:option")
+	if len(items) != 2 || items[0].Props.Label != "时间工具" || items[1].Props.Label != "Fixture App" {
+		t.Fatalf("新启动器最近使用顺序不正确：%+v", items)
+	}
+	if searchWindow.Find("id:fake-plugin").Text != "最近使用不能影响独立输入" {
+		t.Fatal("共享最近使用重挂或清空了独立正文")
+	}
+	requireNotClosed(t, session)
+
+	// 关闭独立窗口不负责显示搜索；这里搜索已由用户主动打开，关闭只减少一窗。
+	searchWindow.Key("Escape")
+	h.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(h.app)) == 1 })
+	requireSessionClosed(t, session)
+	if len(next.Query("id:launcher-results >> role:option")) != 2 {
+		t.Fatal("独立结束清除了最近使用")
+	}
+}
+
 // TestNativeLauncherDetachPreservesPluginState 在真实 Windows 窗口上验证原地分离：
 // 同一窗口转成独立外观，插件输入保留，Esc 结束会话且不退出宿主。
 func TestNativeLauncherDetachPreservesPluginState(t *testing.T) {
@@ -222,7 +320,7 @@ func TestNativeLauncherDetachPreservesPluginState(t *testing.T) {
 	surface.WaitUntil(2*time.Second, func() bool { return surface.WindowState().Visible })
 
 	surface.Key("Escape")
-	h.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(h.app)) == 1 })
+	h.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(h.app)) == 0 })
 	h.app.WaitUntil(2*time.Second, func() bool {
 		select {
 		case <-session.Done():
@@ -237,36 +335,246 @@ func TestNativeLauncherDetachPreservesPluginState(t *testing.T) {
 	}
 }
 
-// TestLauncherDetachedEscapeClosesAndReturnsToSearch 验证 Esc 结束独立实例并回到搜索。
-func TestLauncherDetachedEscapeClosesAndReturnsToSearch(t *testing.T) {
-	if nsgotest.Target() != "" {
-		t.Skip("窗口关闭命令仅在无头模式断言")
+// TestNativeDetachedWindowControls 在 Windows 原生窗口中观察标题栏预留，
+// 点击 NSGo 的最小化/关闭按钮，并验证最大化/还原不丢失正文；不自绘系统按钮。
+func TestNativeDetachedWindowControls(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口与按钮命中")
 	}
-	h := startDetachHarness(t)
-	session, surface := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "插件正文"})
-	h.detach(t, surface)
-
-	surface.Key("Escape")
+	h := startDetachHarness(t, nsgotest.Environment(core.Environment{ReduceMotion: true}))
+	session, surface := h.openPlugin(t, core.Input{TestID: "fake-plugin", AutoFocus: true})
+	inst := h.host.current
+	h.app.WaitUntil(2*time.Second, func() bool { return surface.Find("id:fake-plugin").Focused })
+	surface.Type("id:fake-plugin", "窗口操作保留输入")
+	h.detachWindow(t, surface, false)
+	read := func() (core.Edges, bool, bool, bool) {
+		var bar core.Edges
+		var transparent, minimized, maximized bool
+		h.app.Post(func() {
+			bar = desktop.TitleBar(inst.panel.view)
+			transparent = desktop.Transparent(inst.panel.view)
+			minimized = desktop.Minimized(inst.panel.view)
+			maximized = desktop.Maximized(inst.panel.view)
+		})
+		h.app.Settle()
+		return bar, transparent, minimized, maximized
+	}
+	h.app.WaitUntil(2*time.Second, func() bool {
+		bar, transparent, _, _ := read()
+		return !transparent && bar.Top >= launcher.HeaderHeight && bar.Right >= 120
+	})
+	bar, _, _, _ := read()
+	restored := surface.WindowState().Frame
+	surface.Screenshot("detached-default")
+	click := func(indexFromRight int) {
+		header := surface.Find("id:plugin-detached-header").Bounds().Size
+		buttonWidth := bar.Right / 3
+		at := core.Point{X: header.Width - buttonWidth*(core.Points(indexFromRight)+0.5), Y: bar.Top / 2}
+		surface.MouseDownAt("id:plugin-detached-header", at, core.MouseButtonLeft)
+		surface.MouseUpAt("id:plugin-detached-header", at, core.MouseButtonLeft)
+	}
+	click(2)
+	h.app.WaitUntil(2*time.Second, func() bool { _, _, minimized, _ := read(); return minimized })
+	h.app.Advance(settingsview.DefaultPluginRecovery + time.Second)
+	requireNotClosed(t, session)
+	h.app.Post(inst.panel.Focus)
 	h.app.WaitUntil(3*time.Second, func() bool {
-		windows := windowSurfaces(h.app)
-		return len(windows) == 1 && windows[0].Exists("id:launcher-query")
+		_, _, minimized, _ := read()
+		frame := surface.WindowState().Frame
+		return !minimized && frame.Width >= restored.Width-1 && frame.Height >= restored.Height-1
 	})
-	h.app.WaitUntil(time.Second, func() bool {
-		select {
-		case <-session.Done():
-			return true
-		default:
-			return false
+	for _, maximized := range []bool{true, false} {
+		h.app.Post(func() { desktop.SetMaximized(inst.panel.view, maximized) })
+		h.app.WaitUntil(2*time.Second, func() bool { _, _, _, current := read(); return current == maximized })
+		if surface.Find("id:fake-plugin").Text != "窗口操作保留输入" {
+			t.Fatal("最小化、最大化或还原重挂了插件输入")
 		}
-	})
+		requireNotClosed(t, session)
+	}
+	click(0)
+	h.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(h.app)) == 0 })
 	requireSessionClosed(t, session)
 	if h.app.Quits != 0 {
-		t.Fatal("按 Esc 结束独立插件不应退出宿主")
+		t.Fatal("系统关闭按钮退出了宿主，而不是仅结束独立实例")
 	}
-	search := windowSurfaces(h.app)[0]
-	search.WaitFor("id:launcher-query", time.Second)
-	if !search.Find("id:launcher-query").Focused {
-		t.Fatal("结束独立插件后搜索框应取得焦点")
+}
+
+// TestNativeDetachedMenuEndsOnlyWindow 验证真实菜单结束独立窗口不出现搜索面板。
+func TestNativeDetachedMenuEndsOnlyWindow(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口与菜单")
+	}
+	h := startDetachHarness(t)
+	session, surface := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "独立正文"})
+	h.detachWindow(t, surface, false)
+	surface.Press("id:plugin-panel-actions")
+	surface.Press("id:plugin-action-exit")
+	h.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(h.app)) == 0 })
+	requireSessionClosed(t, session)
+	if h.app.Quits != 0 {
+		t.Fatal("菜单结束独立实例退出了宿主")
+	}
+}
+
+// TestLauncherDetachedEndDoesNotOpenSearch 验证独立实例的所有结束入口只关闭自身。
+// 关闭后保持托盘常驻，只有用户下一次主动唤起才创建搜索窗口。
+func TestLauncherDetachedEndDoesNotOpenSearch(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("窗口关闭与命令记录仅在无头模式断言")
+	}
+	cases := []struct {
+		name string
+		end  func(*nsgotest.Surface)
+	}{
+		{name: "Esc", end: func(surface *nsgotest.Surface) { surface.Key("Escape") }},
+		{name: "Ctrl+Q", end: func(surface *nsgotest.Surface) { surface.Key("ctrl+q") }},
+		{name: "品牌菜单", end: func(surface *nsgotest.Surface) {
+			surface.Press("id:plugin-panel-actions")
+			surface.Press("id:plugin-action-exit")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startDetachHarness(t)
+			session, surface := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "插件正文"})
+			h.detachWindow(t, surface, false)
+			marker := len(h.app.Window)
+			tc.end(surface)
+			h.app.Settle()
+			if windows := windowSurfaces(h.app); len(windows) != 0 {
+				t.Fatalf("结束独立实例后不应显示或创建启动器：%d 个窗口", len(windows))
+			}
+			requireSessionClosed(t, session)
+			if h.app.Quits != 0 {
+				t.Fatal("结束独立插件不应退出宿主")
+			}
+			for _, request := range h.app.Window[marker:] {
+				if request.Action == nsgotest.WindowShow || request.Action == nsgotest.WindowOrderFront {
+					t.Fatalf("结束实例不应唤起搜索或抢焦点：%+v", request)
+				}
+			}
+
+			h.app.Post(h.host.focus)
+			h.app.Settle()
+			if windows := windowSurfaces(h.app); len(windows) != 1 || !windows[0].Exists("id:launcher-query") {
+				t.Fatal("关闭独立实例后主动唤起应正常创建搜索窗口")
+			}
+		})
+	}
+}
+
+// TestLauncherEmbeddedEndStillReturnsToSearch 保留内嵌插件的 Esc 与菜单返回行为。
+func TestLauncherEmbeddedEndStillReturnsToSearch(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("窗口身份仅在无头模式断言")
+	}
+	for _, menu := range []bool{false, true} {
+		name := "Esc"
+		if menu {
+			name = "品牌菜单"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := startDetachHarness(t)
+			session, surface := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "插件正文"})
+			id := surface.Config().ID
+			if menu {
+				surface.Press("id:plugin-panel-actions")
+				surface.Press("id:plugin-action-exit")
+			} else {
+				surface.Key("Escape")
+			}
+			surface.WaitFor("id:launcher-query", time.Second)
+			requireSessionClosed(t, session)
+			windows := windowSurfaces(h.app)
+			if len(windows) != 1 || windows[0].Config().ID != id {
+				t.Fatal("结束内嵌插件应复用原启动器返回搜索")
+			}
+		})
+	}
+}
+
+// TestLauncherDetachLoadingHintUpdatesInPlace 验证启动期间分离只更新退出提示，
+// 正文提示节点不重挂；会话晚到后仍挂载到同一独立窗口。
+func TestLauncherDetachLoadingHintUpdatesInPlace(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("节点身份与异步加载仅在无头模式断言")
+	}
+	h := startDetachHarness(t)
+	var openErr error
+	h.app.Post(func() { openErr = h.host.openPlugin(runnerTestID) })
+	h.app.Settle()
+	if openErr != nil {
+		t.Fatal(openErr)
+	}
+	surface := windowSurfaces(h.app)[0]
+	surface.WaitFor("id:plugin-runtime-loading", time.Second)
+	loadingID := surface.Find("id:plugin-runtime-loading").ID
+	hint := surface.Find("id:plugin-runtime-exit-hint")
+	hintID := hint.ID
+	if hint.Text != "按 Esc 返回搜索" {
+		t.Fatalf("内嵌加载退出提示 = %q", hint.Text)
+	}
+	h.detachWindow(t, surface, false)
+	hint = surface.Find("id:plugin-runtime-exit-hint")
+	if hint.ID != hintID || hint.Text != "按 Esc 关闭窗口" || surface.Find("id:plugin-runtime-loading").ID != loadingID {
+		t.Fatal("分离加载状态未局部更新退出提示，或重挂了正文")
+	}
+	session := newFakePluginSession("晚到正文")
+	h.sessions <- session
+	surface.WaitFor("id:fake-plugin", 3*time.Second)
+	if !surface.Exists("id:plugin-detached-header") {
+		t.Fatal("加载完成丢失了独立窗口模式")
+	}
+	surface.Key("Escape")
+	h.app.Settle()
+	requireSessionClosed(t, session)
+	if len(windowSurfaces(h.app)) != 0 {
+		t.Fatal("加载完成后退出独立窗口不应创建启动器")
+	}
+}
+
+// TestLauncherDetachedHideAndFocusKeepSession 不把独立窗口隐藏/最小化算作内嵌恢复期，
+// 独立窗口再次 Focus 后也不重新启动启动器的失焦隐藏轮询。
+func TestLauncherDetachedHideAndFocusKeepSession(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("隐藏与时钟模拟仅在无头模式断言")
+	}
+	for _, tc := range []struct {
+		name     string
+		recovery time.Duration
+	}{
+		{name: "立即关闭配置", recovery: 0},
+		{name: "默认恢复期", recovery: settingsview.DefaultPluginRecovery},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startDetachHarness(t)
+			inst := h.host.current
+			// 测试替换恢复期 getter，覆盖独立实例不受内嵌恢复期配置影响。
+			h.app.Post(func() { inst.runner.recovery = func() time.Duration { return tc.recovery } })
+			h.app.Settle()
+			session, surface := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "独立正文"})
+			h.detach(t, surface)
+			h.app.Post(inst.panel.Hide)
+			h.app.Settle()
+			h.app.Advance(settingsview.DefaultPluginRecovery + time.Second)
+			requireNotClosed(t, session)
+			if inst.mode.GetUntracked() != panelModePlugin {
+				t.Fatal("隐藏独立窗口切回了搜索模式")
+			}
+			h.app.Post(func() {
+				inst.panel.foreground = func() bool { return false }
+				inst.panel.Focus()
+			})
+			h.app.Settle()
+			h.app.Advance(launcherFocusGrace + launcherFocusPoll + time.Second)
+			requireNotClosed(t, session)
+			if !inst.panel.Visible() || !surface.Exists("id:plugin-detached-header") {
+				t.Fatal("独立窗口 Focus 后重新启动了失焦自动隐藏")
+			}
+			h.app.SetWindowEnvironment("", func(env *core.Environment) { env.Minimized = true })
+			h.app.Advance(settingsview.DefaultPluginRecovery + time.Second)
+			requireNotClosed(t, session)
+		})
 	}
 }
 
@@ -340,5 +648,14 @@ func TestLauncherDetachKeepsDefaultMultiInstance(t *testing.T) {
 	}
 	if firstSession == secondSession {
 		t.Fatal("多实例复用了同一会话")
+	}
+	first.Key("Escape")
+	h.app.Settle()
+	requireSessionClosed(t, firstSession)
+	requireNotClosed(t, secondSession)
+	windows = windowSurfaces(h.app)
+	if len(windows) != 1 || windows[0].Config().ID != search.Config().ID ||
+		!search.Exists("id:plugin-detached-header") || !search.Exists("id:fake-plugin") {
+		t.Fatal("结束一个独立实例影响了另一个实例，或额外创建了启动器")
 	}
 }

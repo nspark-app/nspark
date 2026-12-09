@@ -1,9 +1,11 @@
 package app
 
 import (
+	"context"
 	"math"
 	"os"
 	"path/filepath"
+	"reflect"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -12,6 +14,8 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -45,7 +49,7 @@ func startSettingsWindowHarness(t *testing.T) *settingsWindowHarness {
 		h.main = openLauncherPanel(cx, New(nil, noApplications, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
 			options, nil, showSettings, showLauncher,
-			func() *mainPanel { return h.main },
+			func() *mainPanel { return h.main }, nil,
 		))
 		h.main.OnClosing(cx, func(e *desktop.WindowClosing) {
 			e.Cancel()
@@ -67,6 +71,256 @@ func settingsWindows(t *testing.T, app *nsgotest.App) []*nsgotest.Surface {
 		}
 	}
 	return windows
+}
+
+// settingsLifecycleHarness 组合生产 launcherHost 与应用级安装器；仅插件执行和 Cancel 计数是夹具。
+// 真实 Store/预览仍由安装器持有，不用手工创建独立窗口绕过生产分离链。
+type settingsLifecycleHarness struct {
+	*detachHarness
+	root      string
+	receive   func([]string)
+	installer *installflow.Installer
+	canceled  atomic.Int32
+}
+
+func startSettingsLifecycleHarness(t *testing.T) *settingsLifecycleHarness {
+	t.Helper()
+	requireWindowsStore(t)
+	h := &settingsLifecycleHarness{root: t.TempDir()}
+	h.detachHarness = startDetachHarnessWithSettings(t, func(cx *core.Scope, host *launcherHost) {
+		options := installflow.Options{
+			Policy: installflow.DefaultPolicy(),
+			OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
+				return install.OpenStore(ctx, h.root)
+			},
+		}
+		host.settings, h.receive, _, h.installer = pluginSettingsOptions(
+			t.Context(), cx, options, nil, host.showSettings, nil, host.openPlugin, host.closePlugin,
+		)
+		host.installer = h.installer
+		cancel := host.settings.Plugins.Cancel
+		host.settings.Plugins.Cancel = func() {
+			h.canceled.Add(1)
+			cancel()
+		}
+	})
+	return h
+}
+
+// detachSettingsAndPlugin 从原启动器分离设置，再在同一窗口打开并原地分离插件。
+func (h *settingsLifecycleHarness) detachSettingsAndPlugin(
+	t *testing.T,
+	page string,
+) (*nsgotest.Surface, *nsgotest.Surface, *fakePluginSession) {
+	t.Helper()
+	original := h.host.current
+	launcherWindow := windowSurfaces(h.app)[0]
+	filename := hostPluginPackage(t, "lifecycle.nspark", "1.0.0", nil)
+	h.app.Post(func() { h.receive([]string{filename}) })
+	launcherWindow.WaitFor("id:plugin-preview", 3*time.Second)
+	if page == "详情" {
+		launcherWindow.Press("id:plugin-risk-open")
+		launcherWindow.Press("id:plugin-risk-confirm")
+		launcherWindow.WaitFor("id:plugin-install-complete", 3*time.Second)
+		launcherWindow.Press("id:plugin-install-done")
+		launcherWindow.WaitFor("id:plugin-list", time.Second)
+		launcherWindow.Press("id:plugin-record-" + hostTestPluginID)
+		launcherWindow.Find("id:plugin-detail")
+	} else {
+		// 预览保留在应用级安装器中；分离时另外保留用户已切换的外观分组。
+		launcherWindow.Press("id:app-settings-nav-appearance")
+	}
+	before := h.installer.Snapshot()
+	launcherWindow.Key("ctrl+d")
+	settingsWindow := h.app.Surface("title:" + settingsview.Title)
+	settingsWindow.Find("id:settings-detached")
+	launcherWindow.Find("id:launcher-query")
+
+	pluginSession := newFakePluginSession("组合生命周期正文")
+	h.sessions <- pluginSession
+	var openErr error
+	h.app.Post(func() { openErr = h.host.openPlugin(runnerTestID) })
+	h.app.Settle()
+	if openErr != nil {
+		t.Fatalf("在原启动器打开插件失败：%v", openErr)
+	}
+	if h.host.current != original {
+		t.Fatal("设置分离后打开插件未复用原启动器")
+	}
+	launcherWindow.WaitFor("id:fake-plugin", 3*time.Second)
+	h.detachWindow(t, launcherWindow, false)
+	if h.canceled.Load() != 0 || !reflect.DeepEqual(h.installer.Snapshot(), before) {
+		t.Fatal("分离设置或打开/分离插件改变了设置预览")
+	}
+	return settingsWindow, launcherWindow, pluginSession
+}
+
+// quit 模拟生产退出请求及引擎释放应用 Scope；无头宿主只记录 Quit，不自行销毁图。
+func (h *settingsLifecycleHarness) quit(t *testing.T) {
+	t.Helper()
+	h.app.Post(h.host.cx.Quit)
+	h.app.Settle()
+	if h.app.Quits != 1 {
+		t.Fatalf("应用退出请求 = %d 次，期望 1 次", h.app.Quits)
+	}
+	h.app.Post(h.host.cx.Dispose)
+	h.app.Settle()
+}
+
+// TestSettingsOpenedPluginKeepsWindowLifecycle 验证设置按钮打开的新启动器独立于按钮 owner。
+func TestSettingsOpenedPluginKeepsWindowLifecycle(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("本测试模拟系统前台与恢复时钟，原生前台切换另有专项")
+	}
+	h := startSettingsLifecycleHarness(t)
+	settingsWindow, detached, originalSession := h.detachSettingsAndPlugin(t, "详情")
+	foreground := true
+	h.app.Post(func() {
+		lookup := h.host.app.pluginLookup
+		h.host.app.pluginLookup = func(id string) (catalog.Record, bool) {
+			if id != hostTestPluginID {
+				return lookup(id)
+			}
+			// 在首次 Focus 前注入同一个可控回调；关闭设置后只改变它读取的值。
+			h.host.current.panel.foreground = func() bool { return foreground }
+			for _, record := range h.installer.Snapshot().Records {
+				if record.Manifest.ID == id {
+					return record.Clone(), true
+				}
+			}
+			return catalog.Record{}, false
+		}
+	})
+	h.app.Settle()
+	session := newFakePluginSession("设置按钮打开的插件")
+	h.sessions <- session
+	settingsWindow.Press("id:plugin-detail-open")
+	current := h.host.current
+	if current == nil || current.panel.Detached() {
+		t.Fatal("独立设置没有创建新的内嵌启动器")
+	}
+	var surface *nsgotest.Surface
+	for _, window := range windowSurfaces(h.app) {
+		if window != detached && window != settingsWindow {
+			surface = window
+		}
+	}
+	if surface == nil {
+		t.Fatal("没有找到设置按钮创建的启动器")
+	}
+	surface.WaitFor("id:fake-plugin", 3*time.Second)
+
+	// 设置窗口销毁按钮 owner；新启动器仍应拥有自己的失焦监听和隐藏恢复期。
+	if !settingsWindow.Close() {
+		t.Fatal("独立设置窗口不能关闭")
+	}
+	if current.panel.Window.Closed() {
+		t.Fatal("关闭设置级联关闭了新启动器")
+	}
+	h.app.Post(func() { foreground = false })
+	h.app.Settle()
+	h.app.Advance(launcherFocusGrace + launcherFocusPoll)
+	var visible bool
+	h.app.Post(func() { visible = current.panel.Visible() })
+	h.app.Settle()
+	if visible {
+		t.Error("设置按钮 owner 销毁后新启动器失焦没有隐藏")
+	}
+
+	// 即使失焦断言失败，也单独检验 Bind 的隐藏恢复路径。
+	h.app.Post(current.panel.Hide)
+	h.app.Settle()
+	h.app.Advance(settingsview.DefaultPluginRecovery + time.Second)
+	requireSessionClosed(t, session)
+	requireNotClosed(t, originalSession)
+}
+
+// TestClosingOldLauncherDoesNotCancelCurrentSettingsPreview 验证旧设置结束不影响新预览。
+func TestClosingOldLauncherDoesNotCancelCurrentSettingsPreview(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("本测试观察应用级设置登记与预览快照，仅在无头模式运行")
+	}
+	h := startSettingsLifecycleHarness(t)
+	oldLauncher := windowSurfaces(h.app)[0]
+	oldLauncher.Press("id:launcher-brand")
+	oldLauncher.Find("id:app-settings")
+	oldSettings := h.host.settingsSession
+	if oldSettings == nil {
+		t.Fatal("原启动器没有登记设置实例")
+	}
+	oldLauncher.Key("Escape")
+	oldLauncher.Find("id:launcher-query")
+
+	oldPlugin := newFakePluginSession("旧启动器插件")
+	h.sessions <- oldPlugin
+	var openErr error
+	h.app.Post(func() { openErr = h.host.openPlugin(runnerTestID) })
+	h.app.Settle()
+	if openErr != nil {
+		t.Fatalf("原启动器打开插件失败：%v", openErr)
+	}
+	oldLauncher.WaitFor("id:fake-plugin", 3*time.Second)
+	h.detachWindow(t, oldLauncher, false)
+
+	// 分离后新建启动器，并在其自身设置实例中准备另一份真实安装预览。
+	h.app.Post(h.host.focus)
+	h.app.Settle()
+	var currentSettings *nsgotest.Surface
+	for _, window := range windowSurfaces(h.app) {
+		if window != oldLauncher {
+			currentSettings = window
+		}
+	}
+	if currentSettings == nil {
+		t.Fatal("没有找到分离插件后新建的启动器")
+	}
+	currentSettings.Press("id:launcher-brand")
+	currentSettings.Find("id:app-settings")
+	currentSettings.Press("id:app-settings-nav-plugins")
+	filename := hostPluginPackage(t, "new-settings.nspark", "1.0.0", nil)
+	h.app.Post(func() { h.receive([]string{filename}) })
+	currentSettings.WaitFor("id:plugin-preview", 3*time.Second)
+	newSettings := h.host.settingsSession
+	if newSettings == nil || newSettings == oldSettings {
+		t.Fatal("新启动器没有创建并登记独立的设置实例")
+	}
+	before := h.installer.Snapshot()
+	if before.Preview == nil || h.canceled.Load() != 0 {
+		t.Fatalf("测试未建立活动预览：Cancel=%d，state=%+v", h.canceled.Load(), before)
+	}
+
+	if !oldLauncher.Close() {
+		t.Fatal("关闭旧分离插件窗口失败")
+	}
+	h.app.Settle()
+	if h.canceled.Load() != 0 || !reflect.DeepEqual(h.installer.Snapshot(), before) {
+		t.Fatalf("旧启动器清理影响了新设置预览：Cancel=%d，before=%+v，after=%+v",
+			h.canceled.Load(), before, h.installer.Snapshot())
+	}
+	if h.host.settingsSession != newSettings || !currentSettings.Exists("id:plugin-preview") {
+		t.Fatal("旧设置清理覆盖了新实例登记或卸载了预览正文")
+	}
+	requireSessionClosed(t, oldPlugin)
+
+	// 再次打开设置仍复用新实例；真正结束它才取消当前预览并释放暂存。
+	h.app.Post(h.host.showSettings)
+	h.app.Settle()
+	if h.host.settingsSession != newSettings || len(windowSurfaces(h.app)) != 1 {
+		t.Fatal("旧窗口关闭后没有保留当前设置单例")
+	}
+	currentSettings.Key("ctrl+q")
+	h.app.WaitUntil(3*time.Second, func() bool {
+		state := h.installer.Snapshot()
+		return state.Phase == installflow.Idle && state.Preview == nil
+	})
+	if h.canceled.Load() != 1 || h.host.settingsSession != nil || h.app.Quits != 0 {
+		t.Fatalf("当前设置结束没有准确释放自身责任：Cancel=%d，Quit=%d",
+			h.canceled.Load(), h.app.Quits)
+	}
+	entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+	if err != nil || len(entries) != 0 || len(h.installer.Snapshot().Records) != 0 {
+		t.Fatalf("当前设置结束没有清理预览，或错误提交了安装：entries=%v，err=%v", entries, err)
+	}
 }
 
 // TestSettingsSingletonReusesDetachedWindow 重复打开只能聚焦已有设置，不能创建第二份正文。
@@ -193,6 +447,135 @@ func TestSettingsDetachedThemeDoesNotEndSession(t *testing.T) {
 	h.app.WaitUntil(time.Second, func() bool { return len(settingsWindows(t, h.app)) == 0 })
 	if h.canceled.Load() != 1 || h.app.Quits != 0 {
 		t.Fatalf("保存主题后丢失唯一设置的结束责任：取消 %d 次，退出 %d 次", h.canceled.Load(), h.app.Quits)
+	}
+}
+
+// TestSettingsDetachedSurvivesPluginWindowEnd 覆盖同一原启动器先后分离设置与插件的组合生命周期。
+// 设置页面、安装预览和取消责任不能跟随随后关闭的插件窗口；同一用例也可由原生宿主执行。
+func TestSettingsDetachedSurvivesPluginWindowEnd(t *testing.T) {
+	for _, page := range []string{"安装预览", "详情"} {
+		t.Run(page, func(t *testing.T) {
+			for _, tc := range []struct {
+				name string
+				end  func(*testing.T, *nsgotest.Surface)
+			}{
+				{name: "Esc", end: func(_ *testing.T, surface *nsgotest.Surface) { surface.Key("Escape") }},
+				{name: "Ctrl+Q", end: func(_ *testing.T, surface *nsgotest.Surface) { surface.Key("ctrl+q") }},
+				{name: "菜单结束运行", end: func(_ *testing.T, surface *nsgotest.Surface) {
+					surface.Press("id:plugin-panel-actions")
+					surface.Press("id:plugin-action-exit")
+				}},
+				{name: "系统关闭", end: func(t *testing.T, surface *nsgotest.Surface) {
+					t.Helper()
+					if !surface.Close() {
+						t.Fatal("插件独立窗口的系统关闭请求被拒绝")
+					}
+				}},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					h := startSettingsLifecycleHarness(t)
+					settingsWindow, pluginWindow, pluginSession := h.detachSettingsAndPlugin(t, page)
+					before := h.installer.Snapshot()
+					id := settingsWindow.Config().ID
+					pageSelector := "id:app-settings-appearance"
+					if page == "详情" {
+						pageSelector = "id:plugin-detail"
+					}
+					pageID := settingsWindow.Find(pageSelector).ID
+					tc.end(t, pluginWindow)
+					h.app.Settle()
+					requireSessionClosed(t, pluginSession)
+					windows := settingsWindows(t, h.app)
+					after := h.installer.Snapshot()
+					t.Logf("插件%s后：设置窗口=%d，Cancel=%d，安装阶段=%s，预览=%v",
+						tc.name, len(windows), h.canceled.Load(), after.Phase, after.Preview != nil)
+					if len(windows) != 1 || windows[0].Config().ID != id || len(windowSurfaces(h.app)) != 1 {
+						t.Fatal("结束插件连带销毁了独立设置，或额外创建了启动器")
+					}
+					if h.canceled.Load() != 0 || !reflect.DeepEqual(after, before) || h.app.Quits != 0 {
+						t.Fatalf("结束插件改变了设置/安装生命周期：Cancel=%d，before=%+v，after=%+v，Quit=%d",
+							h.canceled.Load(), before, after, h.app.Quits)
+					}
+					if settingsWindow.Find(pageSelector).ID != pageID {
+						t.Fatal("结束插件重挂了设置原页面")
+					}
+					if page == "详情" {
+						if settingsWindow.Find("id:plugin-detail-id").Text != hostTestPluginID {
+							t.Fatal("结束插件丢失设置详情选择")
+						}
+					} else {
+						settingsWindow.Press("id:app-settings-nav-plugins")
+						settingsWindow.Find("id:plugin-preview")
+					}
+					// 已没有当前启动器；宿主设置入口仍聚焦同一单例，而非创建搜索窗。
+					h.app.Post(h.host.showSettings)
+					h.app.Settle()
+					if len(windowSurfaces(h.app)) != 1 || h.app.Surface("title:"+settingsview.Title).Config().ID != id {
+						t.Fatal("原启动器销毁后丢失了独立设置单例登记")
+					}
+					if !settingsWindow.Close() {
+						t.Fatal("显式关闭独立设置失败")
+					}
+					h.app.WaitUntil(3*time.Second, func() bool {
+						state := h.installer.Snapshot()
+						return state.Phase == installflow.Idle && state.Preview == nil
+					})
+					if h.canceled.Load() != 1 || len(windowSurfaces(h.app)) != 0 || h.app.Quits != 0 {
+						t.Fatalf("显式关闭设置必须且只取消一次：Cancel=%d，窗口=%d，Quit=%d",
+							h.canceled.Load(), len(windowSurfaces(h.app)), h.app.Quits)
+					}
+					entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+					if err != nil || len(entries) != 0 {
+						t.Fatalf("显式关闭设置未清理预览暂存：%v，%v", entries, err)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestSettingsDetachedApplicationExitCleansResources 验证稳定所有权不会使独立窗或安装器逃逸应用清理。
+func TestSettingsDetachedApplicationExitCleansResources(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("仅无头模式显式模拟引擎销毁；原生退出由平台释放应用图")
+	}
+	for _, tc := range []struct {
+		name        string
+		closePlugin bool
+	}{
+		{name: "插件仍运行"},
+		{name: "插件已关闭", closePlugin: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := startSettingsLifecycleHarness(t)
+			_, pluginWindow, pluginSession := h.detachSettingsAndPlugin(t, "安装预览")
+			if tc.closePlugin && !pluginWindow.Close() {
+				t.Fatal("关闭插件独立窗口失败")
+			}
+			if h.canceled.Load() != 0 || len(settingsWindows(t, h.app)) != 1 {
+				t.Fatal("退出应用前设置应仍然存活且未取消预览")
+			}
+			h.quit(t)
+			requireSessionClosed(t, pluginSession)
+			state := h.installer.Snapshot()
+			if len(windowSurfaces(h.app)) != 0 || h.canceled.Load() != 1 ||
+				state.Phase != installflow.Closed || state.Preview != nil {
+				t.Fatalf("应用退出未完整清理窗口、设置与安装器：窗口=%d，Cancel=%d，state=%+v",
+					len(windowSurfaces(h.app)), h.canceled.Load(), state)
+			}
+			entries, err := os.ReadDir(filepath.Join(h.root, "staging"))
+			if err != nil || len(entries) != 0 {
+				t.Fatalf("应用退出未清理预览暂存：%v，%v", entries, err)
+			}
+			// 能再次打开同一隔离安装根，证明退出也释放了应用级 Store 锁。
+			store, err := install.OpenStore(t.Context(), h.root)
+			if err != nil {
+				t.Fatalf("应用退出后安装根仍被占用：%v", err)
+			}
+			if err := store.Close(); err != nil {
+				t.Fatal(err)
+			}
+		})
 	}
 }
 

@@ -20,10 +20,13 @@ type settingsSession struct {
 
 func newSettingsSession(cx *core.Scope, options settingsview.Options, finish func()) *settingsSession {
 	s := &settingsSession{options: options, finish: finish}
-	if s.options.Section == nil {
-		s.options.Section = core.NewSignal(cx, settingsview.SectionAppearance)
-	}
-	s.options.Page = settingsview.NewPageState(cx)
+	// 会话由响应式正文回调创建；显式切换到应用 owner，不让跨窗页面状态归属短命渲染。
+	cx.Run(func() {
+		if s.options.Section == nil {
+			s.options.Section = core.NewSignal(cx, settingsview.SectionAppearance)
+		}
+		s.options.Page = settingsview.NewPageState(cx)
+	})
 	s.options.Back = &settingsview.BackHandler{}
 	s.options.OnDispose = s.dispose
 	return s
@@ -42,6 +45,7 @@ func (s *settingsSession) dispose() {
 }
 
 // openDetachedSettings 重建同一内置设置页面，保留详情选择、分组与后台预览。
+// owner 必须是应用作用域；OpenWindow 直接归属传入 Scope，不会自动提升到应用根。
 // Holder、菜单、风险确认、焦点和滚动位置不跨 Tree 复用；不创建第三方运行会话。
 func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsSession) {
 	options := session.options
@@ -63,10 +67,13 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 	}
 	window = desktop.OpenWindow(owner, desktop.WindowOptions{
 		Title: settingsview.Title,
-		Width: settingsview.Width, Height: settingsview.Height + launcher.HeaderHeight,
-		TitleBar: desktop.TitleBarHidden, TitleBarHeight: launcher.HeaderHeight,
+		Width: settingsview.Width, Height: settingsview.Height + launcher.DetachedHeaderHeight,
+		Hidden: true, Material: initialWindowMaterial(owner),
+		TitleBar: desktop.TitleBarHidden, TitleBarHeight: launcher.DetachedHeaderHeight,
 		Constraints: desktop.WindowConstraints{MinWidth: 600, MinHeight: 360},
 	}, func(view *core.Scope) core.Node {
+		bindWindowMaterial(view, nil)
+		desktop.SetWindowControls(view, desktop.WindowControls{Style: desktop.WindowControlsSystem})
 		// 分离后的正文可见性由自身窗口报告，不再跟随主面板的搜索模式。
 		options.Visible = desktop.CurrentWindow(view).Visible
 		view.Cleanup(session.dispose)
@@ -76,35 +83,23 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 			size := view.Env().Window()
 			return core.Size{
 				Width:  size.Width,
-				Height: max(1, size.Height-max(launcher.HeaderHeight, desktop.TitleBar(view).Top)),
+				Height: max(1, size.Height-max(launcher.DetachedHeaderHeight, desktop.TitleBar(view).Top)),
 			}
 		}
 		return core.View{
 			TestID: "settings-detached", Style: core.Style{Direction: core.Column, FlexGrow: 1},
+			StyleFunc: func() core.Style {
+				background := core.RGB(0xFCFCFC)
+				if view.Env().Dark() {
+					background = core.RGB(0x202020)
+				}
+				return core.Style{Background: launcher.WindowSurfaceBackground(view, background)}
+			},
 			Children: []core.Node{
-				core.Dynamic(func(cx *core.Scope) core.Node {
-					color, border := core.RGB(0x2D2A2A), core.RGB(0xD8CAC7)
-					background := core.RGB(0xF9F1F0)
-					if cx.Env().Dark() {
-						color, border, background = core.RGB(0xF3EDEC), core.RGB(0x4A403E), core.RGB(0x262120)
-					}
-					controls := desktop.TitleBar(view)
-					return core.View{
-						TestID:  "settings-detached-header",
-						Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
-						Style: core.Style{
-							Height: core.Pt(max(launcher.HeaderHeight, controls.Top)), FlexShrink: core.NoShrink,
-							Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
-							Padding:    core.Edges{Left: 12 + controls.Left, Right: 8 + controls.Right},
-							Background: background, Borders: core.Edges{Bottom: 1}, BorderColor: border,
-						},
-						Children: []core.Node{
-							core.SVGView{SVG: brand, Style: core.Style{Width: core.Pt(24), Height: core.Pt(24)}},
-							core.Text{Content: "设置", Style: core.Style{Color: color, FontSize: 14}},
-							core.View{Style: core.Style{FlexGrow: 1}},
-							settingsPanelActions(brand, options, nil, end, nil),
-						},
-					}
+				launcher.DetachedHeader(view, launcher.DetachedHeaderOptions{
+					TestID: "settings-detached-header", TitleTestID: "settings-detached-title",
+					Title: "设置", Icon: brand,
+					Actions: []core.Node{settingsPanelActions(brand, options, nil, end, nil, true)},
 				}),
 				// 正文内部已响应主题、分组与快照；初始化不能订阅 KV 后重跑并误结束实例。
 				core.Func(settingsview.Content(owner, options)),

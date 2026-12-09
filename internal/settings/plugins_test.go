@@ -15,6 +15,51 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
+// TestPluginSettingsButtonStatesStayReadable 约束所有按钮状态只改变颜色，
+// 不以整个控件的 Opacity 淡化文字；危险悬停/按下保持实色和更高文字对比。
+func TestPluginSettingsButtonStatesStayReadable(t *testing.T) {
+	t.Parallel()
+	for _, theme := range []struct {
+		name string
+		dark bool
+	}{
+		{name: "浅色"},
+		{name: "深色", dark: true},
+	} {
+		t.Run(theme.name, func(t *testing.T) {
+			colors := settingsColorsFor(theme.dark)
+			for _, button := range []struct {
+				name  string
+				style core.Style
+			}{
+				{name: "普通", style: pluginSettingsSecondaryButtonStyle(colors)},
+				{name: "主要", style: pluginSettingsPrimaryButtonStyle(colors)},
+				{name: "危险", style: pluginSettingsDangerButtonStyle(colors)},
+			} {
+				t.Run(button.name, func(t *testing.T) {
+					for _, state := range []*core.Style{
+						&button.style, button.style.Hover, button.style.Pressed, button.style.FocusVisible, button.style.Disabled,
+					} {
+						if state != nil && state.Opacity.Value() != 1 {
+							t.Fatal("按钮状态设置了整控件透明度，文字或焦点会被同时淡化")
+						}
+					}
+					if focus := button.style.FocusVisible; focus == nil || focus.OutlineWidth < 2 {
+						t.Fatal("按钮缺少可读的键盘焦点描边")
+					}
+				})
+			}
+			danger := pluginSettingsDangerButtonStyle(colors)
+			for _, state := range []core.Style{danger, *danger.Hover, *danger.Pressed} {
+				_, _, _, alpha := state.Background.Components()
+				if alpha != 1 {
+					t.Fatal("危险确认底色不是实色，文字对比会随底层内容改变")
+				}
+			}
+		})
+	}
+}
+
 // TestPluginPreviewSameVersion 校验同版判断只依赖预览快照，不读写 Store。
 func TestPluginPreviewSameVersion(t *testing.T) {
 	cases := []struct {

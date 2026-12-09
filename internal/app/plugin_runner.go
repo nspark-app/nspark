@@ -92,7 +92,7 @@ type pluginRunner struct {
 	// 以下字段只在图线程读写。
 	// detached 返回当前窗口是否已分离；closeWindow 结束独立窗口；detach 请求原地分离。
 	detached        func() bool
-	closeWindow     func(focusSearch bool)
+	closeWindow     func()
 	detach          func()
 	generation      uint64
 	currentID       string
@@ -128,27 +128,30 @@ func (r *pluginRunner) Bind(view *core.Scope) {
 		r.visible = window.Visible
 	}
 	visible := r.visible
-	view.Effect(func() {
-		current := visible()
-		if !r.visibilityKnown {
-			r.visibilityKnown = true
+	// Bind 可由另一窗口的按钮调用；Effect 必须归属本窗口，而不是短命的按钮 owner。
+	view.Run(func() {
+		view.Effect(func() {
+			current := visible()
+			if !r.visibilityKnown {
+				r.visibilityKnown = true
+				r.lastVisible = current
+				return
+			}
+			if current == r.lastVisible {
+				return
+			}
 			r.lastVisible = current
-			return
-		}
-		if current == r.lastVisible {
-			return
-		}
-		r.lastVisible = current
-		if current {
-			r.stopRecovery()
-			return
-		}
-		r.hidden()
+			if current {
+				r.stopRecovery()
+				return
+			}
+			r.hidden()
+		})
 	})
 }
 
 // BindChrome 绑定窗口分离状态与关闭入口；由宿主编排器在窗口创建后调用一次。
-func (r *pluginRunner) BindChrome(detached func() bool, closeWindow func(bool), detach func()) {
+func (r *pluginRunner) BindChrome(detached func() bool, closeWindow func(), detach func()) {
 	if r == nil {
 		return
 	}
@@ -168,7 +171,10 @@ func (r *pluginRunner) bodyStyle() core.Style {
 	if r.detached != nil && r.detached() {
 		return core.Style{FlexGrow: 1}
 	}
-	return core.Style{Height: core.Pt(pluginBodyHeight)}
+	size := launcher.ContentSizeWithinWorkArea(r.view, core.Size{
+		Width: launcher.PanelWidth, Height: launcher.PanelMaxHeight,
+	})
+	return core.Style{Height: core.Pt(max(1, size.Height-launcher.HeaderHeight))}
 }
 
 // Title 返回当前插件标题；没有会话时为空。
@@ -196,7 +202,7 @@ func (r *pluginRunner) CanDetach() bool {
 func (r *pluginRunner) exitOrClose() {
 	if r.detachedNow() {
 		if r.closeWindow != nil {
-			r.closeWindow(true)
+			r.closeWindow()
 		}
 		return
 	}
@@ -333,16 +339,10 @@ func (r *pluginRunner) CloseID(id string) {
 	if r == nil || id == "" || r.currentID != id {
 		return
 	}
-	if r.detachedNow() {
-		if r.closeWindow != nil {
-			r.closeWindow(false)
-		}
-		return
-	}
-	r.Exit()
+	r.exitOrClose()
 }
 
-// Exit 关闭当前会话并回到搜索模式；Esc、结束运行和隐藏超时共用。
+// Exit 关闭当前内嵌会话并回到搜索模式；独立窗口必须由 exitOrClose 关闭外壳。
 func (r *pluginRunner) Exit() {
 	if r == nil {
 		return
@@ -392,6 +392,11 @@ func (r *pluginRunner) invalidate() {
 
 // hidden 在窗口隐藏后启动恢复期；失败/结束提示没有会话，直接回到搜索。
 func (r *pluginRunner) hidden() {
+	// 独立窗口隐藏或最小化不属于启动器的失焦恢复期，不关闭它或切回搜索。
+	if r.detachedNow() {
+		r.stopRecovery()
+		return
+	}
 	if r.phase.GetUntracked() == pluginPhaseIdle || r.mode.GetUntracked() != panelModePlugin {
 		return
 	}
@@ -402,7 +407,8 @@ func (r *pluginRunner) hidden() {
 	// 每个隐藏时刻读取最新配置；修改设置只影响之后的隐藏，不重排已启动的期限。
 	recovery := settingsview.DefaultPluginRecovery
 	if r.recovery != nil {
-		recovery = max(r.recovery(), 0)
+		// 不订阅配置：可见性 Effect 重跑会先销毁其定时器，导致当前恢复期限丢失。
+		recovery = max(core.Untracked(r.cx, r.recovery), 0)
 	}
 	if recovery <= 0 {
 		r.Exit()
@@ -413,7 +419,7 @@ func (r *pluginRunner) hidden() {
 	}
 	r.recoverStop = r.cx.AfterFunc(recovery, func() {
 		r.recoverStop = nil
-		if r.mode.GetUntracked() != panelModePlugin || r.lastVisible {
+		if r.detachedNow() || r.mode.GetUntracked() != panelModePlugin || r.lastVisible {
 			return
 		}
 		r.Exit()
@@ -437,8 +443,8 @@ func (r *pluginRunner) Content() *launcher.Content {
 	switch r.phase.Get() {
 	case pluginPhaseLoading:
 		content := &launcher.Content{
-			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-loading", pluginMessageLoading, false),
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(),
+			Title: r.title.Get(), Body: r.notice("plugin-runtime-loading", pluginMessageLoading, false),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(false), DetachedActions: r.actions(true),
 		}
 		if r.CanDetach() {
 			content.Detach = r.detach
@@ -454,7 +460,7 @@ func (r *pluginRunner) Content() *launcher.Content {
 				StyleFunc: r.bodyStyle,
 				Children:  []core.Node{r.node},
 			},
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false, Actions: r.actions(),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false, Actions: r.actions(false), DetachedActions: r.actions(true),
 		}
 		if r.CanDetach() {
 			content.Detach = r.detach
@@ -463,16 +469,17 @@ func (r *pluginRunner) Content() *launcher.Content {
 	case pluginPhaseFailed, pluginPhaseStopped:
 		alert := r.phase.Get() == pluginPhaseFailed
 		return &launcher.Content{
-			Title: r.title.Get(), Body: pluginNotice("plugin-runtime-error", r.message.Get(), alert),
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(),
+			Title: r.title.Get(), Body: r.notice("plugin-runtime-error", r.message.Get(), alert),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(false), DetachedActions: r.actions(true),
 		}
 	default:
 		return nil
 	}
 }
 
-// pluginNotice 是加载与结束状态的固定提示，不携带脚本错误或本地路径。
-func pluginNotice(testID, message string, alert bool) core.Node {
+// notice 是加载与结束状态的固定提示，不携带脚本错误或本地路径。
+// 分离状态只由提示文本的局部绑定读取，不让正文建立重挂依赖。
+func (r *pluginRunner) notice(testID, message string, alert bool) core.Node {
 	role := core.RoleNone
 	if alert {
 		role = core.RoleAlert
@@ -482,13 +489,22 @@ func pluginNotice(testID, message string, alert bool) core.Node {
 		Style: core.Style{Direction: core.Column, Padding: core.All(32), Gap: 12},
 		Children: []core.Node{
 			core.Text{Content: message, Style: core.Style{FontSize: 14}},
-			core.Text{Content: "按 Esc 返回搜索", Style: core.Style{FontSize: 12}},
+			core.Text{
+				TestID: "plugin-runtime-exit-hint",
+				ContentFunc: func() string {
+					if r.detached != nil && r.detached() {
+						return "按 Esc 关闭窗口"
+					}
+					return "按 Esc 返回搜索"
+				},
+				Style: core.Style{FontSize: 12},
+			},
 		},
 	}
 }
 
 // actions 提供与设置正文一致的品牌与上下文菜单，只暴露结束运行。
-func (r *pluginRunner) actions() core.Node {
+func (r *pluginRunner) actions(detached bool) core.Node {
 	if r.brand == nil {
 		return nil
 	}
@@ -496,35 +512,41 @@ func (r *pluginRunner) actions() core.Node {
 
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		dark := cx.Env().Dark()
-		text, background, border, hover := core.RGB(0x2D2A2A), core.RGB(0xF9F1F0), core.RGB(0xD8CAC7), core.RGB(0xF1E9E8)
+		text, background, border, hover := core.RGB(0x222222), core.RGB(0xFCFCFC), core.RGB(0xD6D6D6), core.RGB(0xEEEEEE)
 		if dark {
-			text, background, border, hover = core.RGB(0xF3EDEC), core.RGB(0x262120), core.RGB(0x4A403E), core.RGB(0x37302F)
+			text, background, border, hover = core.RGB(0xF2F2F2), core.RGB(0x282828), core.RGB(0x484848), core.RGB(0x333333)
 		}
 		itemStyle := core.Style{
 			Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter,
 			Padding: core.Symmetric(0, 12), CornerRadius: 4, FontSize: 13, Color: text,
 			Hover: &core.Style{Background: hover}, Focus: &core.Style{Background: hover},
 		}
+		style := core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
+			CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}}
+		var trigger core.Node = core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
+			Children: []core.Node{
+				core.Text{TestID: "plugin-panel-more", Content: "⋮", Style: core.Style{Color: text, FontSize: 22}},
+				core.SVGView{TestID: "plugin-panel-icon", SVG: brand,
+					Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
+			},
+		}
+		if detached {
+			style = launcher.TitlebarToolStyle(cx)
+			trigger = core.Icon{TestID: "plugin-panel-more", SVG: launcher.TitlebarMoreIcon,
+				Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}
+		}
 
 		return core.View{
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			Children: []core.Node{base.Menu{
 				TestID: "plugin-panel-actions", Label: "插件操作", Align: core.AlignEnd, Offset: 4,
-				Style: core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
-					CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}},
+				Style: style,
 				PopupStyle: core.Style{Width: core.Pt(208), Background: background, BorderWidth: 1,
 					BorderColor: border, CornerRadius: 6, Padding: core.All(4)},
-				Trigger: core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
-					Children: []core.Node{
-						core.Text{TestID: "plugin-panel-more", Content: "⋮",
-							Style: core.Style{Color: text, FontSize: 22}},
-						core.SVGView{TestID: "plugin-panel-icon", SVG: brand,
-							Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
-					},
-				},
+				Trigger: trigger,
 				Children: []core.Node{
-					base.MenuItem{TestID: "plugin-action-exit", Style: itemStyle, OnSelect: r.Exit,
+					base.MenuItem{TestID: "plugin-action-exit", Style: itemStyle, OnSelect: r.exitOrClose,
 						Children: []core.Node{core.Text{Content: "结束运行"},
 							core.Text{Content: "Esc", Style: core.Style{Margin: core.Edges{Left: 16}, FontSize: 11}}}},
 				},

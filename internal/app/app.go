@@ -182,18 +182,19 @@ func (a *Application) launcherContent(
 	runner *pluginRunner,
 	cardLayout func(core.Bounds),
 	mainPanel func() *mainPanel,
+	recent *core.Signal[[]search.Entry],
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
 		return launcher.View(view, launcher.Options{
 			Index:         index,
+			Recent:        recent,
 			Brand:         brand,
 			OpenSettings:  openSettings,
 			Content:       content,
 			SearchMode:    searchMode,
 			CardLayout:    cardLayout,
 			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
-			CloseDetached: func(focus bool) { mainPanel().closeDetached(focus) },
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {

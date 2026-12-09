@@ -22,6 +22,7 @@ func (a *Application) panelContent(
 	runner *pluginRunner,
 	showSettings, showLauncher func(),
 	panel func() *mainPanel,
+	recent *core.Signal[[]search.Entry],
 ) func(*core.Scope) core.Node {
 	return func(view *core.Scope) core.Node {
 		// Holder 暂离树不等于销毁；宿主模式让快捷键录入及时归还暂停责任。
@@ -29,14 +30,10 @@ func (a *Application) panelContent(
 			return mode.Get() == panelModeSettings && panel().Visible()
 		}
 		settings.Size = func() core.Size {
-			size := core.Size{Width: launcher.PanelWidth, Height: settingsview.Height}
-			area := view.Env().Display().VisibleFrame.Size
-			if area.Width > 0 {
-				size.Width = min(size.Width, max(110, area.Width-2*launcher.PanelShadowInset))
-			}
-			if area.Height > 0 {
-				size.Height = min(size.Height, max(1, area.Height-2*launcher.PanelShadowInset-launcher.HeaderHeight))
-			}
+			size := launcher.ContentSizeWithinWorkArea(view, core.Size{
+				Width: launcher.PanelWidth, Height: settingsview.Height + launcher.HeaderHeight,
+			})
+			size.Height = max(1, size.Height-launcher.HeaderHeight)
 			return size
 		}
 		var holder *core.Holder
@@ -59,7 +56,8 @@ func (a *Application) panelContent(
 			holder.Dispose()
 			holder, session = nil, nil
 			showLauncher()
-			openDetachedSettings(view, brand, current)
+			// 独立设置与原启动器是应用级兄弟；原窗口随后转为插件并关闭时不能级联销毁它。
+			openDetachedSettings(panel().owner, brand, current)
 			current.transferring = false
 		}
 		content := func() *launcher.Content {
@@ -73,22 +71,26 @@ func (a *Application) panelContent(
 				return nil
 			}
 			if holder == nil {
-				session = newSettingsSession(view, settings, func() {
-					if current := panel(); current != nil {
-						current.settings = nil
-						if current.onSettingsChanged != nil {
-							current.onSettingsChanged(nil)
-						}
+				var current *settingsSession
+				current = newSettingsSession(panel().owner, settings, func() {
+					owner := panel()
+					if owner == nil || owner.settings != current {
+						return
+					}
+					owner.settings = nil
+					// 旧窗口保留的 Holder 可以晚于新设置结束；只清自己的登记和预览责任。
+					if owner.onSettingsChanged != nil && !owner.onSettingsChanged(current, nil) {
+						return
 					}
 					if settings.Plugins.Cancel != nil {
 						settings.Plugins.Cancel()
 					}
 				})
-				panel().settings = session
+				session = current
+				panel().settings = current
 				if panel().onSettingsChanged != nil {
-					panel().onSettingsChanged(session)
+					panel().onSettingsChanged(nil, current)
 				}
-				current := session
 				current.options.Activate = func() {
 					if current.ended || view.Disposed() {
 						return
@@ -101,14 +103,14 @@ func (a *Application) panelContent(
 			return &launcher.Content{
 				Title: "设置", Body: holder.Place(), BackPress: session.options.Back.Handle,
 				Back: showLauncher, End: end, Detach: detach, FocusBack: true,
-				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach),
+				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach, false),
 			}
 		}
 		// 卡片布局与窗口状态回调在渲染期才解析主面板：构造正文时外层尚未返回面板实例。
 		cardLayout := func(bounds core.Bounds) { panel().cardLaidOut(bounds) }
 		return a.launcherContent(index, brand, showSettings, content,
 			func() bool { return mode.GetUntracked() == panelModeLauncher }, runner,
-			cardLayout, panel)(view)
+			cardLayout, panel, recent)(view)
 	}
 }
 
@@ -118,12 +120,13 @@ func settingsPanelActions(
 	brand *core.SVG,
 	settings settingsview.Options,
 	back, end, detach func(),
+	independent bool,
 ) core.Node {
 	return core.Dynamic(func(cx *core.Scope) core.Node {
 		dark := cx.Env().Dark()
-		text, background, border, hover := core.RGB(0x2D2A2A), core.RGB(0xF9F1F0), core.RGB(0xD8CAC7), core.RGB(0xF1E9E8)
+		text, background, border, hover := core.RGB(0x222222), core.RGB(0xFCFCFC), core.RGB(0xD6D6D6), core.RGB(0xEEEEEE)
 		if dark {
-			text, background, border, hover = core.RGB(0xF3EDEC), core.RGB(0x262120), core.RGB(0x4A403E), core.RGB(0x37302F)
+			text, background, border, hover = core.RGB(0xF2F2F2), core.RGB(0x282828), core.RGB(0x484848), core.RGB(0x333333)
 		}
 		itemStyle := core.Style{
 			Height: core.Pt(32), Direction: core.Row, AlignItems: core.AlignCenter,
@@ -135,23 +138,29 @@ func settingsPanelActions(
 				settings.Section.Set(value)
 			}
 		}
+		style := core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
+			CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}}
+		var trigger core.Node = core.View{
+			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
+			Children: []core.Node{
+				core.Text{TestID: "panel-content-more", Content: "⋮", Style: core.Style{Color: text, FontSize: 22}},
+				core.SVGView{TestID: "panel-content-icon", SVG: brand,
+					Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
+			},
+		}
+		if independent {
+			style = launcher.TitlebarToolStyle(cx)
+			trigger = core.Icon{TestID: "panel-content-more", SVG: launcher.TitlebarMoreIcon,
+				Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}
+		}
 		return core.View{
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			Children: []core.Node{base.Menu{
 				TestID: "panel-content-actions", Label: "设置操作", Align: core.AlignEnd, Offset: 4,
-				Style: core.Style{Height: core.Pt(34), Direction: core.Row, AlignItems: core.AlignCenter,
-					CornerRadius: 4, FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text}},
+				Style: style,
 				PopupStyle: core.Style{Width: core.Pt(208), Background: background, BorderWidth: 1,
 					BorderColor: border, CornerRadius: 6, Padding: core.All(4)},
-				Trigger: core.View{
-					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 8},
-					Children: []core.Node{
-						core.Text{TestID: "panel-content-more", Content: "⋮",
-							Style: core.Style{Color: text, FontSize: 22}},
-						core.SVGView{TestID: "panel-content-icon", SVG: brand,
-							Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)}},
-					},
-				},
+				Trigger: trigger,
 				Children: []core.Node{
 					core.Show{When: func() bool { return detach != nil }, Then: func(*core.Scope) core.Node {
 						return base.MenuItem{TestID: "panel-action-detach", Style: itemStyle, OnSelect: detach,
@@ -217,15 +226,26 @@ const (
 // 与 panel 不同，普通窗口可以在分离插件时原地去掉任务栏限制并保留同一
 // 视图树；尺寸由视觉卡片布局回传后显式设置。
 func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mainPanel {
-	panel := &mainPanel{detached: core.NewSignal(cx, false)}
+	panel := &mainPanel{owner: cx, detached: core.NewSignal(cx, false)}
 	panel.Window = desktop.OpenWindow(cx, desktop.WindowOptions{
 		Title: appName,
 		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
 		Hidden: true, Transparent: true, NoShadow: true, SkipTaskbar: true,
+		Material: initialWindowMaterial(cx),
 		TitleBar: desktop.TitleBarHidden, PointerEvents: desktop.WindowPointerPainted,
 		Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(view *core.Scope) core.Node {
 		panel.view = view
+		panel.cardSize = core.NewSignal(view, core.Size{})
+		bindWindowMaterial(view, func() bool { return !panel.detached.Get() })
+		// 原生外框、DPI 或透明状态可先于/晚于卡片布局报告；独立绑定重试适配，
+		// 不把环境变化放进正文 Dynamic，也不依赖卡片恰好发生第二次 OnLayout。
+		view.Effect(func() {
+			if panel.detached.Get() || view.Env().Minimized() || view.Env().Maximized() {
+				return
+			}
+			panel.fit(panel.cardSize.Get())
+		})
 		// 隐藏标题栏保留零高度，正文自绘顶栏；系统控件全部隐藏。
 		desktop.SetTitleBar(view, desktop.TitleBarHidden, 0)
 		desktop.SetWindowControls(view, desktop.WindowControls{Hidden: true})
@@ -239,15 +259,19 @@ func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mai
 // 分离插件后同一窗口转换为独立插件窗口，随后由新的启动器窗口承接搜索。
 type mainPanel struct {
 	*desktop.Window
-	view *core.Scope
+	// owner 是创建启动器的应用作用域，供可独立存活的内置设置使用；view 只拥有本窗正文。
+	owner *core.Scope
+	view  *core.Scope
+	// cardSize 保存最近的实际卡片尺寸；只有启动器自动适配客户区。
+	cardSize *core.Signal[core.Size]
+	// fitConstraints 避免未改变的客户区约束反复刷新原生外框。
+	fitConstraints desktop.WindowConstraints
 	// settings 只登记唯一内置设置，分离后仍由同一主面板入口路由。
 	settings *settingsSession
 	// detached 表示窗口已从启动器原地转为独立正文窗口。
 	detached *core.Signal[bool]
-	// onSettingsChanged 在设置实例创建或结束时通知宿主单例登记。
-	onSettingsChanged func(*settingsSession)
-	// onDetachedClosed 在独立窗口按 Esc 结束后请求宿主回到搜索。
-	onDetachedClosed func()
+	// onSettingsChanged 按旧实例身份更新宿主登记；拒绝旧实例清理时不取消当前预览。
+	onSettingsChanged func(previous, next *settingsSession) bool
 	// shown 表示窗口已显示过；此后内容变化保持用户已有位置。
 	shown bool
 	// focusStop 是当前前台轮询；只在图线程读写。
@@ -261,13 +285,13 @@ func (p *mainPanel) Detached() bool {
 	return p != nil && p.detached != nil && p.detached.GetUntracked()
 }
 
-// cardLaidOut 接收视觉卡片布局后的尺寸，窗口高度始终包含四周阴影留白。
-// 独立窗口由用户调整尺寸，卡片铺满客户区，不再回写窗口 Frame。
+// cardLaidOut 接收视觉卡片尺寸供稳定 Effect 适配；透明卡片模式另加四周阴影留白。
+// 独立窗口由用户调整尺寸，卡片铺满客户区，不回写窗口 Frame。
 func (p *mainPanel) cardLaidOut(bounds core.Bounds) {
 	if p == nil || p.view == nil || p.view.Disposed() || p.Detached() || bounds.Size.Height <= 0 {
 		return
 	}
-	p.fit(bounds.Size.Height + 2*launcher.PanelShadowInset)
+	p.cardSize.Set(bounds.Size)
 }
 
 // detachChrome 把当前窗口原地转为独立窗口，不重建视图树或插件正文。
@@ -279,38 +303,50 @@ func (p *mainPanel) detachChrome(title string) {
 	p.stopFocusWatch()
 	p.shown = true
 	p.detached.Set(true)
-	// 隐藏标题栏保留自绘高度，系统按钮回到右侧并占位。
-	desktop.SetTitleBar(p.view, desktop.TitleBarHidden, launcher.HeaderHeight)
-	desktop.SetWindowControls(p.view, desktop.WindowControls{})
-	desktop.SetWindowLevel(p.view, desktop.WindowLevelNormal)
+	// Windows 透明窗口没有非客户区边框、阴影和标题栏按钮；必须先恢复
+	// framed 模式，再启用原生装饰。仅取消 NoShadow 不会让透明窗口长出阴影。
+	desktop.SetWindowTransparent(p.view, false)
+	desktop.SetWindowShadow(p.view, true)
+	desktop.SetWindowPointerEvents(p.view, desktop.WindowPointerAuto)
+	desktop.SetTitleBar(p.view, desktop.TitleBarHidden, launcher.DetachedHeaderHeight)
 	desktop.SetWindowConstraints(p.view, desktop.WindowConstraints{MinWidth: 520, MinHeight: 360})
+	desktop.SetWindowControls(p.view, desktop.WindowControls{Style: desktop.WindowControlsSystem})
+	desktop.SetWindowLevel(p.view, desktop.WindowLevelNormal)
 	desktop.SetSkipTaskbar(p.view, false)
 	desktop.SetTitle(p.view, title)
 }
 
-// closeDetached 关闭独立窗口；focusSearch 为真时结束当前实例后回到搜索。
-func (p *mainPanel) closeDetached(focusSearch bool) {
+// closeDetached 只关闭独立窗口，清理由窗口内容作用域负责；不创建或唤起搜索。
+func (p *mainPanel) closeDetached() {
 	if p == nil || !p.Detached() || p.Window == nil || p.Window.Closed() {
 		return
 	}
 	p.Window.Close()
-	if focusSearch && p.onDetachedClosed != nil {
-		p.onDetachedClosed()
-	}
 }
 
-// fit 设置透明窗口的实际尺寸；首次显示前居中，之后保持当前位置并夹在工作区内。
-func (p *mainPanel) fit(height core.Points) {
-	width := launcher.PanelOuterWidth
-	area := p.view.Env().Display().VisibleFrame
-	frame := desktop.Frame(p.view)
-	if area.Size.Width > 0 {
-		width = min(width, area.Size.Width)
+// fit 以卡片的实际宽高设置客户区；NSGo 的尺寸约束负责补足原生装饰。
+// Frame 只负责外框位置：用实时测量的装饰范围保持居中/工作区，不硬编码边框。
+// 约束与外框分步报告时会由稳定 Effect 重试；分离后不再调用。
+func (p *mainPanel) fit(size core.Size) {
+	if size.Width <= 0 || size.Height <= 0 {
+		return
 	}
-	if area.Size.Height > 0 {
-		height = min(height, area.Size.Height)
+	size = launcher.ContentSizeWithinWorkArea(p.view, size)
+	insets := launcher.WindowInsets(p.view)
+	if desktop.Transparent(p.view) {
+		size.Width += 2 * launcher.PanelShadowInset
+		size.Height += 2 * launcher.PanelShadowInset
 	}
-
+	constraints := desktop.WindowConstraints{
+		MinWidth: size.Width, MaxWidth: size.Width, MinHeight: size.Height, MaxHeight: size.Height,
+		NoResize: true, NoMinimize: true, NoMaximize: true,
+	}
+	if constraints != p.fitConstraints {
+		p.fitConstraints = constraints
+		desktop.SetWindowConstraints(p.view, constraints)
+	}
+	width, height := size.Width+insets.Width, size.Height+insets.Height
+	area, frame := p.view.Env().Display().VisibleFrame, desktop.Frame(p.view)
 	x, y := frame.X, frame.Y
 	if !p.shown || !frame.Move || frame.Width <= 0 || frame.Height <= 0 {
 		if area.Size.Width > 0 {
@@ -369,7 +405,7 @@ func (p *mainPanel) Hide() {
 // 宽限期内尚未取得前台不立即隐藏；一旦取得过后台，下一次前台切换即隐藏。
 func (p *mainPanel) watchFocus() {
 	p.stopFocusWatch()
-	if p.view == nil || p.view.Disposed() {
+	if p.view == nil || p.view.Disposed() || p.Detached() {
 		return
 	}
 	foreground := p.foreground
@@ -393,7 +429,8 @@ func (p *mainPanel) watchFocus() {
 		}
 		p.focusStop = p.view.AfterFunc(launcherFocusPoll, check)
 	}
-	p.focusStop = p.view.AfterFunc(launcherFocusPoll, check)
+	// Focus 可由设置按钮触发；首次计时器必须归属窗口，后续回调沿用同一 owner。
+	p.view.Run(func() { p.focusStop = p.view.AfterFunc(launcherFocusPoll, check) })
 }
 
 // stopFocusWatch 取消尚未执行的前台轮询；没有轮询时不做任何事。

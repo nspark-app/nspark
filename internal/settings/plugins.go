@@ -111,9 +111,10 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 		refreshDisabled := state.Busy() || state.Preview != nil ||
 			state.RecoveryRequired || state.Phase == installflow.Unavailable
 		children = append(children, base.Button{
-			TestID:   "plugin-refresh",
-			Style:    pluginSettingsSecondaryButtonStyle(colors),
-			Disabled: func() bool { return refreshDisabled },
+			TestID:    "plugin-refresh",
+			Style:     pluginSettingsSecondaryButtonStyle(colors),
+			StyleFunc: colors.controlStyle,
+			Disabled:  func() bool { return refreshDisabled },
 			OnPress: func(core.PressEvent) {
 				if plugins.Refresh != nil {
 					plugins.Refresh()
@@ -148,18 +149,20 @@ func pluginSettingsImportMenu(window *core.Scope, settings Options,
 		state.Phase != installflow.CleanupFailed
 	if !importAllowed {
 		return base.Button{
-			TestID:   "plugin-import-more",
-			Style:    pluginSettingsSecondaryButtonStyle(colors),
-			Disabled: func() bool { return true },
-			Children: []core.Node{core.Text{Content: "更多"}},
+			TestID:    "plugin-import-more",
+			Style:     pluginSettingsSecondaryButtonStyle(colors),
+			StyleFunc: colors.controlStyle,
+			Disabled:  func() bool { return true },
+			Children:  []core.Node{core.Text{Content: "更多"}},
 		}
 	}
 
 	return base.Menu{
-		TestID: "plugin-import-more",
-		Style:  pluginSettingsSecondaryButtonStyle(colors),
-		Align:  core.AlignEnd,
-		Offset: 4,
+		TestID:    "plugin-import-more",
+		Style:     pluginSettingsSecondaryButtonStyle(colors),
+		StyleFunc: colors.controlStyle,
+		Align:     core.AlignEnd,
+		Offset:    4,
 		PopupStyle: core.Style{
 			Background:   colors.card,
 			BorderWidth:  1,
@@ -167,14 +170,16 @@ func pluginSettingsImportMenu(window *core.Scope, settings Options,
 			CornerRadius: 6,
 			Padding:      core.All(4),
 		},
+		PopupStyleFunc: colors.popupStyle,
 		Trigger: core.Text{
 			Content: "更多",
 			Style:   core.Style{Color: colors.text, FontSize: 13},
 		},
 		Children: []core.Node{
 			base.MenuItem{
-				TestID: "plugin-import-local",
-				Style:  pluginSettingsMenuItemStyle(colors),
+				TestID:    "plugin-import-local",
+				Style:     pluginSettingsMenuItemStyle(colors),
+				StyleFunc: colors.itemStyle,
 				OnSelect: func() {
 					// 始终使用窗口首次创建的稳定 Scope，而不是本次重绘的范围。
 					plugins.Import(window, settings.Activate)
@@ -205,8 +210,9 @@ func pluginSettingsMenuItemStyle(colors settingsTheme) core.Style {
 // 不会覆盖列表或预览。
 func pluginSettingsNoticeView(colors settingsTheme, notice string) core.Node {
 	return core.View{
-		TestID: "plugin-notice",
-		Role:   core.RoleAlert,
+		TestID:    "plugin-notice",
+		Role:      core.RoleAlert,
+		StyleFunc: colors.cardStyle,
 		Style: core.Style{
 			Direction:    core.Row,
 			AlignItems:   core.AlignCenter,
@@ -375,6 +381,14 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail
 	return base.Button{
 		TestID: "plugin-record-" + record.Manifest.ID,
 		Label:  "查看插件详情：" + name,
+		StyleFunc: func() core.Style {
+			current := colors.surfaceColors()
+			return core.Style{
+				Background: current.card,
+				Hover:      &core.Style{Background: current.hover},
+				Pressed:    &core.Style{Background: current.selected},
+			}
+		},
 		OnPress: func(core.PressEvent) {
 			detail.open(record.Manifest.ID)
 		},
@@ -418,6 +432,9 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail
 				},
 			},
 			core.View{
+				StyleFunc: func() core.Style {
+					return core.Style{Background: colors.surfaceColors().control}
+				},
 				Style: core.Style{
 					Direction:    core.Row,
 					AlignItems:   core.AlignCenter,
@@ -475,8 +492,9 @@ func pluginSettingsBusyView(colors settingsTheme, plugins InstallViewOptions,
 	// 提交点之后取消不保证能停止已开始的磁盘操作，因此不提供取消按钮。
 	if state.Phase == installflow.Opening || state.Phase == installflow.Preparing {
 		children = append(children, base.Button{
-			TestID: "plugin-busy-cancel",
-			Style:  pluginSettingsSecondaryButtonStyle(colors),
+			TestID:    "plugin-busy-cancel",
+			Style:     pluginSettingsSecondaryButtonStyle(colors),
+			StyleFunc: colors.controlStyle,
 			OnPress: func(core.PressEvent) {
 				if plugins.Cancel != nil {
 					plugins.Cancel()
@@ -645,8 +663,9 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 	installStyle.FlexGrow = 1
 	actions := []core.Node{
 		base.Button{
-			TestID: "plugin-preview-cancel",
-			Style:  pluginSettingsSecondaryButtonStyle(colors),
+			TestID:    "plugin-preview-cancel",
+			Style:     pluginSettingsSecondaryButtonStyle(colors),
+			StyleFunc: colors.controlStyle,
 			OnPress: func(core.PressEvent) {
 				// 预览取消才清理本次会话资源。
 				if plugins.Cancel != nil {
@@ -673,7 +692,8 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 	children = append(children, pluginRiskDialog(colors, plugins, preview, riskOpen))
 
 	return core.View{
-		TestID: "plugin-preview",
+		TestID:    "plugin-preview",
+		StyleFunc: colors.cardStyle,
 		Style: core.Style{
 			Direction:    core.Column,
 			Width:        core.Pct(100),
@@ -738,6 +758,9 @@ func pluginPreviewIcon(colors settingsTheme, preview install.Preview) core.Node 
 
 	return core.View{
 		TestID: "plugin-preview-icon",
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.surfaceColors().control}
+		},
 		Style: core.Style{
 			Width:          core.Pt(pluginSettingsIconSize),
 			Height:         core.Pt(pluginSettingsIconSize),
@@ -766,6 +789,14 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 	}
 
 	return core.View{
+		TestID: "plugin-preview-info",
+		StyleFunc: func() core.Style {
+			background := colors.background
+			if current := colors.surfaceColors(); current.background == core.Transparent {
+				background = current.card
+			}
+			return core.Style{Background: background}
+		},
 		Style: core.Style{
 			Direction:    core.Column,
 			Gap:          12,
@@ -847,6 +878,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 			BorderColor:  colors.border,
 			CornerRadius: 6,
 		},
+		PopupStyleFunc: colors.popupStyle,
 		Children: []core.Node{
 			core.Text{
 				Content: title,
@@ -876,6 +908,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 					base.Button{
 						TestID:    "plugin-risk-cancel",
 						Style:     pluginSettingsSecondaryButtonStyle(colors),
+						StyleFunc: colors.controlStyle,
 						AutoFocus: true,
 						OnPress: func(core.PressEvent) {
 							riskOpen.Set(false)
@@ -901,6 +934,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 }
 
 // pluginSettingsSecondaryButtonStyle 是次级按钮的基础、悬停、焦点与禁用层级。
+// 禁用用文字和边框表达，不以整控件 Opacity 降低文字、焦点或危险状态的可读性。
 func pluginSettingsSecondaryButtonStyle(colors settingsTheme) core.Style {
 	return core.Style{
 		Height:         core.Pt(34),
@@ -921,7 +955,6 @@ func pluginSettingsSecondaryButtonStyle(colors settingsTheme) core.Style {
 			Color:       colors.subtle,
 			Background:  colors.control,
 			BorderColor: colors.border,
-			Opacity:     core.Alpha(0.6),
 		},
 	}
 }
@@ -945,7 +978,6 @@ func pluginSettingsPrimaryButtonStyle(colors settingsTheme) core.Style {
 		Disabled: &core.Style{
 			Background: colors.border,
 			Color:      colors.subtle,
-			Opacity:    core.Alpha(0.7),
 		},
 	}
 }
@@ -955,8 +987,13 @@ func pluginSettingsDangerButtonStyle(colors settingsTheme) core.Style {
 	style := pluginSettingsPrimaryButtonStyle(colors)
 	style.Background = colors.danger
 	style.Color = colors.background
-	style.Hover = &core.Style{Background: colors.danger, Opacity: core.Alpha(0.88)}
-	style.Pressed = &core.Style{Background: colors.danger, Opacity: core.Alpha(0.78)}
+	// 重要/危险动作保留实色；只向更高对比度的方向改变底色，不淡化文字和焦点。
+	overlay := core.RGB(0x000000)
+	if colors.background.Dark() {
+		overlay = core.RGB(0xFFFFFF)
+	}
+	style.Hover = &core.Style{Background: overlay.Faded(0.10).Over(colors.danger)}
+	style.Pressed = &core.Style{Background: overlay.Faded(0.20).Over(colors.danger)}
 	style.FocusVisible = &core.Style{OutlineWidth: 2, OutlineColor: colors.danger, OutlineOffset: 2}
 
 	return style

@@ -32,7 +32,7 @@ func TestMainPanelWindowPositioning(t *testing.T) {
 		index := search.NewIndex(nil)
 		panel = openLauncherPanel(cx, New(nil, nil, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
-			settingsview.Options{}, nil, showSettings, showLauncher, func() *mainPanel { return panel },
+			settingsview.Options{}, nil, showSettings, showLauncher, func() *mainPanel { return panel }, nil,
 		))
 		// App.Window 只公开主窗口记录；此标记仅用于读取测试窗口的公开命令。
 		desktop.SetMainWindow(cx, panel.Window)
@@ -145,7 +145,7 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 		index := search.NewIndex(nil)
 		content := New(nil, nil, nil, nil, nil).panelContent(
 			func() *search.Index { return index }, core.MustParseSVG(brandSVG), mode,
-			settingsview.Options{}, nil, showSettings, showLauncher, func() *mainPanel { return panel },
+			settingsview.Options{}, nil, showSettings, showLauncher, func() *mainPanel { return panel }, nil,
 		)
 		panel = openLauncherPanel(cx, func(scope *core.Scope) core.Node {
 			view = scope
@@ -261,7 +261,7 @@ func TestNativeSettingsPanelRestoresOriginAfterHide(t *testing.T) {
 			nil,
 			showSettings,
 			showLauncher,
-			func() *mainPanel { return panel },
+			func() *mainPanel { return panel }, nil,
 		))
 		toggle = panel.Toggle // 与正式快捷键回调保持同一唤起路径。
 		hide = panel.Hide

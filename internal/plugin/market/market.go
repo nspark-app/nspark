@@ -21,6 +21,8 @@ const (
 	CatalogFormatVersion uint32 = 1
 	// SourceOfficial 表示条目来自官方目录仓库。
 	SourceOfficial = "official"
+	// DefaultCatalogURL 是官方插件目录的发布地址。
+	DefaultCatalogURL = "https://raw.githubusercontent.com/nspark-app/plugins/master/catalog.json"
 )
 
 // 目录字段的首发边界。

@@ -49,6 +49,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runCheck(ctx, args[1:], stdout, stderr)
 	case "test-install":
 		return runTestInstall(ctx, args[1:], stdout, stderr)
+	case "catalog-check":
+		return runCatalogCheck(ctx, args[1:], stdout, stderr)
 	case "help", "-h", "--help":
 		printRootUsage(stdout)
 		return exitOK
@@ -70,6 +72,7 @@ func printRootUsage(w io.Writer) {
   preview        编译项目并打开独立热预览窗，不安装、不改版本
   check          校验本地 .nspark 插件包，不安装、不执行、不联网
   test-install   在隔离临时目录演练安装和可选更新，不执行、不联网
+  catalog-check  校验官方插件目录 JSON，不联网、不安装
   help           显示本帮助
 
 使用 "nspark-dev <命令> -h" 查看对应命令的完整选项。

@@ -28,7 +28,7 @@ const (
 // 也不执行任何磁盘 I/O。window 是窗口首次 content 的稳定 Scope，交给文件
 // 选择器，避免把 Dynamic 重绘产生的短命 Scope 用于异步答复。
 func pluginSettingsPage(window *core.Scope, settings Options, colors settingsTheme,
-	riskOpen *core.Signal[bool], detail *pluginDetailState,
+	riskOpen *core.Signal[bool], detail *pluginDetailState, marketOpen *core.Signal[bool],
 ) core.Node {
 	available := settings.Plugins.State != nil
 	var state installflow.State
@@ -36,12 +36,17 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		state = settings.Plugins.State()
 	}
 
+	// 市场页覆盖右侧内容区；安装预览或忙碌阶段仍回到原有进度页。
+	if settings.Market.State != nil && marketOpen.Get() && pluginDetailVisible(state) {
+		return pluginMarketView(settings, state, colors, marketOpen)
+	}
+
 	// 详情覆盖右侧内容区；状态写入或恢复提示不会把当前详情替换成安装进度页。
 	if record, ok := detail.record(state); ok && pluginDetailVisible(state) {
 		return pluginSettingsDetailView(settings.Plugins, state, colors, record, detail)
 	}
 
-	parts := []core.Node{pluginSettingsHeader(window, settings, state, colors, available)}
+	parts := []core.Node{pluginSettingsHeader(window, settings, state, colors, available, marketOpen)}
 
 	if settings.Plugins.Notice != nil {
 		if notice := settings.Plugins.Notice(); notice != "" {
@@ -97,7 +102,7 @@ func pluginSettingsRoot(children ...core.Node) core.Node {
 
 // pluginSettingsHeader 绘制标题、刷新与右上角“更多 → 导入本地插件”。
 func pluginSettingsHeader(window *core.Scope, settings Options, state installflow.State,
-	colors settingsTheme, available bool,
+	colors settingsTheme, available bool, marketOpen *core.Signal[bool],
 ) core.Node {
 	plugins := settings.Plugins
 	children := []core.Node{
@@ -122,7 +127,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 			},
 			Children: []core.Node{core.Text{Content: "刷新"}},
 		})
-		children = append(children, pluginSettingsImportMenu(window, settings, state, colors))
+		children = append(children, pluginSettingsImportMenu(window, settings, state, colors, marketOpen))
 	}
 
 	return core.View{
@@ -141,7 +146,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 // base.Menu 没有禁用字段；忙碌、已有预览或需要恢复时退化为禁用的只读
 // 按钮，避免出现看起来可用却不会导入的菜单。
 func pluginSettingsImportMenu(window *core.Scope, settings Options,
-	state installflow.State, colors settingsTheme,
+	state installflow.State, colors settingsTheme, marketOpen *core.Signal[bool],
 ) core.Node {
 	plugins := settings.Plugins
 	importAllowed := plugins.Import != nil && !state.Busy() && state.Preview == nil &&
@@ -175,18 +180,47 @@ func pluginSettingsImportMenu(window *core.Scope, settings Options,
 			Content: "更多",
 			Style:   core.Style{Color: colors.text, FontSize: 13},
 		},
-		Children: []core.Node{
-			base.MenuItem{
-				TestID:    "plugin-import-local",
-				Style:     pluginSettingsMenuItemStyle(colors),
-				StyleFunc: colors.itemStyle,
-				OnSelect: func() {
-					// 始终使用窗口首次创建的稳定 Scope，而不是本次重绘的范围。
-					plugins.Import(window, settings.Activate)
-				},
-				Children: []core.Node{core.Text{Content: "导入本地插件"}},
+		Children: pluginSettingsMoreItems(window, settings, colors, marketOpen),
+	}
+}
+
+// pluginSettingsMoreItems 组合“更多”菜单；市场未接线时不显示市场入口。
+func pluginSettingsMoreItems(window *core.Scope, settings Options, colors settingsTheme,
+	marketOpen *core.Signal[bool],
+) []core.Node {
+	items := []core.Node{
+		base.MenuItem{
+			TestID:    "plugin-import-local",
+			Style:     pluginSettingsMenuItemStyle(colors),
+			StyleFunc: colors.itemStyle,
+			OnSelect: func() {
+				// 始终使用窗口首次创建的稳定 Scope，而不是本次重绘的范围。
+				settings.Plugins.Import(window, settings.Activate)
 			},
+			Children: []core.Node{core.Text{Content: "导入本地插件"}},
 		},
+	}
+	if settings.Market.State != nil {
+		items = append(items, base.MenuItem{
+			TestID:    "plugin-market-open",
+			Style:     pluginSettingsMenuItemStyle(colors),
+			StyleFunc: colors.itemStyle,
+			OnSelect:  func() { openPluginMarket(settings, marketOpen) },
+			Children:  []core.Node{core.Text{Content: "插件市场"}},
+		})
+	}
+
+	return items
+}
+
+// openPluginMarket 打开市场页并请求宿主刷新目录；重复点击不会重建页面。
+func openPluginMarket(settings Options, marketOpen *core.Signal[bool]) {
+	if settings.Market.State == nil || marketOpen == nil {
+		return
+	}
+	marketOpen.Set(true)
+	if settings.Market.Refresh != nil {
+		settings.Market.Refresh()
 	}
 }
 

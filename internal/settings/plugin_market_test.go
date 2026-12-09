@@ -1,0 +1,172 @@
+package settings
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
+)
+
+// marketTestHarness 用静态快照验证市场页展示与动作提交，不访问网络或磁盘。
+type marketTestHarness struct {
+	app         *nsgotest.App
+	surface     *nsgotest.Surface
+	pluginState *core.Signal[*installflow.State]
+	marketState *core.Signal[*MarketState]
+	refresh     chan struct{}
+	installs    chan market.Entry
+}
+
+func startMarketTest(t *testing.T) *marketTestHarness {
+	t.Helper()
+	h := &marketTestHarness{
+		refresh:  make(chan struct{}, 4),
+		installs: make(chan market.Entry, 4),
+	}
+	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		h.pluginState = core.NewSignal(cx, &installflow.State{Phase: installflow.Idle})
+		h.marketState = core.NewSignal(cx, &MarketState{})
+		section := core.NewSignal(cx, SectionPlugins)
+		openSettingsTestContent(t, cx, Content(cx, Options{
+			Section: section,
+			Plugins: InstallViewOptions{
+				// 市场入口与导入共用“更多”菜单；导入本身在此用例中不可用。
+				Import: func(*core.Scope, func()) {},
+				State:  func() installflow.State { return h.pluginState.Get().Clone() },
+			},
+			Market: MarketViewOptions{
+				State:   func() MarketState { return h.marketState.Get().Clone() },
+				Refresh: func() { h.refresh <- struct{}{} },
+				Install: func(entry market.Entry) { h.installs <- entry },
+			},
+		}))
+	}, testDesktopEnvironment())
+	h.surface = settingsTestSurface(t, h.app)
+
+	return h
+}
+
+func (h *marketTestHarness) openMarket(t *testing.T) {
+	t.Helper()
+	h.surface.Press("id:plugin-import-more")
+	h.surface.WaitFor("id:plugin-market-open", time.Second)
+	h.surface.Press("id:plugin-market-open")
+	h.surface.WaitFor("id:plugin-market", time.Second)
+}
+
+func (h *marketTestHarness) publish(t *testing.T, state MarketState) {
+	t.Helper()
+	h.app.Post(func() { h.marketState.Set(&state) })
+	h.app.Settle()
+}
+
+func marketTestEntry() market.Entry {
+	return market.Entry{
+		ID:          "dev.example.nspark-playground",
+		Name:        "NSpark 插件测试台",
+		Description: "用于验证市场列表",
+		Repository:  "nspark-app/plugins",
+		Release:     market.Release{Tag: "v0.1.3", Asset: "nspark-plugin-example.nspark"},
+		Version:     "0.1.3",
+		Platforms:   []string{"windows"},
+		Permissions: []string{"clipboard.read"},
+		UpdatedAt:   "2026-12-09T12:01:31Z",
+	}
+}
+
+// TestPluginMarketListAndInstall 验证市场页展示来源、缓存时间、能力摘要并提交所选条目。
+func TestPluginMarketListAndInstall(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	select {
+	case <-h.refresh:
+	default:
+		t.Fatal("打开市场页未请求刷新目录")
+	}
+	entry := marketTestEntry()
+	h.publish(t, MarketState{
+		Entries:   []market.Entry{entry},
+		FetchedAt: "2026-12-09T12:00:00Z",
+		Cached:    true,
+	})
+	if !h.surface.Exists("id:plugin-market-entry-" + entry.ID) {
+		t.Fatal("市场页缺少目录条目")
+	}
+	visible := strings.Join(h.surface.Texts(), "\n")
+	for _, want := range []string{"官方", "v0.1.3", "能力：clipboard.read", "来自缓存"} {
+		if !strings.Contains(visible, want) {
+			t.Fatalf("市场页缺少 %q；可见文本：%q", want, visible)
+		}
+	}
+	if !h.surface.Enabled("id:plugin-market-install-" + entry.ID) {
+		t.Fatal("空闲状态下的安装按钮不可用")
+	}
+	h.surface.Press("id:plugin-market-install-" + entry.ID)
+	select {
+	case got := <-h.installs:
+		if got.ID != entry.ID || got.Version != entry.Version {
+			t.Fatalf("安装请求 = %+v，期望 %+v", got, entry)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("市场页未提交安装请求")
+	}
+
+	h.surface.Press("id:plugin-market-back")
+	h.surface.WaitFor("id:plugin-list", time.Second)
+	if h.surface.Exists("id:plugin-market") {
+		t.Fatal("返回插件列表后市场页仍存在")
+	}
+}
+
+// TestPluginMarketInstalledAndErrors 验证同版条目不可重复安装，错误使用固定文案。
+func TestPluginMarketInstalledAndErrors(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	entry := marketTestEntry()
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+
+	record := catalog.Record{Manifest: manifest.Manifest{ID: entry.ID, Name: entry.Name, Version: entry.Version}}
+	h.app.Post(func() {
+		h.pluginState.Set(&installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
+	})
+	h.app.Settle()
+	if h.surface.Enabled("id:plugin-market-install-" + entry.ID) {
+		t.Fatal("已安装同版条目仍可重复安装")
+	}
+	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "已安装") {
+		t.Fatalf("已安装条目缺少状态文案：%q", visible)
+	}
+
+	h.publish(t, MarketState{
+		Entries:   []market.Entry{entry},
+		FetchedAt: "2026-12-09T12:00:00Z",
+		Cached:    true,
+		Error:     "无法连接插件目录，已显示上次缓存",
+	})
+	if !h.surface.Exists("text:/无法连接插件目录，已显示上次缓存/") {
+		t.Fatal("市场页缺少离线缓存提示")
+	}
+	if !h.surface.Exists("text:/来自缓存，可能不是最新/") {
+		t.Fatal("市场页缺少缓存时间说明")
+	}
+}
+
+// TestPluginMarketRefreshDisabledWhileLoading 验证刷新期间按钮不可重复提交。
+func TestPluginMarketRefreshDisabledWhileLoading(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	h.publish(t, MarketState{Loading: true})
+	if h.surface.Enabled("id:plugin-market-refresh") {
+		t.Fatal("加载中仍可重复刷新")
+	}
+	if !h.surface.Exists("text:/正在获取插件目录/") {
+		t.Fatal("加载中缺少进度提示")
+	}
+}

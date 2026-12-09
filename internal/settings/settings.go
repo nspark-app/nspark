@@ -254,7 +254,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		})
 		saveErr := core.NewSignal(view, "")
 		riskOpen := core.NewSignal(view, false)
-		// 详情选择可显式跨 Tree 重挂；菜单与风险确认仍属于当前可见正文。
+		// 详情选择与市场页可显式跨 Tree 重挂；菜单与风险确认仍属于当前可见正文。
 		page := settings.Page
 		if page == nil {
 			page = NewPageState(view)
@@ -264,11 +264,16 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			settingsOpen:  core.NewSignal(view, false),
 			uninstallOpen: core.NewSignal(view, false),
 		}
+		marketOpen := page.marketOpen
 		if settings.Back != nil {
 			// 顶栏每次重挂都会重新登记返回，必须主动转交内层导航而非依赖登记先后。
 			settings.Back.Set(func() bool {
 				if section.Get() != SectionPlugins || settings.Plugins.State == nil {
 					return false
+				}
+				if settings.Market.State != nil && marketOpen.Get() {
+					marketOpen.Set(false)
+					return true
 				}
 				state := settings.Plugins.State()
 				if _, ok := detail.record(state); !ok || !pluginDetailVisible(state) {
@@ -297,7 +302,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 
 		return core.Dynamic(func(inner *core.Scope) core.Node {
 			return settingsView(
-				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail,
+				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, marketOpen,
 			)
 		})
 	}
@@ -419,7 +424,7 @@ func (colors settingsTheme) popupStyle() core.Style {
 // 稳定 Scope 另行传入，供文件选择器等长生命周期操作使用。
 func settingsView(view, cx, window *core.Scope, settings Options,
 	section, selected, materialSelected, saveErr *core.Signal[string],
-	riskOpen *core.Signal[bool], detail *pluginDetailState,
+	riskOpen *core.Signal[bool], detail *pluginDetailState, marketOpen *core.Signal[bool],
 ) core.Node {
 	colors := settingsColorsFor(view.Env().Dark())
 	colors.view = view
@@ -436,7 +441,7 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 			return generalSettingsPage(scope, settings, colors)
 		})
 	case SectionPlugins:
-		content = pluginSettingsPage(window, settings, colors, riskOpen, detail)
+		content = pluginSettingsPage(window, settings, colors, riskOpen, detail, marketOpen)
 	default:
 		content = appearanceSettingsPage(
 			view, cx, colors, selected, materialSelected, saveErr, settings,

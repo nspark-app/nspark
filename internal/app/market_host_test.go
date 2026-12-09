@@ -1,0 +1,192 @@
+package app
+
+import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/market"
+)
+
+// marketTestCatalog 是一份通过市场校验的最小官方目录。
+const marketTestCatalog = `{
+	"formatVersion": 1,
+	"plugins": [{
+		"id": "dev.example.nspark-playground",
+		"name": "NSpark 插件测试台",
+		"repository": "nspark-app/plugins",
+		"release": {"tag": "v0.1.3", "asset": "nspark-plugin-example.nspark"},
+		"version": "0.1.3",
+		"platforms": ["windows"],
+		"updatedAt": "2026-12-09T12:01:31Z"
+	}]
+}`
+
+// marketTestAssetPath 是目录条目对应的 Release 资产路径。
+const marketTestAssetPath = "/nspark-app/plugins/releases/download/v0.1.3/nspark-plugin-example.nspark"
+
+// startMarketSessionTest 在应用图中创建市场会话，目录与资产都由本地服务器提供。
+func startMarketSessionTest(t *testing.T, catalog, asset []byte,
+	prepare func(string) error,
+) (*nsgotest.App, *marketSession, *core.Signal[string]) {
+	t.Helper()
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/catalog.json":
+			writer.Write(catalog)
+		case marketTestAssetPath:
+			writer.Write(asset)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	t.Cleanup(server.Close)
+
+	var session *marketSession
+	var notice *core.Signal[string]
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		notice = core.NewSignal(cx, "")
+		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", server.URL, prepare, notice)
+	}, testDesktopEnvironment())
+
+	return app, session, notice
+}
+
+// marketSessionState 在图线程读取当前市场状态快照。
+func marketSessionState(t *testing.T, app *nsgotest.App, session *marketSession) marketSnapshot {
+	t.Helper()
+	var state marketSnapshot
+	app.Post(func() {
+		current := session.state.Get()
+		state.entries = len(current.Entries)
+		state.installing = current.Installing
+		state.err = current.Error
+		state.fetchedAt = current.FetchedAt
+	})
+	app.Settle()
+
+	return state
+}
+
+// marketSnapshot 是测试侧的最小只读拷贝，避免持有信号内部指针。
+type marketSnapshot struct {
+	entries    int
+	installing string
+	err        string
+	fetchedAt  string
+}
+
+func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
+	payload := []byte("fake-nspark-package")
+	var preparedMu sync.Mutex
+	var preparedPayload string
+	var prepared bool
+	app, session, notice := startMarketSessionTest(t, []byte(marketTestCatalog), payload, func(path string) error {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		preparedMu.Lock()
+		preparedPayload, prepared = string(data), true
+		preparedMu.Unlock()
+
+		return nil
+	})
+	app.Post(session.refresh)
+	app.WaitUntil(3*time.Second, func() bool {
+		return marketSessionState(t, app, session).entries == 1
+	})
+	state := marketSessionState(t, app, session)
+	if state.fetchedAt == "" || state.err != "" {
+		t.Fatalf("刷新后状态 = %+v", state)
+	}
+
+	app.Post(func() { session.install(session.state.Get().Entries[0]) })
+	// headless 引擎需要测试继续驱动应用，后台下载协程才会推进。
+	app.WaitUntil(3*time.Second, func() bool {
+		preparedMu.Lock()
+		defer preparedMu.Unlock()
+
+		return prepared
+	})
+	preparedMu.Lock()
+	got := preparedPayload
+	preparedMu.Unlock()
+	if got != string(payload) {
+		t.Fatalf("安装器收到 %q，期望 %q", got, payload)
+	}
+	app.WaitUntil(3*time.Second, func() bool {
+		return marketSessionState(t, app, session).installing == ""
+	})
+	var noticeText string
+	app.Post(func() { noticeText = notice.Get() })
+	app.Settle()
+	if noticeText != "" {
+		t.Fatalf("成功的下载流程写入了插件提示：%q", noticeText)
+	}
+}
+
+func TestMarketSessionReportsDownloadFailure(t *testing.T) {
+	app, session, _ := startMarketSessionTest(t, []byte(marketTestCatalog), []byte("payload"),
+		func(string) error { return nil })
+	// 服务器不提供资产路径，下载应失败并保留固定中文提示。
+	app.Post(session.refresh)
+	app.WaitUntil(3*time.Second, func() bool {
+		return marketSessionState(t, app, session).entries == 1
+	})
+	app.Post(func() {
+		entry := session.state.Get().Entries[0]
+		entry.Release.Tag = "v9.9.9"
+		session.install(entry)
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		state := marketSessionState(t, app, session)
+		return state.installing == "" && state.err != ""
+	})
+	if state := marketSessionState(t, app, session); state.err != marketMessageDownloadFailed {
+		t.Fatalf("下载失败提示 = %q，期望 %q", state.err, marketMessageDownloadFailed)
+	}
+}
+
+// TestMarketSnapshotState 覆盖缓存与错误文案映射。
+func TestMarketSnapshotState(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		snapshot   market.Snapshot
+		err        error
+		wantCached bool
+		wantError  string
+	}{
+		{name: "刷新成功", snapshot: market.Snapshot{FetchedAt: "2026-12-09T12:00:00Z"}},
+		{
+			name:       "网络失败回退缓存",
+			snapshot:   market.Snapshot{FetchedAt: "2026-12-09T12:00:00Z"},
+			err:        market.ErrFetch,
+			wantCached: true,
+			wantError:  marketMessageOfflineCached,
+		},
+		{
+			name:       "目录损坏回退缓存",
+			snapshot:   market.Snapshot{FetchedAt: "2026-12-09T12:00:00Z"},
+			err:        market.ErrInvalidCatalog,
+			wantCached: true,
+			wantError:  marketMessageInvalidCached,
+		},
+		{name: "无缓存网络失败", err: market.ErrFetch, wantError: marketMessageOffline},
+		{name: "无缓存目录损坏", err: market.ErrInvalidCatalog, wantError: marketMessageInvalidCatalog},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			state := marketSnapshotState(tc.snapshot, tc.err)
+			if state.Cached != tc.wantCached || state.Error != tc.wantError || len(state.Entries) != 0 {
+				t.Fatalf("state = %+v, want cached=%v error=%q", state, tc.wantCached, tc.wantError)
+			}
+		})
+	}
+}

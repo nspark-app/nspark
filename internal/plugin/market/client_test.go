@@ -25,6 +25,12 @@ func testEntry() Entry {
 	}
 }
 
+func TestDefaultCatalogURLUsesHTTPS(t *testing.T) {
+	if err := validateEndpoint(DefaultCatalogURL); err != nil {
+		t.Fatalf("DefaultCatalogURL invalid: %v", err)
+	}
+}
+
 func TestRefreshFetchesAndCaches(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
 		if request.URL.Path != "/catalog.json" {

@@ -7,6 +7,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
 // BackHandler 让主面板的 Escape 路由查询设置正文当前的内层导航。
@@ -84,6 +85,37 @@ type InstallViewOptions struct {
 	Uninstall func(catalog.Record)
 }
 
+// MarketState 是官方插件市场页的只读展示快照。
+//
+// 它不包含下载路径、缓存文件或安装资源；Installing 是被下载条目的插件 ID。
+type MarketState struct {
+	Entries    []market.Entry
+	FetchedAt  string
+	Loading    bool
+	Cached     bool
+	Error      string
+	Installing string
+}
+
+// Clone 深复制条目切片，页面不会持有后台快照的共享底层数组。
+func (state MarketState) Clone() MarketState {
+	entries := make([]market.Entry, len(state.Entries))
+	for index, entry := range state.Entries {
+		entries[index] = entry.Clone()
+	}
+	state.Entries = entries
+
+	return state
+}
+
+// MarketViewOptions 传递官方目录快照与用户动作；nil State 表示市场未接线。
+// Refresh 由宿主在后台拉取目录，Install 只接收用户明确选择的条目。
+type MarketViewOptions struct {
+	State   func() MarketState
+	Refresh func()
+	Install func(market.Entry)
+}
+
 // Options 由应用注入分组信号和安装动作；本包不反向依赖应用组合层。
 // Section 属于应用作用域时，文件接收入口可切换已展示的设置分组。
 type Options struct {
@@ -92,6 +124,7 @@ type Options struct {
 	LaunchAtLogin  LaunchAtLoginOptions
 	PluginRecovery PluginRecoveryOptions
 	Plugins        InstallViewOptions
+	Market         MarketViewOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
 	// OnDispose 由宿主管理视图转移及唯一设置会话的结束；nil 沿用销毁即取消。

@@ -21,8 +21,9 @@ func initialWindowMaterial(cx *core.Scope) desktop.WindowMaterial {
 }
 
 // bindWindowMaterial 在窗口内容的稳定作用域同步应用私有外观设置。
-// plainTransparent 仅供启动器：普通状态保留透明卡片，分离后使用有框外壳。
-// 材质只改变底材，不切换窗口装饰；实际材质由 NSGo 环境报告。
+// plainTransparent 仅供使用软件阴影的透明卡片；Windows 启动器与独立窗始终有框，
+// 正文铺满客户区，圆角和阴影交给系统。材质只改变底材，不切换窗口装饰。
+// 实际材质由 NSGo 环境报告，不以保存值冒充系统已成功应用。
 func bindWindowMaterial(view *core.Scope, plainTransparent func() bool) {
 	// Effect 延迟到外层批次结束；先同步排入用户材质，避免同批次的 Focus
 	// 先显示创建时预备的云母。Untracked 不让初始化订阅 KV 后重挂正文。

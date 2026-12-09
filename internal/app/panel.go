@@ -222,22 +222,27 @@ const (
 	launcherFocusGrace = 750 * time.Millisecond
 )
 
-// openLauncherPanel 使用隐藏标题栏、不占任务栏的透明普通窗口承载启动器。
-// 与 panel 不同，普通窗口可以在分离插件时原地去掉任务栏限制并保留同一
-// 视图树；尺寸由视觉卡片布局回传后显式设置。
+// openLauncherPanel 使用隐藏标题栏、不占任务栏的普通窗口承载启动器。
+// Windows 始终使用满客户区布局与 DWM 圆角、阴影，避免整窗材质露在卡片留白中；
+// 其它平台保留透明卡片。窗口形态不随材质变化，分离也不替换视图树。
 func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mainPanel {
+	transparent := cx.Env().OS() != core.OSWindows
+	width, height := launcher.PanelWidth, launcher.PanelMaxHeight
+	if transparent {
+		width, height = launcher.PanelOuterWidth, launcher.PanelOuterMaxHeight
+	}
 	panel := &mainPanel{owner: cx, detached: core.NewSignal(cx, false)}
 	panel.Window = desktop.OpenWindow(cx, desktop.WindowOptions{
 		Title: appName,
-		Width: launcher.PanelOuterWidth, Height: launcher.PanelOuterMaxHeight,
-		Hidden: true, Transparent: true, NoShadow: true, SkipTaskbar: true,
+		Width: width, Height: height,
+		Hidden: true, Transparent: transparent, NoShadow: transparent, SkipTaskbar: true,
 		Material: initialWindowMaterial(cx),
 		TitleBar: desktop.TitleBarHidden, PointerEvents: desktop.WindowPointerPainted,
 		Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(view *core.Scope) core.Node {
 		panel.view = view
 		panel.cardSize = core.NewSignal(view, core.Size{})
-		bindWindowMaterial(view, func() bool { return !panel.detached.Get() })
+		bindWindowMaterial(view, func() bool { return transparent && !panel.detached.Get() })
 		// 原生外框、DPI 或透明状态可先于/晚于卡片布局报告；独立绑定重试适配，
 		// 不把环境变化放进正文 Dynamic，也不依赖卡片恰好发生第二次 OnLayout。
 		view.Effect(func() {
@@ -303,8 +308,7 @@ func (p *mainPanel) detachChrome(title string) {
 	p.stopFocusWatch()
 	p.shown = true
 	p.detached.Set(true)
-	// Windows 透明窗口没有非客户区边框、阴影和标题栏按钮；必须先恢复
-	// framed 模式，再启用原生装饰。仅取消 NoShadow 不会让透明窗口长出阴影。
+	// 独立窗口统一使用原生外壳；兼容透明卡片路径，并恢复系统阴影与指针命中。
 	desktop.SetWindowTransparent(p.view, false)
 	desktop.SetWindowShadow(p.view, true)
 	desktop.SetWindowPointerEvents(p.view, desktop.WindowPointerAuto)

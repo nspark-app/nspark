@@ -31,8 +31,8 @@ func TestEmbeddedPluginFitsSmallWorkArea(t *testing.T) {
 	surface.Type("id:fake-plugin", "小工作区保留状态")
 	inputID := surface.Find("id:fake-plugin").ID
 	card := surface.Find("id:launcher-panel")
-	if card.Bounds().Size != (core.Size{Width: 564, Height: 344}) {
-		t.Fatalf("透明卡片没有适配工作区与阴影：%+v", card.Bounds())
+	if card.Bounds() != area {
+		t.Fatalf("Windows 卡片未铺满工作区内的客户区：%+v", card.Bounds())
 	}
 	var saveErr error
 	h.app.Post(func() { saveErr = settingsview.SaveWindowMaterial(h.host.cx, desktop.WindowMaterialMica) })

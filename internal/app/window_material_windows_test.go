@@ -18,8 +18,8 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
-// TestNativeMaterialCardPointerRegion 让 Windows 在真实指针位置执行 painted 命中：
-// 透明卡片空白区必须接收指针，卡片外的阴影留白必须穿透。保存并恢复光标，
+// TestNativeMaterialCardPointerRegion 验证 framed 窗口以原生客户区接收指针，
+// 不再依赖透明卡片的 Painted 命中或客户区外的软件阴影留白。保存并恢复光标，
 // 不向桌面或其它应用发送点击；控件点击另由 NSGo 脚本输入验证。
 func TestNativeMaterialCardPointerRegion(t *testing.T) {
 	if nsgotest.Target() != "windows" || os.Getenv("NSGO_LIVE_POINTER") != "1" {
@@ -37,7 +37,7 @@ func TestNativeMaterialCardPointerRegion(t *testing.T) {
 		}},
 	})
 	inst := h.host.current
-	// 这里只测试指针区域；物理光标移入阴影不应让前台轮询结束测试窗口。
+	// 这里只测试客户区指针路由；停止前台轮询避免光标移动影响测试窗口生命周期。
 	h.app.Post(inst.panel.stopFocusWatch)
 	h.app.Settle()
 	var handle desktop.NativeHandle
@@ -61,7 +61,7 @@ func TestNativeMaterialCardPointerRegion(t *testing.T) {
 			t.Errorf("恢复光标位置：%v", err)
 		}
 	})
-	move := func(at core.Point, passThrough bool) {
+	move := func(at core.Point) {
 		t.Helper()
 		var ratio float32
 		h.app.Post(func() { ratio = inst.panel.view.Env().PixelRatio() })
@@ -76,16 +76,11 @@ func TestNativeMaterialCardPointerRegion(t *testing.T) {
 		if result, _, err := setCursorPos.Call(uintptr(point.X), uintptr(point.Y)); result == 0 {
 			t.Fatalf("移动光标到隔离测试窗口：%v", err)
 		}
-		const (
-			gwlExStyle      = ^uintptr(19) // GWL_EXSTYLE = -20
-			wsExLayered     = 0x00080000
-			wsExTransparent = 0x00000020
-		)
-		// 普通窗口的 painted 定时器使用真实系统光标；查询实际外扩样式，
-		// 不是由 Surface.PressAt 绕过系统路由后推断空白区是否穿透。
+		// 查询实际扩展样式，确认 framed 窗口没有透明/分层输入路由。
+		const gwlExStyle = ^uintptr(19) // GWL_EXSTYLE = -20
 		surface.WaitUntil(2*time.Second, func() bool {
 			style, _, _ := getWindowLongPtr.Call(handle.Handle, gwlExStyle)
-			return style&wsExLayered != 0 && (style&wsExTransparent != 0) == passThrough
+			return style&0x00080000 == 0 && style&0x00000020 == 0
 		})
 	}
 	for _, material := range []desktop.WindowMaterial{
@@ -105,12 +100,14 @@ func TestNativeMaterialCardPointerRegion(t *testing.T) {
 			return current == material
 		})
 		card := surface.Find("id:launcher-panel").Bounds()
-		shadow := core.Point{X: launcher.PanelShadowInset / 2, Y: card.Origin.Y + card.Size.Height/2}
-		blank := core.Point{X: card.Origin.X + card.Size.Width - 16, Y: card.Origin.Y + launcher.HeaderHeight + 100}
-		// 先确认外部可穿透，再移入卡片，避免上一位置的样式造成假阳性。
-		move(shadow, true)
-		move(blank, false)
-		t.Logf("材质 %v：卡片空白区接收指针，阴影留白穿透", material)
+		inside := core.Point{X: card.Origin.X + card.Size.Width - 16, Y: card.Origin.Y + launcher.HeaderHeight + 100}
+		// 正式启动器始终 framed + Auto：窗口内接收原生指针，阴影在 HWND 客户区外。
+		move(inside)
+		style, _, _ := getWindowLongPtr.Call(handle.Handle, ^uintptr(19))
+		if style&0x00080000 != 0 || style&0x00000020 != 0 {
+			t.Fatalf("材质 %v：framed 窗口不应设置 layered/transparent 输入样式：%#x", material, style)
+		}
+		t.Logf("材质 %v：framed 客户区由原生窗口接收指针", material)
 		before := presses.Load()
 		surface.Press("id:pointer-control")
 		if presses.Load() != before+1 {
@@ -126,8 +123,89 @@ func TestNativeMaterialCardPointerRegion(t *testing.T) {
 		if panel.Props.FocusStop(panel.Events) {
 			t.Fatal("卡片的命中监听不应新增键盘焦点停靠点")
 		}
-		move(shadow, true)
 		requireNotClosed(t, session)
+	}
+}
+
+// TestNativeEmbeddedMaterialHasNoOuterBand 覆盖内嵌设置的实际材质边界。
+// 正文必须铺满客户区，圆角与阴影由 DWM 提供；不能靠关闭材质消除外圈。
+func TestNativeEmbeddedMaterialHasNoOuterBand(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生材质与窗口边界")
+	}
+	h := startDetachHarness(t, nsgotest.Environment(core.Environment{ReduceMotion: true}))
+	inst := h.host.current
+	h.app.Post(func() {
+		// 视觉专项不以测试桌面的前台授权为前提，不替代失焦专项。
+		inst.panel.stopFocusWatch()
+		h.host.showSettings()
+	})
+	h.app.Settle()
+	surface := windowSurfaces(h.app)[0]
+	surface.WaitFor("id:app-settings-window-material", 3*time.Second)
+	windowID := surface.Config().ID
+	var baseline core.WindowFrame
+	var native desktop.NativeHandle
+	for _, tc := range []struct {
+		name     string
+		material desktop.WindowMaterial
+	}{
+		{name: "default", material: desktop.WindowMaterialNone},
+		{name: "mica", material: desktop.WindowMaterialMica},
+		{name: "acrylic", material: desktop.WindowMaterialAcrylic},
+		{name: "mica-alt", material: desktop.WindowMaterialTabbed},
+	} {
+		var saveErr error
+		h.app.Post(func() { saveErr = settingsview.SaveWindowMaterial(h.host.cx, tc.material) })
+		h.app.Settle()
+		if saveErr != nil {
+			t.Fatal(saveErr)
+		}
+		var client core.Size
+		var handle desktop.NativeHandle
+		var nativeOK bool
+		surface.WaitUntil(3*time.Second, func() bool {
+			var material desktop.WindowMaterial
+			h.app.Post(func() {
+				client = inst.panel.view.Env().Window()
+				material = inst.panel.view.Env().WindowMaterial()
+				handle, nativeOK = desktop.NativeWindow(inst.panel.view)
+			})
+			h.app.Settle()
+			return material == tc.material && client.Width > 0 && client.Height > 0 && nativeOK
+		})
+		state := surface.WindowState()
+		card := surface.Find("id:launcher-panel").Bounds()
+		surface.Screenshot("material/boundary-settings-" + tc.name)
+		t.Logf("%s：外框=%+v，客户区=%+v，正文卡片=%+v", tc.name, state.Frame, client, card)
+		// 直接约束导致矩形外圈的空白区域，而非仅检查材质枚举或输入命中。
+		if absPoints(card.Origin.X, 0) > 1 || absPoints(card.Origin.Y, 0) > 1 ||
+			absPoints(card.Size.Width, client.Width) > 1 || absPoints(card.Size.Height, client.Height) > 1 {
+			t.Errorf("%s：卡片外仍有材质留白：卡片=%+v，客户区=%+v", tc.name, card, client)
+		}
+		if tc.name == "default" {
+			baseline, native = state.Frame, handle
+		} else if handle != native || surface.Config().ID != windowID ||
+			absPoints(state.Frame.X, baseline.X) > 1 || absPoints(state.Frame.Y, baseline.Y) > 1 ||
+			absPoints(state.Frame.Width, baseline.Width) > 1 || absPoints(state.Frame.Height, baseline.Height) > 1 {
+			t.Errorf("%s：材质切换改变原窗口或几何：之前=%+v，现在=%+v", tc.name, baseline, state.Frame)
+		}
+		var enabled, corners uint32
+		for _, attribute := range []struct {
+			id    uint32
+			value *uint32
+		}{
+			{id: windows.DWMWA_NCRENDERING_ENABLED, value: &enabled},
+			{id: windows.DWMWA_WINDOW_CORNER_PREFERENCE, value: &corners},
+		} {
+			if err := windows.DwmGetWindowAttribute(windows.HWND(handle.Handle), attribute.id,
+				unsafe.Pointer(attribute.value), uint32(unsafe.Sizeof(*attribute.value))); err != nil {
+				t.Fatalf("读取 DWM 窗口边界：%v", err)
+			}
+		}
+		if enabled == 0 || corners != 2 {
+			t.Errorf("%s：窗口没有系统圆角与阴影所需的原生外壳：rendering=%d corners=%d", tc.name, enabled, corners)
+		}
 	}
 }
 

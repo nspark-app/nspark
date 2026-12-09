@@ -49,7 +49,7 @@ func TestMainPanelWindowPositioning(t *testing.T) {
 
 	near := func(a, b core.Points) bool { return math.Abs(float64(a-b)) <= 1 }
 	// 首次显示：卡片布局后设置窗口尺寸并在工作区内居中，不登记 panel 锚点。
-	baseHeight := launcher.HeaderHeight + 2*launcher.PanelShadowInset
+	baseHeight := launcher.HeaderHeight
 	var first *nsgotest.WindowRequest
 	for i := range app.Window {
 		switch request := &app.Window[i]; request.Action {
@@ -62,17 +62,17 @@ func TestMainPanelWindowPositioning(t *testing.T) {
 	if first == nil {
 		t.Fatal("首次布局没有设置窗口尺寸")
 	}
-	centerX := area.Origin.X + (area.Size.Width-launcher.PanelOuterWidth)/2
+	centerX := area.Origin.X + (area.Size.Width-launcher.PanelWidth)/2
 	centerY := area.Origin.Y + (area.Size.Height-baseHeight)/2
-	if first.Frame.Width != launcher.PanelOuterWidth || !near(first.Frame.Height, baseHeight) ||
+	if first.Frame.Width != launcher.PanelWidth || !near(first.Frame.Height, baseHeight) ||
 		!near(first.Frame.X, centerX) || !near(first.Frame.Y, centerY) {
-		t.Fatalf("首次显示 Frame = %+v，期望居中的 %v×%v", first.Frame, launcher.PanelOuterWidth, baseHeight)
+		t.Fatalf("首次显示 Frame = %+v，期望居中的 %v×%v", first.Frame, launcher.PanelWidth, baseHeight)
 	}
 
 	// 平台发布拖动结果后，后续布局不再改写可见窗口位置。
 	target := core.WindowFrame{
 		X: area.Origin.X + 200, Y: area.Origin.Y + 120,
-		Width: launcher.PanelOuterWidth, Height: baseHeight, Move: true,
+		Width: launcher.PanelWidth, Height: baseHeight, Move: true,
 	}
 	start := len(app.Window)
 	app.SetWindowEnvironment("", func(env *core.Environment) { env.WindowFrame = target })
@@ -159,7 +159,11 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 	id := panel.Config().ID
 
 	workArea := make(chan core.Bounds, 1)
-	panel.Post(func() { workArea <- view.Env().Display().VisibleFrame })
+	var insets core.Size
+	panel.Post(func() {
+		workArea <- view.Env().Display().VisibleFrame
+		insets = launcher.WindowInsets(view)
+	})
 	panel.Settle()
 	var area core.Bounds
 	select {
@@ -167,8 +171,9 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 	default:
 		t.Fatal("未能读取主面板的显示器工作区")
 	}
-	settingsHeight := settingsview.Height + launcher.HeaderHeight + 2*launcher.PanelShadowInset
-	if area.Size.Width < launcher.PanelOuterWidth || area.Size.Height < settingsHeight+20 {
+	clientSettingsHeight := settingsview.Height + launcher.HeaderHeight
+	settingsHeight := clientSettingsHeight + insets.Height
+	if area.Size.Width < launcher.PanelWidth+insets.Width || area.Size.Height < settingsHeight+20 {
 		t.Skipf("工作区 %v 不足以验证设置设计尺寸和原点保持", area)
 	}
 	near := func(a, b core.Points) bool { return math.Abs(float64(a-b)) <= float64(tolerance) }
@@ -214,8 +219,12 @@ func TestNativeSettingsPanelResizesInPlaceAndStaysInWorkArea(t *testing.T) {
 				frame.Y+frame.Height <= area.Origin.Y+area.Size.Height+tolerance
 		})
 		after := panel.WindowState().Frame
-		if !near(after.Width, before.Width) || !near(after.Width, launcher.PanelOuterWidth) || !near(after.X, before.X) {
+		card := panel.Find("id:launcher-panel").Bounds()
+		if !near(after.Width, before.Width) || !near(after.Width, launcher.PanelWidth+insets.Width) || !near(after.X, before.X) {
 			t.Fatalf("设置模式改变了主面板宽度或横坐标：之前 %+v，之后 %+v", before, after)
+		}
+		if card.Origin != (core.Point{}) || !near(card.Size.Width, launcher.PanelWidth) || !near(card.Size.Height, clientSettingsHeight) {
+			t.Fatalf("设置正文未铺满设计客户区：%+v", card)
 		}
 		if stage.keepOrigin && !near(after.Y, before.Y) {
 			t.Fatalf("工作区足够时设置模式改变了原点：之前 %+v，之后 %+v", before, after)

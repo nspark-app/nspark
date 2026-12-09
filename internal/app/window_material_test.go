@@ -11,7 +11,6 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
-	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -47,10 +46,10 @@ func TestInitialWindowMaterial(t *testing.T) {
 			if initial == desktop.WindowMaterialNone {
 				initial = desktop.WindowMaterialMica
 			}
-			if !config.Hidden || config.Material != initial {
-				t.Fatalf("窗口应隐藏完成合成准备：%+v", config)
+			if !config.Hidden || config.Material != initial || config.Transparent || config.NoShadow {
+				t.Fatalf("Windows 窗口应隐藏完成合成准备并保留原生外壳：%+v", config)
 			}
-			assertMaterialCommands(t, app.Window, tc.material, true)
+			assertMaterialCommands(t, app.Window, tc.material, false)
 			for _, request := range app.Window {
 				if request.Action == nsgotest.WindowShow || request.Action == nsgotest.WindowOrderFront {
 					t.Fatalf("初始化材质不应提前显示窗口：%+v", request)
@@ -149,28 +148,24 @@ func TestWindowMaterialUpdatesStablePluginBody(t *testing.T) {
 			// Headless 不执行 DWM；报告实际底材时，窗口装饰始终不随选择变化。
 			h.app.SetWindowEnvironment("", func(env *core.Environment) {
 				env.WindowMaterial = material
-				env.WindowTransparent = !detached
 			})
 			if !detached {
 				root, card := surface.Find("id:launcher-surface").Bounds(), surface.Find("id:launcher-panel").Bounds()
-				wantOrigin := core.Point{X: root.Origin.X + launcher.PanelShadowInset, Y: root.Origin.Y + launcher.PanelShadowInset}
-				if card.Origin != wantOrigin {
-					t.Fatalf("切换材质不应改变透明卡片留白：root=%+v card=%+v", root, card)
+				if card != root || desktop.Transparent(h.host.current.panel.view) {
+					t.Fatalf("Windows 正文应铺满原有客户区：root=%+v card=%+v", root, card)
 				}
-				// 所选材质不可用时仍保留透明窗口；由卡片背景回退，不改窗口装饰。
+				// 所选材质不可用时仅回退卡片背景，不切换透明窗口或引入留白。
 				if material != desktop.WindowMaterialNone {
 					h.app.SetWindowEnvironment("", func(env *core.Environment) {
 						env.WindowMaterial = desktop.WindowMaterialNone
-						env.WindowTransparent = true
 					})
 					card = surface.Find("id:launcher-panel").Bounds()
-					if card.Origin != wantOrigin ||
+					if card != root || desktop.Transparent(h.host.current.panel.view) ||
 						surface.Find("id:launcher-panel").Style.Background != core.RGB(0xFCFCFC) {
-						t.Fatal("材质不可用时未保留透明卡片并恢复中性底色")
+						t.Fatal("材质不可用时未保留满客户区正文并恢复中性底色")
 					}
 					h.app.SetWindowEnvironment("", func(env *core.Environment) {
 						env.WindowMaterial = material
-						env.WindowTransparent = true
 					})
 				}
 			}
@@ -191,7 +186,7 @@ func TestWindowMaterialUpdatesStablePluginBody(t *testing.T) {
 				}
 			}
 			field := surface.Find("id:fake-plugin")
-			if field.ID != id || field.Text != "材质变化保留输入" || surface.Config().ID != windowID {
+			if field.ID != id || field.Text != "材质变化保留输入" || !field.Focused || surface.Config().ID != windowID {
 				t.Fatal("材质变化替换了窗口、重挂了插件正文或清空输入")
 			}
 			requireNotClosed(t, session)
@@ -273,15 +268,15 @@ func TestWindowMaterialSwitchKeepsLauncherGeometry(t *testing.T) {
 	h := startDetachHarness(t)
 	surface := windowSurfaces(h.app)[0]
 	initial := surface.Find("id:launcher-panel").Bounds()
-	if initial.Size.Width <= 0 || initial.Size.Height <= 0 {
+	if initial.Origin != (core.Point{}) || initial.Size.Width <= 0 || initial.Size.Height <= 0 {
 		t.Fatalf("启动器初始卡片尺寸无效：%+v", initial)
 	}
 	windowID := surface.Config().ID
 	var initiallyTransparent bool
 	h.app.Post(func() { initiallyTransparent = desktop.Transparent(h.host.current.panel.view) })
 	h.app.Settle()
-	if !initiallyTransparent {
-		t.Fatal("普通启动器初始状态应为透明卡片窗口")
+	if initiallyTransparent {
+		t.Fatal("Windows 启动器初始状态应使用原生外壳")
 	}
 
 	for _, material := range []desktop.WindowMaterial{
@@ -297,12 +292,11 @@ func TestWindowMaterialSwitchKeepsLauncherGeometry(t *testing.T) {
 		}
 		h.app.SetWindowEnvironment("", func(env *core.Environment) {
 			env.WindowMaterial = material
-			env.WindowTransparent = true
 		})
 		h.app.Settle()
 
 		card := surface.Find("id:launcher-panel").Bounds()
-		if card.Size != initial.Size || !desktop.Transparent(h.host.current.panel.view) || surface.Config().ID != windowID {
+		if card.Origin != initial.Origin || card.Size != initial.Size || desktop.Transparent(h.host.current.panel.view) || surface.Config().ID != windowID {
 			t.Fatalf("材质 %v 改变了启动器窗口/卡片：ID=%d（初始 %d），卡片=%+v（初始 %+v），透明=%v",
 				material, surface.Config().ID, windowID, card, initial, desktop.Transparent(h.host.current.panel.view))
 		}
@@ -310,8 +304,8 @@ func TestWindowMaterialSwitchKeepsLauncherGeometry(t *testing.T) {
 	}
 }
 
-// TestWindowMaterialUpdatesAllLiveWindows 验证材质只同步底材，不把启动器切换成有框窗口。
-// 独立窗口保持有框状态；所有窗口都保留原有窗口与正文模式。
+// TestWindowMaterialUpdatesAllLiveWindows 验证材质只同步底材；Windows 启动器与独立窗
+// 始终使用原生外壳，所有存活窗口都保留原有正文模式。
 func TestWindowMaterialUpdatesAllLiveWindows(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("透明状态模拟仅在无头模式断言")
@@ -347,8 +341,8 @@ func TestWindowMaterialUpdatesAllLiveWindows(t *testing.T) {
 			}
 		})
 		h.app.Settle()
-		if !searchTransparent || detachedTransparent {
-			t.Fatalf("材质 %v 不应切换窗口装饰：启动器透明=%v，独立窗口透明=%v", material, searchTransparent, detachedTransparent)
+		if searchTransparent || detachedTransparent {
+			t.Fatalf("Windows 启动器与独立窗都应保持原生外壳：材质=%v，启动器透明=%v，独立窗口透明=%v", material, searchTransparent, detachedTransparent)
 		}
 		if !search.Exists("id:launcher-query") || !detached.Exists("id:fake-plugin") {
 			t.Fatal("材质选择改变了存活窗口的正文模式")
@@ -421,7 +415,7 @@ func TestNativeWindowMaterialSwitchesWithoutRemount(t *testing.T) {
 		})
 		return got
 	}
-	initial := waitStable(desktop.WindowMaterialNone, true)
+	initial := waitStable(desktop.WindowMaterialNone, false)
 	if initial.id != windowID {
 		t.Fatalf("默认首次显示窗口 ID=%d，期望 %d：%+v", initial.id, windowID, initial)
 	}
@@ -429,7 +423,7 @@ func TestNativeWindowMaterialSwitchesWithoutRemount(t *testing.T) {
 		if detached {
 			h.detachWindow(t, surface, false)
 		}
-		baseline := waitStable(desktop.WindowMaterialNone, !detached)
+		baseline := waitStable(desktop.WindowMaterialNone, false)
 		for _, tc := range []struct {
 			name     string
 			material desktop.WindowMaterial
@@ -445,7 +439,7 @@ func TestNativeWindowMaterialSwitchesWithoutRemount(t *testing.T) {
 			if saveErr != nil {
 				t.Fatal(saveErr)
 			}
-			got := waitStable(tc.material, !detached)
+			got := waitStable(tc.material, false)
 			near := func(a, b core.Points) bool { return absPoints(a, b) <= 1 }
 			if got.id != baseline.id || got.native != baseline.native || got.ratio != baseline.ratio ||
 				!near(got.frame.X, baseline.frame.X) || !near(got.frame.Y, baseline.frame.Y) ||
@@ -453,7 +447,7 @@ func TestNativeWindowMaterialSwitchesWithoutRemount(t *testing.T) {
 				!near(got.client.Width, baseline.client.Width) || !near(got.client.Height, baseline.client.Height) {
 				t.Fatalf("材质 %v 改变原生窗口或几何：before=%+v after=%+v", tc.material, baseline, got)
 			}
-			if input := surface.Find("id:fake-plugin"); input.ID != inputID || input.Text != "原生材质保持输入" {
+			if input := surface.Find("id:fake-plugin"); input.ID != inputID || input.Text != "原生材质保持输入" || !input.Focused {
 				t.Fatal("实际材质切换重挂了插件正文或清空输入")
 			}
 			requireNotClosed(t, session)
@@ -522,7 +516,7 @@ func TestNativeEmbeddedMaterialFitsClientArea(t *testing.T) {
 				if tc.fallback {
 					want = desktop.WindowMaterialNone
 				}
-				ready := transparent && material == want && client.Width > 0 && client.Height > 0 && ratio > 0
+				ready := !transparent && material == want && client.Width > 0 && client.Height > 0 && ratio > 0
 				if !ready {
 					stable = 0
 					return false

@@ -17,8 +17,8 @@ const (
 	PanelWidth core.Points = 800
 	// PanelMaxHeight 是启动器视觉内容的最大高度；超过后结果区在内部滚动。
 	PanelMaxHeight core.Points = 520
-	// PanelShadowInset 是透明面板为内容描边和阴影预留的四周留白。
-	// 留白计入实际窗口尺寸，视觉卡片尺寸保持不变。
+	// PanelShadowInset 是使用软件阴影的透明卡片所需的四周留白。
+	// Windows 正式启动器使用系统阴影，不在客户区预留或显示这层空白。
 	PanelShadowInset core.Points = 28
 	// PanelOuterWidth 是视觉宽度加上两侧阴影留白后的实际窗口宽度。
 	PanelOuterWidth core.Points = PanelWidth + 2*PanelShadowInset

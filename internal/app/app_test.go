@@ -237,12 +237,14 @@ func TestNativeLauncherFitsContent(t *testing.T) {
 	panel := launcherPanel(t, a)
 	panel.WaitUntil(wait, func() bool { return panel.WindowState().Visible })
 	panel.Find("id:launcher-brand")
-	// 实际窗口比视觉内容多出四周阴影留白，断言需要区分两者。
-	chrome := 2 * launcher.PanelShadowInset
 	initial := panel.WindowState().Frame
-	if initial.Height <= chrome || initial.Height > chrome+52 {
-		t.Fatalf("首次打开只有搜索栏，原生高度却为 %v（阴影留白 %v）", initial.Height, chrome)
+	card := panel.Find("id:launcher-panel").Bounds()
+	if card.Origin != (core.Point{}) || card.Size.Width != launcher.PanelWidth ||
+		absPoints(card.Size.Height, launcher.HeaderHeight) > 1 || initial.Height < card.Size.Height {
+		t.Fatalf("首次打开应只有铺满客户区的搜索栏：外框=%+v，正文=%+v", initial, card)
 	}
+	// 系统阴影位于客户区外；仅以实测外框差值约束展开上限，不加入软件阴影留白。
+	chrome := initial.Height - card.Size.Height
 
 	panel.Type(query, "tool")
 	panel.Find(expand)
@@ -251,8 +253,8 @@ func TestNativeLauncherFitsContent(t *testing.T) {
 
 	panel.Press(expand)
 	panel.WaitUntil(wait, func() bool { return panel.WindowState().Frame.Height > collapsed.Height })
-	if expanded := panel.WindowState().Frame; expanded.Width != initial.Width || expanded.Height > launcher.PanelOuterMaxHeight+1 {
-		t.Errorf("展开只能在窗口尺寸上限内增加高度，实际尺寸 = %v，外窗上限 = %v", expanded, launcher.PanelOuterMaxHeight)
+	if expanded := panel.WindowState().Frame; expanded.Width != initial.Width || expanded.Height > launcher.PanelMaxHeight+chrome+1 {
+		t.Errorf("展开只能在客户区上限内增加高度，实际尺寸 = %v，客户区上限 = %v，实测装饰 = %v", expanded, launcher.PanelMaxHeight, chrome)
 	}
 
 	panel.Key("Shift+Tab")
@@ -338,8 +340,11 @@ func TestNativeLauncherExpansionStaysInWorkArea(t *testing.T) {
 	}
 
 	area := readWorkArea()
-	if area.Size.Width < launcher.PanelOuterWidth || area.Size.Height < launcher.PanelOuterMaxHeight {
-		t.Skipf("Windows 工作区 %v 不足以容纳 %v×%v pt 的外窗（含阴影留白）", area.Size, launcher.PanelOuterWidth, launcher.PanelOuterMaxHeight)
+	var insets core.Size
+	panel.Post(func() { insets = launcher.WindowInsets(panelScope) })
+	panel.Settle()
+	if area.Size.Width < launcher.PanelWidth+insets.Width || area.Size.Height < launcher.PanelMaxHeight+insets.Height {
+		t.Skipf("Windows 工作区 %v 不足以容纳 %v×%v pt 的客户区及实测装饰 %v", area.Size, launcher.PanelWidth, launcher.PanelMaxHeight, insets)
 	}
 	initial := panel.WindowState().Frame
 	panel.Type(query, "tool")

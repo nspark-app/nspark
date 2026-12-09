@@ -94,7 +94,7 @@ func startSettingsLifecycleHarness(t *testing.T) *settingsLifecycleHarness {
 				return install.OpenStore(ctx, h.root)
 			},
 		}
-		host.settings, h.receive, _, h.installer = pluginSettingsOptions(
+		host.settings, h.receive, _, h.installer, _ = pluginSettingsOptions(
 			t.Context(), cx, options, nil, host.showSettings, nil, host.openPlugin, host.closePlugin,
 		)
 		host.installer = h.installer

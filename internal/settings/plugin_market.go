@@ -1,12 +1,14 @@
 package settings
 
 import (
+	"fmt"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"golang.org/x/mod/semver"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
@@ -167,6 +169,54 @@ func pluginMarketEntryRow(settings Options, state installflow.State, colors sett
 		},
 		StyleFunc: colors.cardStyle,
 		Children:  children,
+	}
+}
+
+// pluginMarketUpdateCount 统计已安装且有更高市场版本的插件数量。
+func pluginMarketUpdateCount(records []catalog.Record, entries []market.Entry) int {
+	installed := make(map[string]string, len(records))
+	for _, record := range records {
+		installed[record.Manifest.ID] = record.Manifest.Version
+	}
+	count := 0
+	for _, entry := range entries {
+		current, ok := installed[entry.ID]
+		if ok && semver.Compare("v"+entry.Version, "v"+current) > 0 {
+			count++
+		}
+	}
+
+	return count
+}
+
+// pluginMarketUpdatesView 在插件列表上方提示可更新数量，并提供市场入口。
+func pluginMarketUpdatesView(settings Options, colors settingsTheme, count int,
+	open *core.Signal[bool],
+) core.Node {
+	return core.View{
+		TestID: "plugin-market-updates",
+		Role:   core.RoleStatus,
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
+			Padding:    core.Symmetric(8, 10),
+			Margin:     core.Edges{Right: 32, Left: 32},
+			Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6,
+		},
+		StyleFunc: colors.cardStyle,
+		Children: []core.Node{
+			core.Text{
+				Content: fmt.Sprintf("发现 %d 个插件可更新", count),
+				Style:   core.Style{Color: colors.text, FontSize: 12},
+			},
+			core.View{Style: core.Style{FlexGrow: 1}},
+			base.Button{
+				TestID: "plugin-market-updates-open", Label: "查看插件市场",
+				Style:     pluginSettingsSecondaryButtonStyle(colors),
+				StyleFunc: colors.controlStyle,
+				OnPress:   func(core.PressEvent) { openPluginMarket(settings, open) },
+				Children:  []core.Node{core.Text{Content: "查看"}},
+			},
+		},
 	}
 }
 

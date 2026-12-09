@@ -158,6 +158,61 @@ func TestPluginMarketInstalledAndErrors(t *testing.T) {
 	}
 }
 
+// TestPluginMarketUpdateCount 验证只有已安装且市场版本更高时计入可更新数量。
+func TestPluginMarketUpdateCount(t *testing.T) {
+	installed := func(id, version string) catalog.Record {
+		return catalog.Record{Manifest: manifest.Manifest{ID: id, Version: version}}
+	}
+	entry := func(id, version string) market.Entry {
+		return market.Entry{ID: id, Version: version}
+	}
+	for _, tc := range []struct {
+		name    string
+		records []catalog.Record
+		entries []market.Entry
+		want    int
+	}{
+		{name: "无安装记录", entries: []market.Entry{entry("a.b", "1.0.0")}},
+		{name: "同版", records: []catalog.Record{installed("a.b", "1.0.0")}, entries: []market.Entry{entry("a.b", "1.0.0")}},
+		{name: "市场更高", records: []catalog.Record{installed("a.b", "1.0.0")}, entries: []market.Entry{entry("a.b", "1.0.1")}, want: 1},
+		{name: "本地更高", records: []catalog.Record{installed("a.b", "2.0.0")}, entries: []market.Entry{entry("a.b", "1.0.0")}},
+		{name: "多个插件", records: []catalog.Record{installed("a.b", "1.0.0"), installed("c.d", "1.0.0")},
+			entries: []market.Entry{entry("a.b", "1.1.0"), entry("c.d", "1.0.0"), entry("e.f", "9.0.0")}, want: 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := pluginMarketUpdateCount(tc.records, tc.entries); got != tc.want {
+				t.Fatalf("pluginMarketUpdateCount() = %d，期望 %d", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginMarketUpdatesBanner 验证有可用更新时列表上方提示并进入市场页。
+func TestPluginMarketUpdatesBanner(t *testing.T) {
+	h := startMarketTest(t)
+	entry := marketTestEntry()
+	entry.Version = "0.2.0"
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	record := catalog.Record{Manifest: manifest.Manifest{ID: entry.ID, Name: entry.Name, Version: "0.1.0"}}
+	h.app.Post(func() {
+		h.pluginState.Set(&installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
+	})
+	h.app.Settle()
+	if !h.surface.Exists("id:plugin-market-updates") {
+		t.Fatal("缺少可更新提示")
+	}
+	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "发现 1 个插件可更新") {
+		t.Fatalf("可更新提示文案 = %q", visible)
+	}
+	h.surface.Press("id:plugin-market-updates-open")
+	h.surface.WaitFor("id:plugin-market", time.Second)
+	select {
+	case <-h.refresh:
+	default:
+		t.Fatal("从更新提示进入市场页未刷新目录")
+	}
+}
+
 // TestPluginMarketRefreshDisabledWhileLoading 验证刷新期间按钮不可重复提交。
 func TestPluginMarketRefreshDisabledWhileLoading(t *testing.T) {
 	h := startMarketTest(t)

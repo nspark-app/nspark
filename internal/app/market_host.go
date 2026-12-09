@@ -98,6 +98,18 @@ func (session *marketSession) updateState(change func(*settingsview.MarketState)
 	session.state.Set(&current)
 }
 
+// startupRefresh 仅在设置允许时后台刷新目录；enabled 为 nil 时视为允许。
+// 关闭自动检查时不发起网络请求，手动打开市场仍可刷新。
+func (session *marketSession) startupRefresh(enabled func() bool) {
+	if session == nil {
+		return
+	}
+	if enabled != nil && !enabled() {
+		return
+	}
+	session.refresh()
+}
+
 // refresh 在后台拉取目录；已有刷新或下载进行时忽略重复请求。
 func (session *marketSession) refresh() {
 	if session == nil || !session.refreshing.CompareAndSwap(false, true) {

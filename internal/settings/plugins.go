@@ -65,6 +65,13 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		return pluginSettingsRoot(parts...)
 	}
 
+	// 自动检查结果只提示可更新数量；安装仍需用户进入市场并确认。
+	if settings.Market.State != nil && !marketOpen.Get() && pluginDetailVisible(state) {
+		if updates := pluginMarketUpdateCount(state.Records, settings.Market.State().Entries); updates > 0 {
+			parts = append(parts, pluginMarketUpdatesView(settings, colors, updates, marketOpen))
+		}
+	}
+
 	switch {
 	case state.RecoveryRequired:
 		// 恢复状态优先于任何操作，停止安装并保留证据。

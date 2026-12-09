@@ -403,6 +403,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 					},
 					launchAtLoginRow(scope, settings.LaunchAtLogin, colors),
 					pluginRecoveryRow(scope, settings.PluginRecovery, colors),
+					pluginUpdateCheckRow(scope, settings.PluginUpdates, colors),
 				},
 			},
 			core.Dynamic(func(*core.Scope) core.Node {

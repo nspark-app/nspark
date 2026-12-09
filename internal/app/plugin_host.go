@@ -22,7 +22,7 @@ import (
 func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installflow.Options,
 	log *slog.Logger, showSettings func(), publishSearch func(*search.Index),
 	openPlugin func(string) error, closePlugin func(string),
-) (settingsview.Options, func([]string), func(), *installflow.Installer) {
+) (settingsview.Options, func([]string), func(), *installflow.Installer, *marketSession) {
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
 	section := core.NewSignal(cx, settingsview.SectionAppearance)
@@ -189,7 +189,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		})
 	}
 
-	return settings, receive, startupRefresh, installer
+	return settings, receive, startupRefresh, installer, market
 }
 
 // pluginSnapshotPublisher 只在图线程消费独立快照，展示状态与有效搜索各自单调前进。

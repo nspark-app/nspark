@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -157,6 +158,41 @@ func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	})
 	if state := marketSessionState(t, app, session); state.err != marketMessageDownloadFailed {
 		t.Fatalf("下载失败提示 = %q，期望 %q", state.err, marketMessageDownloadFailed)
+	}
+}
+
+// TestMarketStartupRefreshHonorsSetting 验证关闭自动检查时不发起目录请求。
+func TestMarketStartupRefreshHonorsSetting(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		if request.URL.Path == "/catalog.json" {
+			requests.Add(1)
+			writer.Write([]byte(marketTestCatalog))
+
+			return
+		}
+		http.NotFound(writer, request)
+	}))
+	defer server.Close()
+
+	var session *marketSession
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", "",
+			func(string, string, string) error { return nil }, core.NewSignal(cx, ""))
+	}, testDesktopEnvironment())
+
+	app.Post(func() { session.startupRefresh(func() bool { return false }) })
+	app.Settle()
+	if requests.Load() != 0 || marketSessionState(t, app, session).entries != 0 {
+		t.Fatalf("关闭自动检查仍发起了请求：requests=%d", requests.Load())
+	}
+
+	app.Post(func() { session.startupRefresh(func() bool { return true }) })
+	app.WaitUntil(3*time.Second, func() bool {
+		return marketSessionState(t, app, session).entries == 1
+	})
+	if requests.Load() == 0 {
+		t.Fatal("开启自动检查后未请求目录")
 	}
 }
 

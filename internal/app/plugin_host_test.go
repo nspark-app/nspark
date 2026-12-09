@@ -137,7 +137,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 		}
 		var installer *installflow.Installer
 		var runner *pluginRunner
-		h.settings, h.receive, h.startup, installer = pluginSettingsOptions(
+		h.settings, h.receive, h.startup, installer, _ = pluginSettingsOptions(
 			t.Context(), cx, options, nil, showSettings, func(idx *search.Index) { h.search.Set(idx) },
 			func(id string) error {
 				if runner == nil {

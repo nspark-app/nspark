@@ -50,6 +50,14 @@ type Application struct {
 	// nil 时读取真实安装器并执行正式运行时。
 	pluginSessions pluginSessionOpener
 	pluginLookup   func(string) (catalog.Record, bool)
+	// automaticUpdateCheck 由正式组合根启用；测试默认关闭，避免访问真实目录网络。
+	automaticUpdateCheck bool
+}
+
+// EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
+// 只有正式组合根调用；关闭时不会发起目录请求，手动打开市场仍可刷新。
+func (a *Application) EnableAutomaticUpdateCheck() {
+	a.automaticUpdateCheck = true
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -107,7 +115,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host := &launcherHost{
 		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
 	}
-	settings, receivePackages, startupRefresh, installer := pluginSettingsOptions(
+	settings, receivePackages, startupRefresh, installer, market := pluginSettingsOptions(
 		ctx, cx, a.pluginInstall, a.log, host.showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
 		host.openPlugin, host.closePlugin,
@@ -122,6 +130,11 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host.recovery = recovery.Get
 	settings.PluginRecovery = settingsview.PluginRecoveryOptions{
 		Value: recovery.Get, Change: recovery.Set,
+	}
+	// 自动检查开关只影响启动后的市场查询；手动打开市场仍可刷新。
+	updates := core.NewSignal(cx, settingsview.ReadSavedPluginUpdateCheck(cx))
+	settings.PluginUpdates = settingsview.PluginUpdateOptions{
+		Value: updates.Get, Change: updates.Set,
 	}
 	// 首次启动器必须拿到已完成热键、登录项与恢复期接线的选项副本。
 	host.settings = settings
@@ -169,6 +182,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 	// 文件交付回调注册后再排队刷新安装目录，让 NSGo 已缓存的首批文件优先进入准备流程。
 	startupRefresh()
+	// 正式组合根才启用自动检查；测试不访问真实目录，手动市场刷新仍独立可用。
+	if a.automaticUpdateCheck {
+		market.startupRefresh(updates.Get)
+	}
 }
 
 // launcherContent 构建启动器内容，并把宿主的真实窗口可见状态交给视图。

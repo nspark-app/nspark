@@ -66,6 +66,13 @@ type PluginRecoveryOptions struct {
 	Change func(time.Duration)
 }
 
+// PluginUpdateOptions 传递自动检查插件更新的开关。
+// 保存由设置页完成；Change 只在写入成功后通知宿主应用新值。
+type PluginUpdateOptions struct {
+	Value  func() bool
+	Change func(bool)
+}
+
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
 // Import 使用内容首次创建的稳定 Scope，不能绑定到主题重绘的短命 Scope。
 type InstallViewOptions struct {
@@ -123,6 +130,7 @@ type Options struct {
 	Hotkey         HotkeyOptions
 	LaunchAtLogin  LaunchAtLoginOptions
 	PluginRecovery PluginRecoveryOptions
+	PluginUpdates  PluginUpdateOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。

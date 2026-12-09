@@ -129,28 +129,43 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 **D-30 接受的残余风险：** NSGo 0.5.0 的 WebView 仍可打开 `data:`、`blob:` 和 `about:` 页面，来源与受限顶层导航有 Access 检查，但不覆盖全部子资源；媒体 `asset:` 路径不受普通 capability 检查；字体注册是宿主级副作用；`console` 原文日志可被大量产生；原生组件与字体解析漏洞可能影响宿主进程。空能力不等于完整的资源、网络或日志隔离，该入口不是 OS 沙箱，也不证明任意来源插件可安全执行；只应启用可信来源的插件。当前没有通过源码过滤、修改全局模块表或替换 NSGo 后端来绕过这些边界，也不自动启用或执行任何真实用户插件。
 
-## 本地插件项目与打包
+## 本地插件项目、预览与打包
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
 `nspark-dev pack` 使用 NSGo 0.5.0 的公开 `tsx/bundler.Compile` 编译源码，生成标准 ZIP `.nspark`，再调用正式包准备流程复核。它不执行源码、bundle 或辅助程序，不运行 npm/shell，不联网，也不需要签名密钥。
 
+`nspark-dev preview` 用 NSGo 0.5.0 的 `tsx/bundler.CompileHot` 编译项目，并在独立原生窗口中运行。保存项目内 TSX、清单或资源后，预览会重新编译并热更新；它不安装、不写正式安装目录、不改插件版本。窗口顶部可切换跟随系统/浅色/深色主题和默认/云母/亚克力/云母（Mica Alt）窗口材质，便于检查插件在不同外观下的样式。预览只支持 Host API `1`、NSGo `0.5.0` 且不声明能力的项目，窗口外壳也不是 NSpark 启动器本身。
+
 在仓库根目录运行，目标项目与输出的父目录必须已存在：
 
 ```powershell
 go run ./cmd/nspark-dev create -id dev.example.minimal -name "示例插件" -host-api 1 -nsgo 0.5.0 .\minimal
+go run ./cmd/nspark-dev preview .\minimal
 go run ./cmd/nspark-dev pack -output .\minimal.nspark .\minimal
 go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
 ```
 
+- 预览默认打开 `860×640` 的独立窗口，可用 `-width` / `-height` 调整，`-source` 指定源入口，`-theme` 和 `-material` 指定初始主题/材质；关闭窗口或按 Ctrl+C 结束。
 - 打包固定使用本轮支持的 Host API `1` 与 NSGo **0.5.0**，无需重复指定；create/check/test-install 仍显式提供兼容性参数，示例值不是已发布接口的声明。
 - 打包源入口默认 `src/main.tsx`，可用 `-source` 指定项目根内规范相对路径；清单 `entry` 是包中生成的 JS 文件名。不会把 bundle 写回源目录，只写入调用方指定的输出。
 - 清单声明的图标自动包含；其他资源用重复的 `-resource <根内路径>` 显式包含，目录递归收集，同一文件只写入一次。不会默认打包整个源码树、`.git`、`.env` 或本地凭据；显式资源及源码引用仍需开发者检查。
 - 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件及大小写冲突会被拒绝。已有普通输出会被同目录 rename 替换；替换失败时旧包保持不变。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
 - 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用。
 
-这是本地项目创建、编译、校验与安装演练工具；图形宿主已接入预览、确认、启用和主面板内运行。`run` 命令、能力授权、插件内容匹配、分离窗口/多实例、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
+这是本地项目创建、热预览、编译、校验与安装演练工具；图形宿主已接入安装预览、确认、启用和主面板内运行。`run` 命令、能力授权、插件内容匹配、分离窗口/多实例、完整 SDK 和 CI 发布模板仍未完成。TSX 编译通过不等于原生插件 UI 运行通过。
+
+### 插件内置图标
+
+插件运行时和 `nspark-dev preview` 共用 `internal/plugin/tsxicons` 注册表，内置 `github.com/ayangweb/nsgo-iconify/icons/lucide v0.1.0` 的完整 Lucide 图标集。TSX 组件接收 `icon` 属性时可直接使用 Iconify 的 kebab-case 名称：
+
+```tsx
+<Button text="首页" icon="house" />
+<Button text="设置" icon="settings" />
+```
+
+映射由 `go generate ./internal/plugin/tsxicons` 从固定依赖生成；升级图标依赖后重新生成。未注册的名称不会绘制图标。
 
 ## 本地插件包校验
 

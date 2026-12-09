@@ -3,6 +3,7 @@ module github.com/nspark-dev/nspark
 go 1.27.4
 
 require (
+	github.com/ayangweb/nsgo-iconify/icons/lucide v0.1.0
 	github.com/google/jsonschema-go v0.4.3
 	github.com/nsgo-dev/nsgo v0.5.0
 	golang.org/x/mod v0.43.0

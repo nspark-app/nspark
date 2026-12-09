@@ -11,4 +11,6 @@ package runtime
 // 与宿主实际注册的模块表脱节。
 import (
 	_ "github.com/nsgo-dev/nsgo/tsx/ui"
+
+	_ "github.com/nspark-dev/nspark/internal/plugin/tsxicons"
 )

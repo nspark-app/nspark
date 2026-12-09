@@ -41,6 +41,9 @@ func (cache Cache) Save(snapshot Snapshot) error {
 	if _, err := parseTimestamp(snapshot.FetchedAt); err != nil {
 		return fmt.Errorf("%w: fetchedAt %q: %w", ErrInvalidCache, snapshot.FetchedAt, err)
 	}
+	if err := validateCatalog(snapshot.Catalog); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidCache, err)
+	}
 	catalog, err := json.Marshal(snapshot.Catalog)
 	if err != nil {
 		return fmt.Errorf("%w: encode catalog: %w", ErrInvalidCache, err)

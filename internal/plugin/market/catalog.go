@@ -22,21 +22,6 @@ func ParseCatalog(data []byte) (Catalog, error) {
 	if err := json.Unmarshal(data, &wire, json.RejectUnknownMembers(true)); err != nil {
 		return Catalog{}, fmt.Errorf("%w: %w", ErrInvalidCatalog, err)
 	}
-	if wire.FormatVersion != CatalogFormatVersion {
-		return Catalog{}, fmt.Errorf("%w: format version %d is not supported", ErrInvalidCatalog, wire.FormatVersion)
-	}
-
-	seen := make(map[string]struct{}, len(wire.Plugins))
-	for _, entry := range wire.Plugins {
-		if err := validateEntry(entry); err != nil {
-			return Catalog{}, err
-		}
-		if _, exists := seen[entry.ID]; exists {
-			return Catalog{}, fmt.Errorf("%w: duplicate plugin id %q", ErrInvalidCatalog, entry.ID)
-		}
-		seen[entry.ID] = struct{}{}
-	}
-
 	catalog := Catalog{
 		FormatVersion: wire.FormatVersion,
 		Plugins:       make([]Entry, len(wire.Plugins)),
@@ -44,8 +29,30 @@ func ParseCatalog(data []byte) (Catalog, error) {
 	for index, entry := range wire.Plugins {
 		catalog.Plugins[index] = entry.Clone()
 	}
+	if err := validateCatalog(catalog); err != nil {
+		return Catalog{}, err
+	}
 
 	return catalog, nil
+}
+
+// validateCatalog 校验整份目录；网络解析与缓存保存共用同一套规则。
+func validateCatalog(catalog Catalog) error {
+	if catalog.FormatVersion != CatalogFormatVersion {
+		return fmt.Errorf("%w: format version %d is not supported", ErrInvalidCatalog, catalog.FormatVersion)
+	}
+	seen := make(map[string]struct{}, len(catalog.Plugins))
+	for _, entry := range catalog.Plugins {
+		if err := validateEntry(entry); err != nil {
+			return err
+		}
+		if _, exists := seen[entry.ID]; exists {
+			return fmt.Errorf("%w: duplicate plugin id %q", ErrInvalidCatalog, entry.ID)
+		}
+		seen[entry.ID] = struct{}{}
+	}
+
+	return nil
 }
 
 // parseTimestamp 只接受 RFC3339 时间文本。

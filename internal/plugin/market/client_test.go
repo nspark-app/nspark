@@ -103,6 +103,33 @@ func TestRefreshFallsBackToCache(t *testing.T) {
 	}
 }
 
+func TestRefreshRetriesTransientServerError(t *testing.T) {
+	attempts := 0
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		attempts++
+		if attempts == 1 {
+			http.Error(writer, "temporary", http.StatusServiceUnavailable)
+			return
+		}
+		writer.Write([]byte(validCatalogJSON))
+	}))
+	defer server.Close()
+	client := &Client{CatalogURL: server.URL}
+	if _, err := client.Refresh(t.Context()); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	if attempts != 2 {
+		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestRefreshRejectsInsecureEndpoint(t *testing.T) {
+	client := &Client{CatalogURL: "http://example.com/catalog.json"}
+	if _, err := client.Refresh(t.Context()); !errors.Is(err, ErrFetch) {
+		t.Fatalf("Refresh() error = %v, want ErrFetch", err)
+	}
+}
+
 func TestRefreshWithoutCacheReturnsError(t *testing.T) {
 	client := &Client{CatalogURL: "http://127.0.0.1:1/unreachable"}
 	if _, err := client.Refresh(t.Context()); !errors.Is(err, ErrFetch) {
@@ -172,6 +199,29 @@ func TestDownloadRejectsInvalidInput(t *testing.T) {
 		t.Fatalf("Download() error = %v, want ErrInvalidCatalog", err)
 	}
 	if _, err := client.Download(t.Context(), testEntry(), filepath.Join(dir, "missing")); !errors.Is(err, ErrDownload) {
+		t.Fatalf("Download() error = %v, want ErrDownload", err)
+	}
+}
+
+func TestDownloadRejectsExistingAsset(t *testing.T) {
+	dir := t.TempDir()
+	final := filepath.Join(dir, "example-1.2.3.nspark")
+	if err := os.WriteFile(final, []byte("existing"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	client := &Client{ReleaseBaseURL: "https://example.invalid"}
+	if _, err := client.Download(t.Context(), testEntry(), dir); !errors.Is(err, ErrDownload) {
+		t.Fatalf("Download() error = %v, want ErrDownload", err)
+	}
+	data, err := os.ReadFile(final)
+	if err != nil || string(data) != "existing" {
+		t.Fatalf("existing asset changed: %q, %v", data, err)
+	}
+}
+
+func TestDownloadRejectsInsecureEndpoint(t *testing.T) {
+	client := &Client{ReleaseBaseURL: "http://example.com"}
+	if _, err := client.Download(t.Context(), testEntry(), t.TempDir()); !errors.Is(err, ErrDownload) {
 		t.Fatalf("Download() error = %v, want ErrDownload", err)
 	}
 }

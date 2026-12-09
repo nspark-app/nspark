@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -13,6 +14,12 @@ import (
 	"time"
 )
 
+// defaultRequestTimeout 是单次目录或资产请求的默认时限。
+const defaultRequestTimeout = 30 * time.Second
+
+// requestAttempts 是单个请求的最大尝试次数；只对临时网络错误和 5xx 重试一次。
+const requestAttempts = 2
+
 // HTTPClient 是目录与资产请求所需的最小 HTTP 接口，便于测试注入。
 type HTTPClient interface {
 	Do(request *http.Request) (*http.Response, error)
@@ -20,8 +27,9 @@ type HTTPClient interface {
 
 // Client 访问官方目录并下载所选 Release 资产。
 //
-// 所有请求都受调用方 context 约束；目录响应和资产各有字节上限。Client
-// 不持有后台任务，刷新失败时只返回上一份可读缓存，不阻断宿主启动或搜索。
+// 所有请求都受调用方 context 和单次请求时限约束；目录响应和资产各有字节
+// 上限，网络错误和 5xx 最多重试一次。Client 不持有后台任务，刷新失败时只
+// 返回上一份可读缓存，不阻断宿主启动或搜索。
 type Client struct {
 	CatalogURL      string
 	ReleaseBaseURL  string
@@ -29,6 +37,7 @@ type Client struct {
 	Cache           *Cache
 	MaxCatalogBytes int64
 	MaxAssetBytes   int64
+	RequestTimeout  time.Duration
 	Now             func() time.Time
 }
 
@@ -43,13 +52,7 @@ func (client *Client) Refresh(ctx context.Context) (Snapshot, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, client.CatalogURL, nil)
-	if err != nil {
-		return Snapshot{}, fmt.Errorf("%w: %w", ErrFetch, err)
-	}
-	request.Header.Set("Accept", "application/json")
-	request.Header.Set("User-Agent", "NSpark")
-	response, err := client.httpClient().Do(request)
+	response, err := client.doGet(ctx, client.CatalogURL, "application/json")
 	if err != nil {
 		return client.stale(fmt.Errorf("%w: %w", ErrFetch, err))
 	}
@@ -114,12 +117,14 @@ func (client *Client) Download(ctx context.Context, entry Entry, dir string) (st
 	if err != nil {
 		return "", err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodGet, assetURL, nil)
-	if err != nil {
-		return "", fmt.Errorf("%w: %w", ErrDownload, err)
+	final := filepath.Join(dir, entry.Release.Asset)
+	switch _, err := os.Stat(final); {
+	case err == nil:
+		return "", fmt.Errorf("%w: asset %q already exists", ErrDownload, entry.Release.Asset)
+	case !errors.Is(err, os.ErrNotExist):
+		return "", fmt.Errorf("%w: inspect asset %q: %w", ErrDownload, entry.Release.Asset, err)
 	}
-	request.Header.Set("User-Agent", "NSpark")
-	response, err := client.httpClient().Do(request)
+	response, err := client.doGet(ctx, assetURL, "application/octet-stream")
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrDownload, err)
 	}
@@ -161,13 +166,100 @@ func (client *Client) Download(ctx context.Context, entry Entry, dir string) (st
 	if err := temp.Close(); err != nil {
 		return "", fmt.Errorf("%w: close asset: %w", ErrDownload, err)
 	}
-	final := filepath.Join(dir, entry.Release.Asset)
 	if err := os.Rename(tempName, final); err != nil {
 		return "", fmt.Errorf("%w: publish asset: %w", ErrDownload, err)
 	}
 	removeTemp = false
 
 	return final, nil
+}
+
+// doGet 发起带单次时限和有限重试的 GET 请求。
+//
+// 只对临时网络错误和 5xx 重试一次；重试仍受调用方 context 约束。响应体
+// 关闭时释放本次请求的超时 context。
+func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http.Response, error) {
+	if err := validateEndpoint(endpoint); err != nil {
+		return nil, err
+	}
+	timeout := client.RequestTimeout
+	if timeout == 0 {
+		timeout = defaultRequestTimeout
+	}
+	var lastErr error
+	for attempt := 0; attempt < requestAttempts; attempt++ {
+		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
+		request, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, endpoint, nil)
+		if err != nil {
+			cancel()
+
+			return nil, err
+		}
+		request.Header.Set("Accept", accept)
+		request.Header.Set("User-Agent", "NSpark")
+		response, err := client.httpClient().Do(request)
+		if err != nil {
+			cancel()
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			lastErr = err
+			continue
+		}
+		if response.StatusCode >= 500 && attempt+1 < requestAttempts {
+			response.Body.Close()
+			cancel()
+			lastErr = fmt.Errorf("status %s", response.Status)
+			continue
+		}
+		response.Body = &cancelReadCloser{ReadCloser: response.Body, cancel: cancel}
+
+		return response, nil
+	}
+
+	return nil, lastErr
+}
+
+// cancelReadCloser 在响应体关闭后释放请求超时 context。
+type cancelReadCloser struct {
+	io.ReadCloser
+	cancel context.CancelFunc
+}
+
+// Close 关闭响应体并取消本次请求的时限。
+func (body *cancelReadCloser) Close() error {
+	err := body.ReadCloser.Close()
+	body.cancel()
+
+	return err
+}
+
+// validateEndpoint 只允许 https；回环地址允许 http 以便本地测试与回调。
+func validateEndpoint(endpoint string) error {
+	parsed, err := url.Parse(endpoint)
+	if err != nil {
+		return err
+	}
+	switch parsed.Scheme {
+	case "https":
+		if parsed.Host == "" {
+			return fmt.Errorf("endpoint %q has no host", endpoint)
+		}
+
+		return nil
+	case "http":
+		host := parsed.Hostname()
+		if host == "localhost" {
+			return nil
+		}
+		if ip := net.ParseIP(host); ip != nil && ip.IsLoopback() {
+			return nil
+		}
+
+		return fmt.Errorf("endpoint %q must use https", endpoint)
+	default:
+		return fmt.Errorf("endpoint %q has unsupported scheme", endpoint)
+	}
 }
 
 // assetURL 按 GitHub Release 路径拼接资产地址。

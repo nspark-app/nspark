@@ -109,6 +109,12 @@ func TestCacheSaveRejectsInvalidSnapshot(t *testing.T) {
 	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
 		t.Fatalf("Save() error = %v, want ErrInvalidCache", err)
 	}
+	snapshot = testSnapshot(t)
+	snapshot.Plugins = []Entry{{ID: "BAD"}}
+	snapshot.FormatVersion = CatalogFormatVersion
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Save(invalid catalog) error = %v, want ErrInvalidCache", err)
+	}
 	if err := (Cache{}).Save(testSnapshot(t)); !errors.Is(err, ErrInvalidCache) {
 		t.Fatalf("Save(empty path) error = %v, want ErrInvalidCache", err)
 	}

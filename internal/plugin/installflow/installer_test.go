@@ -45,7 +45,7 @@ func testManifest(version string, withCapability bool) string {
 }`, testID, version, capabilities)
 }
 
-// testPackage 在内存中生成 .nspark 小包并写入隔离目录。
+// testPackage 在内存中生成 .nspp 小包并写入隔离目录。
 func testPackage(t *testing.T, dir, name, version string, withCapability bool) string {
 	t.Helper()
 
@@ -219,7 +219,7 @@ func TestPluginWorkerUnconfiguredIsUnavailable(t *testing.T) {
 	if state.Phase != Unavailable || state.Message != MessageInstallConfig {
 		t.Fatalf("unconfigured state = %+v, want unavailable/config", state)
 	}
-	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspark")); !errors.Is(err, ErrUnavailable) {
+	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspp")); !errors.Is(err, ErrUnavailable) {
 		t.Fatalf("Prepare() error = %v, want ErrUnavailable", err)
 	}
 	if err := installer.Refresh(); !errors.Is(err, ErrUnavailable) {
@@ -318,7 +318,7 @@ func TestPluginWorkerLocalRootFailureReasons(t *testing.T) {
 			if state.Phase != Unavailable || state.Message != tc.message || state.RecoveryRequired || state.Preview != nil {
 				t.Fatalf("真实目录失败的分类或阶段不符: %+v", state)
 			}
-			if err := installer.Prepare(filepath.Join(dataDir, "unused.nspark")); !errors.Is(err, ErrUnavailable) {
+			if err := installer.Prepare(filepath.Join(dataDir, "unused.nspp")); !errors.Is(err, ErrUnavailable) {
 				t.Fatalf("不可用后不应接收新包: %v", err)
 			}
 		})
@@ -333,8 +333,8 @@ func TestPluginWorkerRecoveryManifestMismatchIsUnavailable(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	installedPackage := testPackage(t, sourceDir, "installed.nspark", "1.0.0", true)
-	incomingPackage := testPackage(t, sourceDir, "incoming.nspark", "2.0.0", true)
+	installedPackage := testPackage(t, sourceDir, "installed.nspp", "1.0.0", true)
+	incomingPackage := testPackage(t, sourceDir, "incoming.nspp", "2.0.0", true)
 	seed, _ := newTestInstaller(t, t.Context(), dataDir, testOptions())
 	if err := seed.Prepare(installedPackage); err != nil {
 		t.Fatalf("Prepare() error = %v", err)
@@ -478,7 +478,7 @@ func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 
 		dataDir := t.TempDir()
 		sourceDir := t.TempDir()
-		packagePath := testPackage(t, sourceDir, "demo.nspark", "1.0.0", true)
+		packagePath := testPackage(t, sourceDir, "demo.nspp", "1.0.0", true)
 		installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
 		if err := installer.Prepare(packagePath); err != nil {
@@ -496,7 +496,7 @@ func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 		if preview.Preview.Manifest.Version != "1.0.0" {
 			t.Fatalf("preview version = %q", preview.Preview.Manifest.Version)
 		}
-		if preview.Preview.Source.Name != "demo.nspark" {
+		if preview.Preview.Source.Name != "demo.nspp" {
 			t.Fatalf("preview source = %+v", preview.Preview.Source)
 		}
 		if len(preview.Records) != 0 {
@@ -539,7 +539,7 @@ func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 
 		dataDir := t.TempDir()
 		sourceDir := t.TempDir()
-		packagePath := testPackage(t, sourceDir, "cancel.nspark", "1.0.0", false)
+		packagePath := testPackage(t, sourceDir, "cancel.nspp", "1.0.0", false)
 		installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
 		if err := installer.Prepare(packagePath); err != nil {
@@ -577,7 +577,7 @@ func TestPluginWorkerRejectsIncompatiblePackage(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	packagePath := testPackage(t, sourceDir, "incompatible.nspark", "1.0.0", true)
+	packagePath := testPackage(t, sourceDir, "incompatible.nspp", "1.0.0", true)
 	// DefaultPolicy 不声明任何能力，声明的 capability 必须被拒绝。
 	options := Options{Policy: DefaultPolicy(), OpenStore: OpenLocalStore}
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, options)
@@ -626,7 +626,7 @@ func TestPluginWorkerBusyRejectsAdditionalInput(t *testing.T) {
 	if err := installer.Refresh(); !errors.Is(err, ErrBusy) {
 		t.Fatalf("重复 Refresh() error = %v, want ErrBusy", err)
 	}
-	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspark")); !errors.Is(err, ErrBusy) {
+	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspp")); !errors.Is(err, ErrBusy) {
 		t.Fatalf("忙碌时 Prepare() error = %v, want ErrBusy", err)
 	}
 	if err := installer.Confirm(); !errors.Is(err, ErrBusy) {
@@ -650,7 +650,7 @@ func TestPluginWorkerRejectsIdentityMismatch(t *testing.T) {
 
 	dataDir, sourceDir := t.TempDir(), t.TempDir()
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
-	packagePath := testPackage(t, sourceDir, "identity.nspark", "1.0.0", false)
+	packagePath := testPackage(t, sourceDir, "identity.nspp", "1.0.0", false)
 
 	if err := installer.PrepareExpected(packagePath, "", ""); !errors.Is(err, ErrIdentityMismatch) {
 		t.Fatalf("PrepareExpected(empty identity) error = %v, want ErrIdentityMismatch", err)
@@ -683,8 +683,8 @@ func TestPluginWorkerRejectsSecondPackageDuringPreview(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	first := testPackage(t, sourceDir, "first.nspark", "1.0.0", false)
-	second := testPackage(t, sourceDir, "second.nspark", "2.0.0", false)
+	first := testPackage(t, sourceDir, "first.nspp", "1.0.0", false)
+	second := testPackage(t, sourceDir, "second.nspp", "2.0.0", false)
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
 	if err := installer.Prepare(first); err != nil {
@@ -770,7 +770,7 @@ func TestPluginWorkerCancelAfterPrepareResultDoesNotPublishOrCommit(t *testing.T
 	requireWindows(t)
 
 	dataDir, sourceDir := t.TempDir(), t.TempDir()
-	packagePath := testPackage(t, sourceDir, "cancel-after-prepare.nspark", "1.0.0", false)
+	packagePath := testPackage(t, sourceDir, "cancel-after-prepare.nspp", "1.0.0", false)
 	installer, recorder := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
 	resultReady := make(chan struct{})
@@ -859,7 +859,7 @@ func TestPluginWorkerDeadlineAfterPrepareResultReportsTimeout(t *testing.T) {
 
 	synctest.Test(t, func(t *testing.T) {
 		dataDir, sourceDir := t.TempDir(), t.TempDir()
-		filename := testPackage(t, sourceDir, "expired-result.nspark", "1.0.0", false)
+		filename := testPackage(t, sourceDir, "expired-result.nspp", "1.0.0", false)
 		ctx, cancel := context.WithCancel(t.Context())
 		t.Cleanup(cancel)
 		recorder := &pluginInstallRecorder{}
@@ -916,7 +916,7 @@ func TestPluginWorkerCancelBeforeConfirmAdmissionRejectsPreview(t *testing.T) {
 	requireWindows(t)
 
 	dataDir, sourceDir := t.TempDir(), t.TempDir()
-	filename := testPackage(t, sourceDir, "cancel-before-confirm.nspark", "1.0.0", false)
+	filename := testPackage(t, sourceDir, "cancel-before-confirm.nspp", "1.0.0", false)
 	ctx, cancel := context.WithCancel(t.Context())
 	installer := &Installer{
 		baseCtx: ctx, cancel: cancel, dataDir: dataDir, options: testOptions(),
@@ -968,7 +968,7 @@ func TestPluginWorkerCancelAfterConfirmAdmissionAbortsQueuedCommand(t *testing.T
 	requireWindows(t)
 
 	dataDir, sourceDir := t.TempDir(), t.TempDir()
-	filename := testPackage(t, sourceDir, "cancel-queued-confirm.nspark", "1.0.0", false)
+	filename := testPackage(t, sourceDir, "cancel-queued-confirm.nspp", "1.0.0", false)
 	ctx, cancel := context.WithCancel(t.Context())
 	installer := &Installer{
 		baseCtx: ctx, cancel: cancel, dataDir: dataDir, options: testOptions(),
@@ -1021,8 +1021,8 @@ func TestPluginWorkerCancelRequestTargetsOriginalOperation(t *testing.T) {
 			requireWindows(t)
 
 			dataDir, sourceDir := t.TempDir(), t.TempDir()
-			first := testPackage(t, sourceDir, "first.nspark", "1.0.0", false)
-			second := testPackage(t, sourceDir, "second.nspark", "2.0.0", false)
+			first := testPackage(t, sourceDir, "first.nspp", "1.0.0", false)
+			second := testPackage(t, sourceDir, "second.nspp", "2.0.0", false)
 			ctx, cancel := context.WithCancel(t.Context())
 			options := testOptions()
 			open := options.OpenStore
@@ -1115,7 +1115,7 @@ func TestPluginWorkerPreCanceled(t *testing.T) {
 	cancel()
 	installer, _ := newTestInstaller(t, ctx, dataDir, testOptions())
 
-	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspark")); !errors.Is(err, context.Canceled) {
+	if err := installer.Prepare(filepath.Join(dataDir, "demo.nspp")); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Prepare() error = %v, want context.Canceled", err)
 	}
 	if err := installer.Close(); err != nil {
@@ -1179,7 +1179,7 @@ func TestPluginWorkerSnapshotDeepCopyAndRevision(t *testing.T) {
 	sourceDir := t.TempDir()
 	installer, recorder := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
-	first := testPackage(t, sourceDir, "v1.nspark", "1.0.0", true)
+	first := testPackage(t, sourceDir, "v1.nspp", "1.0.0", true)
 	if err := installer.Prepare(first); err != nil {
 		t.Fatalf("Prepare(v1) error = %v", err)
 	}
@@ -1198,16 +1198,16 @@ func TestPluginWorkerSnapshotDeepCopyAndRevision(t *testing.T) {
 		t.Fatalf("Records = %+v, want one", recordSnapshot.Records)
 	}
 	recordSnapshot.Records[0].Manifest.Capabilities[0] = "mutated"
-	recordSnapshot.Records[0].Source.Name = "mutated.nspark"
+	recordSnapshot.Records[0].Source.Name = "mutated.nspp"
 	again := installer.Snapshot()
 	if again.Records[0].Manifest.Capabilities[0] != "clipboard.read" {
 		t.Fatalf("Records 与 Snapshot 共享切片: %+v", again.Records[0].Manifest.Capabilities)
 	}
-	if again.Records[0].Source.Name != "v1.nspark" {
+	if again.Records[0].Source.Name != "v1.nspp" {
 		t.Fatalf("Records Source = %+v", again.Records[0].Source)
 	}
 
-	second := testPackage(t, sourceDir, "v2.nspark", "2.0.0", true)
+	second := testPackage(t, sourceDir, "v2.nspp", "2.0.0", true)
 	if err := installer.Prepare(second); err != nil {
 		t.Fatalf("Prepare(v2) error = %v", err)
 	}
@@ -1218,12 +1218,12 @@ func TestPluginWorkerSnapshotDeepCopyAndRevision(t *testing.T) {
 		t.Fatal("v2 Preview = nil")
 	}
 	previewSnapshot.Preview.Manifest.Capabilities[0] = "mutated"
-	previewSnapshot.Preview.Source.Name = "mutated.nspark"
+	previewSnapshot.Preview.Source.Name = "mutated.nspp"
 	previewAgain := installer.Snapshot()
 	if previewAgain.Preview == nil || previewAgain.Preview.Manifest.Capabilities[0] != "clipboard.read" {
 		t.Fatalf("Preview 与 Snapshot 共享切片: %+v", previewAgain.Preview)
 	}
-	if previewAgain.Preview.Source.Name != "v2.nspark" {
+	if previewAgain.Preview.Source.Name != "v2.nspp" {
 		t.Fatalf("Preview Source = %+v", previewAgain.Preview.Source)
 	}
 	if err := installer.Cancel(); err != nil {
@@ -1251,7 +1251,7 @@ func TestPluginWorkerCleanupFailureRetainsOwner(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	packagePath := testPackage(t, sourceDir, "cleanup.nspark", "1.0.0", false)
+	packagePath := testPackage(t, sourceDir, "cleanup.nspp", "1.0.0", false)
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
 
 	var calls atomic.Int32
@@ -1344,7 +1344,7 @@ func TestPluginWorkerTouchExtendsPreview(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	packagePath := testPackage(t, sourceDir, "touch.nspark", "1.0.0", false)
+	packagePath := testPackage(t, sourceDir, "touch.nspp", "1.0.0", false)
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, testOptions())
 	installer.setDurationsForTest(5*time.Second, 600*time.Millisecond)
 
@@ -1421,7 +1421,7 @@ func TestPluginWorkerCloseRetriesRetainedSession(t *testing.T) {
 			ctx, cancel := context.WithCancel(context.Background())
 			t.Cleanup(cancel)
 			dataDir := t.TempDir()
-			filename := testPackage(t, t.TempDir(), "close-retry.nspark", "1.0.0", false)
+			filename := testPackage(t, t.TempDir(), "close-retry.nspp", "1.0.0", false)
 			storeFault := errors.New("injected store handle close failure")
 			installer := New(ctx, dataDir, testOptions(), nil)
 			t.Cleanup(func() {
@@ -1578,7 +1578,7 @@ func TestPluginWorkerKeepsIndependentPolicyCapabilities(t *testing.T) {
 
 	dataDir := t.TempDir()
 	sourceDir := t.TempDir()
-	packagePath := testPackage(t, sourceDir, "policy.nspark", "1.0.0", true)
+	packagePath := testPackage(t, sourceDir, "policy.nspp", "1.0.0", true)
 	options := testOptions()
 	installer, _ := newTestInstaller(t, context.Background(), dataDir, options)
 

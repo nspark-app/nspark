@@ -27,7 +27,7 @@ func TestRunCatalogCheck(t *testing.T) {
 			"id": "dev.example.nspark-playground",
 			"name": "NSpark 插件测试台",
 			"repository": "nspark-app/plugins",
-			"release": {"tag": "v0.1.3", "asset": "nspark-plugin-example.nspark"},
+			"release": {"tag": "v0.1.3", "asset": "nspark-plugin-example.nspp"},
 			"version": "0.1.3",
 			"updatedAt": "2026-12-09T12:01:31Z"
 		}]

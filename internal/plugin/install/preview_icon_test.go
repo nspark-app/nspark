@@ -81,7 +81,7 @@ func writeIconFile(t *testing.T, dir, name string, data []byte) string {
 	return path
 }
 
-// sessionIconPackage 生成带指定图标的小型 .nspark 包。
+// sessionIconPackage 生成带指定图标的小型 .nspp 包。
 func sessionIconPackage(t *testing.T, dir, name, version, iconPath string, iconData []byte) string {
 	t.Helper()
 
@@ -333,7 +333,7 @@ func TestSessionPreviewIconIntegration(t *testing.T) {
 		}
 	}()
 
-	pkg := sessionIconPackage(t, sourceDir, "demo.nspark", "1.0.0",
+	pkg := sessionIconPackage(t, sourceDir, "demo.nspp", "1.0.0",
 		"assets/icon.png", makePNG(t, 4, 4))
 	session := prepareSession(t, store, pkg)
 	defer closeSession(t, session)
@@ -356,7 +356,7 @@ func TestSessionBrokenIconDoesNotBlockInstall(t *testing.T) {
 		}
 	}()
 
-	pkg := sessionIconPackage(t, sourceDir, "demo.nspark", "1.0.0",
+	pkg := sessionIconPackage(t, sourceDir, "demo.nspp", "1.0.0",
 		"assets/icon.png", []byte("not an image"))
 	session := prepareSession(t, store, pkg)
 	defer closeSession(t, session)

@@ -17,7 +17,7 @@ func testEntry() Entry {
 		ID:          "dev.nspark.example",
 		Name:        "示例插件",
 		Repository:  "nspark-dev/example",
-		Release:     Release{Tag: "v1.2.3", Asset: "example-1.2.3.nspark"},
+		Release:     Release{Tag: "v1.2.3", Asset: "example-1.2.3.nspp"},
 		Version:     "1.2.3",
 		Platforms:   []string{"windows"},
 		Permissions: []string{"clipboard.read"},
@@ -173,10 +173,10 @@ func TestDownloadWritesAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
-	if gotPath != "/nspark-dev/example/releases/download/v1.2.3/example-1.2.3.nspark" {
+	if gotPath != "/nspark-dev/example/releases/download/v1.2.3/example-1.2.3.nspp" {
 		t.Fatalf("request path = %q", gotPath)
 	}
-	if path != filepath.Join(dir, "example-1.2.3.nspark") {
+	if path != filepath.Join(dir, "example-1.2.3.nspp") {
 		t.Fatalf("path = %q", path)
 	}
 	data, err := os.ReadFile(path)
@@ -190,7 +190,7 @@ func TestDownloadWritesAsset(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != "example-1.2.3.nspark" {
+	if len(entries) != 1 || entries[0].Name() != "example-1.2.3.nspp" {
 		t.Fatalf("下载目录残留临时文件：%+v", entries)
 	}
 }
@@ -200,7 +200,7 @@ func TestDownloadRejectsInvalidInput(t *testing.T) {
 	client := &Client{ReleaseBaseURL: "https://example.invalid"}
 
 	bad := testEntry()
-	bad.Release.Asset = "../escape.nspark"
+	bad.Release.Asset = "../escape.nspp"
 	if _, err := client.Download(t.Context(), bad, dir); !errors.Is(err, ErrInvalidCatalog) {
 		t.Fatalf("Download() error = %v, want ErrInvalidCatalog", err)
 	}
@@ -211,7 +211,7 @@ func TestDownloadRejectsInvalidInput(t *testing.T) {
 
 func TestDownloadRejectsExistingAsset(t *testing.T) {
 	dir := t.TempDir()
-	final := filepath.Join(dir, "example-1.2.3.nspark")
+	final := filepath.Join(dir, "example-1.2.3.nspp")
 	if err := os.WriteFile(final, []byte("existing"), 0o644); err != nil {
 		t.Fatal(err)
 	}

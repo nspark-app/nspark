@@ -31,7 +31,7 @@ var (
 	ErrUnavailable = errors.New("app: local plugin installation is unavailable")
 	ErrNoPreview   = errors.New("app: no plugin preview to confirm")
 	ErrManyFiles   = errors.New("app: import one plugin package at a time")
-	ErrFile        = errors.New("app: select one local .nspark package")
+	ErrFile        = errors.New("app: select one local .nspp package")
 	// ErrIdentityMismatch 表示包内清单的 ID 或版本与市场目录条目不一致。
 	ErrIdentityMismatch = errors.New("app: plugin package identity does not match the market entry")
 )

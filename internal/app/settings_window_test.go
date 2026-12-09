@@ -115,7 +115,7 @@ func (h *settingsLifecycleHarness) detachSettingsAndPlugin(
 	t.Helper()
 	original := h.host.current
 	launcherWindow := windowSurfaces(h.app)[0]
-	filename := hostPluginPackage(t, "lifecycle.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "lifecycle.nspp", "1.0.0", nil)
 	h.app.Post(func() { h.receive([]string{filename}) })
 	launcherWindow.WaitFor("id:plugin-preview", 3*time.Second)
 	if page == "详情" {
@@ -277,7 +277,7 @@ func TestClosingOldLauncherDoesNotCancelCurrentSettingsPreview(t *testing.T) {
 	currentSettings.Press("id:launcher-brand")
 	currentSettings.Find("id:app-settings")
 	currentSettings.Press("id:app-settings-nav-plugins")
-	filename := hostPluginPackage(t, "new-settings.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "new-settings.nspp", "1.0.0", nil)
 	h.app.Post(func() { h.receive([]string{filename}) })
 	currentSettings.WaitFor("id:plugin-preview", 3*time.Second)
 	newSettings := h.host.settingsSession
@@ -619,7 +619,7 @@ func TestNativeDetachedSettingsResizesContent(t *testing.T) {
 // TestSettingsDetachPreservesDetailWithoutPopup 保留详情选择，但不迁移旧正文的菜单与返回处理器。
 func TestSettingsDetachPreservesDetailWithoutPopup(t *testing.T) {
 	h := startHostInstallHarness(t)
-	h.deliver(hostPluginPackage(t, "detail-detach.nspark", "1.0.0", nil))
+	h.deliver(hostPluginPackage(t, "detail-detach.nspp", "1.0.0", nil))
 	store := h.store(t)
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 	h.surface.Press("id:plugin-risk-open")
@@ -668,7 +668,7 @@ func TestSettingsDetachPreservesDetailWithoutPopup(t *testing.T) {
 // TestPluginInstallDetachPreservesPreviewOwnership 使用真实 Store 验证跨窗重挂不取消或提交预览。
 func TestPluginInstallDetachPreservesPreviewOwnership(t *testing.T) {
 	h := startHostInstallHarness(t)
-	h.deliver(hostPluginPackage(t, "detach.nspark", "1.0.0", nil))
+	h.deliver(hostPluginPackage(t, "detach.nspp", "1.0.0", nil))
 	store := h.store(t)
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 	before := h.state(t)
@@ -724,7 +724,7 @@ func TestPluginDetachedFilePickerReturnsToCurrentInstance(t *testing.T) {
 	h.surface.WaitFor("id:plugin-list", 3*time.Second)
 	h.surface.Key("ctrl+d")
 	window := h.app.Surface("title:" + settingsview.Title)
-	filename := hostPluginPackage(t, "picker.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "picker.nspp", "1.0.0", nil)
 	h.app.PickFiles = func(nsgotest.FilePick) []core.File { return []core.File{{Path: filename}} }
 	window.Press("id:plugin-import-more")
 	window.Press("id:plugin-import-local")

@@ -74,14 +74,14 @@ func TestRunTestInstallUsage(t *testing.T) {
 		args []string
 	}{
 		{name: "missing package"},
-		{name: "missing host API", args: []string{"-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "zero host API", args: []string{"-host-api", "0", "-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "host API overflow", args: []string{"-host-api", "4294967296", "-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "missing NSGo", args: []string{"-host-api", "1", "fixture.nspark"}},
-		{name: "multiple packages", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "a.nspark", "b.nspark"}},
-		{name: "empty capability", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspark"}},
-		{name: "empty update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "", "fixture.nspark"}},
-		{name: "blank update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "  ", "fixture.nspark"}},
+		{name: "missing host API", args: []string{"-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "zero host API", args: []string{"-host-api", "0", "-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "host API overflow", args: []string{"-host-api", "4294967296", "-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "missing NSGo", args: []string{"-host-api", "1", "fixture.nspp"}},
+		{name: "multiple packages", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "a.nspp", "b.nspp"}},
+		{name: "empty capability", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspp"}},
+		{name: "empty update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "", "fixture.nspp"}},
+		{name: "blank update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "  ", "fixture.nspp"}},
 		{name: "unknown option", args: []string{"-root", "unused"}},
 	}
 	for _, tt := range tests {
@@ -103,17 +103,17 @@ func TestParseLocalPackageFlags(t *testing.T) {
 	var stderr bytes.Buffer
 	opts, err := parseLocalPackageFlags("test-install", []string{
 		"-host-api", "3", "-nsgo", "1.2.3", "-capability", "clipboard.read", "-capability", "network",
-		"-update", "next.nspark", "first.nspark",
+		"-update", "next.nspp", "first.nspp",
 	}, &stderr)
 	if err != nil {
 		t.Fatalf("parseLocalPackageFlags() error = %v", err)
 	}
-	if opts.filename != "first.nspark" || opts.update != "next.nspark" ||
+	if opts.filename != "first.nspp" || opts.update != "next.nspp" ||
 		opts.hostAPIVersion != 3 || opts.nsgoVersion != "1.2.3" ||
 		!slices.Equal(opts.capabilities, []string{"clipboard.read", "network"}) {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
-	if _, err := parseCheckFlags([]string{"-update", "next.nspark"}, &stderr); !errors.Is(err, errUsage) {
+	if _, err := parseCheckFlags([]string{"-update", "next.nspp"}, &stderr); !errors.Is(err, errUsage) {
 		t.Fatalf("check accepted update option: %v", err)
 	}
 }
@@ -143,7 +143,7 @@ func TestTestInstallInPrepareFailure(t *testing.T) {
 			if _, ok := ctx.Deadline(); !ok {
 				t.Error("prepare did not receive deadline")
 			}
-			if filename != "fixture.nspark" || policy.Host.APIVersion != 3 || policy.Host.NSGoVersion != "1.2.3" ||
+			if filename != "fixture.nspp" || policy.Host.APIVersion != 3 || policy.Host.NSGoVersion != "1.2.3" ||
 				!slices.Equal(policy.Host.Capabilities, []string{"network"}) {
 				t.Error("prepare did not receive explicit package and host policy")
 			}
@@ -155,7 +155,7 @@ func TestTestInstallInPrepareFailure(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), checkTimeout)
 	defer cancel()
 	err := testInstallIn(ctx, localPackageOptions{checkOptions: checkOptions{
-		filename: "fixture.nspark", hostAPIVersion: 3, nsgoVersion: "1.2.3", capabilities: []string{"network"},
+		filename: "fixture.nspp", hostAPIVersion: 3, nsgoVersion: "1.2.3", capabilities: []string{"network"},
 	}}, open, io.Discard, base)
 	if !errors.Is(err, prepareErr) || !closed {
 		t.Fatalf("testInstallIn() error = %v, closed = %v", err, closed)

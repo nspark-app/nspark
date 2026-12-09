@@ -81,7 +81,7 @@ func TestPackRejectsJunctionProjectRoot(t *testing.T) {
 	linkedProject := filepath.Join(link, filepath.Base(dir))
 	before := snapshotTree(t, dir)
 
-	output := filepath.Join(t.TempDir(), "linked.nspark")
+	output := filepath.Join(t.TempDir(), "linked.nspp")
 	_, err := packWithCompiler(context.Background(), linkedProject, output,
 		PackOptions{Policy: testPolicy()}, unusedCompiler(t))
 	if !errors.Is(err, ErrInvalidTarget) {
@@ -104,13 +104,13 @@ func TestPackRejectsJunctionOutputParent(t *testing.T) {
 	makeJunction(t, link, realOut)
 	before := snapshotTree(t, realOut)
 
-	output := filepath.Join(link, "linked.nspark")
+	output := filepath.Join(link, "linked.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output,
 		PackOptions{Policy: testPolicy()}, stubBundle(t, "console.log('junction');\n"))
 	if !errors.Is(err, ErrInvalidOutput) {
 		t.Fatalf("Pack() error = %v, want ErrInvalidOutput", err)
 	}
-	mustNotExist(t, filepath.Join(realOut, "linked.nspark"))
+	mustNotExist(t, filepath.Join(realOut, "linked.nspp"))
 	assertNoStaging(t, realOut)
 	assertTreeEqual(t, before, snapshotTree(t, realOut))
 }
@@ -131,7 +131,7 @@ func TestPackRejectsJunctionInsideRoot(t *testing.T) {
 			return "console.log('config-junction');\n", nil
 		})
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "config-junction.nspark")
+		output := filepath.Join(outParent, "config-junction.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output,
 			PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrCompile) || !errors.Is(err, ErrUnsafePath) {
@@ -148,7 +148,7 @@ func TestPackRejectsJunctionInsideRoot(t *testing.T) {
 		makeJunction(t, filepath.Join(dir, "src", "link.tsx"), realSource)
 		before := snapshotTree(t, realSource)
 
-		output := filepath.Join(t.TempDir(), "source-junction.nspark")
+		output := filepath.Join(t.TempDir(), "source-junction.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Source: "src/link.tsx",
 			Policy: testPolicy(),
@@ -169,7 +169,7 @@ func TestPackRejectsJunctionInsideRoot(t *testing.T) {
 		makeJunction(t, filepath.Join(dir, "data-link"), realResource)
 		before := snapshotTree(t, realResource)
 
-		output := filepath.Join(t.TempDir(), "resource-junction.nspark")
+		output := filepath.Join(t.TempDir(), "resource-junction.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Resources: []string{"data-link"},
 			Policy:    testPolicy(),
@@ -188,7 +188,7 @@ func TestPackRejectsJunctionInsideRoot(t *testing.T) {
 		makeJunction(t, filepath.Join(dir, "data", "linkdir"), realResource)
 		before := snapshotTree(t, realResource)
 
-		output := filepath.Join(t.TempDir(), "child-junction.nspark")
+		output := filepath.Join(t.TempDir(), "child-junction.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Resources: []string{"data"},
 			Policy:    testPolicy(),

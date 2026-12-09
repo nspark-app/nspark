@@ -18,7 +18,7 @@ import (
 func TestPluginUninstallFromDetailRemovesInstallation(t *testing.T) {
 	requireWindowsStore(t)
 	h := startHostInstallHarness(t)
-	h.deliver(hostPluginPackage(t, "uninstall.nspark", "1.0.0", nil))
+	h.deliver(hostPluginPackage(t, "uninstall.nspp", "1.0.0", nil))
 	store := h.store(t)
 
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)

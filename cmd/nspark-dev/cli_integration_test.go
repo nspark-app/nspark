@@ -102,7 +102,7 @@ func TestCLIChainCreatePackCheckTestInstall(t *testing.T) {
 	if err := os.Mkdir(outputDir, 0o755); err != nil {
 		t.Fatalf("Mkdir(%q) error = %v", outputDir, err)
 	}
-	output := filepath.Join(outputDir, "minimal.nspark")
+	output := filepath.Join(outputDir, "minimal.nspp")
 
 	code, stdout, stderr := runCLI(t, "create",
 		"-id", "dev.example.cli", "-name", "CLI 示例", "-host-api", "1", "-nsgo", "0.5.0", projectDir)
@@ -225,7 +225,7 @@ func TestCLIPackBrokenTSXLeavesNoOutput(t *testing.T) {
 		t.Fatalf("WriteFile(main.tsx) error = %v", err)
 	}
 
-	output := filepath.Join(outputDir, "broken.nspark")
+	output := filepath.Join(outputDir, "broken.nspp")
 	code, stdout, stderr := runCLI(t, "pack",
 		"-output", output, projectDir)
 	if code != exitFailure {
@@ -256,7 +256,7 @@ func TestCLIPackWriterFailureKeepsOutput(t *testing.T) {
 		t.Fatalf("create = %d; stderr=%q", code, stderr)
 	}
 
-	output := filepath.Join(outputDir, "minimal.nspark")
+	output := filepath.Join(outputDir, "minimal.nspp")
 	var writeStderr bytes.Buffer
 	code = runPackWith(context.Background(), []string{
 		"-output", output, projectDir,

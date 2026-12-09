@@ -178,7 +178,7 @@ func TestSetEnabledUpdatePreservesStateAndRejectsOldVersion(t *testing.T) {
 		t.Fatal(err)
 	}
 	update := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, t.TempDir(), "update.nspark", "2.0.0")), original.TransactionID)
+		storePackage(t, t.TempDir(), "update.nspp", "2.0.0")), original.TransactionID)
 	if !update.Record.Enabled {
 		t.Fatal("update did not preserve enabled state")
 	}
@@ -204,7 +204,7 @@ func TestSetEnabledValidatesExpectedAndFullRecords(t *testing.T) {
 			r.Directory, _ = catalog.VersionDirectory(r.Manifest.ID, r.Manifest.Version, r.TransactionID)
 		}, want: ErrPluginNotInstalled},
 		{name: "different state same transaction", change: func(r *catalog.Record) { r.Enabled = true }, want: ErrTransactionConflict},
-		{name: "different source same transaction", change: func(r *catalog.Record) { r.Source.Name = "other.nspark" }, want: ErrTransactionConflict},
+		{name: "different source same transaction", change: func(r *catalog.Record) { r.Source.Name = "other.nspp" }, want: ErrTransactionConflict},
 		{name: "different manifest same transaction", change: func(r *catalog.Record) { r.Manifest.Name = "other" }, want: ErrTransactionConflict},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -225,7 +225,7 @@ func TestSetEnabledRejectsChangedDiskAndSnapshot(t *testing.T) {
 		change func(*catalog.Record)
 	}{
 		{name: "state", change: func(r *catalog.Record) { r.Enabled = true }},
-		{name: "source", change: func(r *catalog.Record) { r.Source.Name = "changed.nspark" }},
+		{name: "source", change: func(r *catalog.Record) { r.Source.Name = "changed.nspp" }},
 		{name: "manifest", change: func(r *catalog.Record) { r.Manifest.Name = "Changed" }},
 		{name: "transaction", change: func(r *catalog.Record) {
 			r.TransactionID = storeTestTxAlt
@@ -265,7 +265,7 @@ func TestSetEnabledRechecksCurrentBeforePublish(t *testing.T) {
 	t.Parallel()
 	store, record := bundleFixture(t, false)
 	changed := record.Clone()
-	changed.Source.Name = "changed-after-temp.nspark"
+	changed.Source.Name = "changed-after-temp.nspp"
 	create := store.ops.createFile
 	store.ops.createFile = func(root *os.Root, logical string, data []byte) (bool, error) {
 		created, err := create(root, logical, data)
@@ -483,7 +483,7 @@ func TestSetEnabledReplaceOutcomesIgnoreCallerCancellation(t *testing.T) {
 						}
 					case "different record":
 						changed := target.Clone()
-						changed.Source.Name = "unknown.nspark"
+						changed.Source.Name = "unknown.nspp"
 						writeCurrentFile(t, store.rootPath, changed)
 					case "corrupt":
 						if err := os.WriteFile(filepath.Join(store.rootPath, record.Manifest.ID, currentFilename), []byte("{broken"), 0o644); err != nil {

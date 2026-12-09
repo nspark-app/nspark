@@ -85,7 +85,7 @@ func (a *Application) Run(ctx context.Context) error {
 	}
 
 	// 文件 URL、相对路径和单实例交付交给 NSGo；这里只筛选本地插件包。
-	// .nspark 关联由 cmd/nspark/nsgo.yaml 的 file_types 声明、安装程序注册；
+	// .nspp 关联由 cmd/nspark/nsgo.yaml 的 file_types 声明、安装程序注册；
 	// 运行中的应用不写系统关联，单实例交付同样来自 NSGo 的构建配置。
 	nsgo.Run(func(cx *core.Scope) { a.start(ctx, cx) }, nsgo.LaunchFiles(pluginLaunchFiles))
 	return ctx.Err()

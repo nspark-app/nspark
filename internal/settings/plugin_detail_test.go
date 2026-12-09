@@ -23,7 +23,7 @@ func detailTestRecord(t *testing.T, enabled bool) catalog.Record {
 	record := catalog.Record{
 		FormatVersion: catalog.RecordFormatVersion,
 		TransactionID: strings.Repeat("A", 26), Enabled: enabled,
-		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "detail.nspark"},
+		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "detail.nspp"},
 		Manifest: manifest.Manifest{
 			Format: manifest.Format, FormatVersion: manifest.FormatVersion, Target: manifest.Target,
 			ID: detailTestID, Name: "详情测试", Description: "不运行的静态插件详情", Version: "1.0.0",

@@ -17,7 +17,7 @@ import (
 func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 	t.Parallel()
 
-	injectedPath := `C:\Users\someone\secret.nspark`
+	injectedPath := `C:\Users\someone\secret.nspp`
 	tests := []struct {
 		name string
 		err  error

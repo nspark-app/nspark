@@ -25,7 +25,7 @@ func TestCreatePackRealCompiler(t *testing.T) {
 	before := snapshotTree(t, dir)
 
 	outParent := t.TempDir()
-	output := filepath.Join(outParent, "minimal.nspark")
+	output := filepath.Join(outParent, "minimal.nspp")
 	packed, err := Pack(context.Background(), dir, output, PackOptions{Policy: testPolicy()})
 	if err != nil {
 		t.Fatalf("Pack() error = %v", err)
@@ -47,7 +47,7 @@ func TestCreatePackRealCompiler(t *testing.T) {
 	assertNoStaging(t, outParent)
 
 	// 同一输入的真实编译产物应保持字节稳定。
-	second := filepath.Join(outParent, "second.nspark")
+	second := filepath.Join(outParent, "second.nspp")
 	if _, err := Pack(context.Background(), dir, second, PackOptions{Policy: testPolicy()}); err != nil {
 		t.Fatalf("second Pack() error = %v", err)
 	}
@@ -68,7 +68,7 @@ func TestCreatePackRealCompiler(t *testing.T) {
 	if err := os.WriteFile(source, []byte("function broken( {\n"), 0o644); err != nil {
 		t.Fatalf("WriteFile(main.tsx) error = %v", err)
 	}
-	badOutput := filepath.Join(outParent, "bad.nspark")
+	badOutput := filepath.Join(outParent, "bad.nspp")
 	if _, err := Pack(context.Background(), dir, badOutput, PackOptions{Policy: testPolicy()}); !errors.Is(err, ErrCompile) {
 		t.Fatalf("Pack(bad TSX) error = %v, want ErrCompile", err)
 	}
@@ -113,7 +113,7 @@ func TestPackRealCompilerMissingImport(t *testing.T) {
 				t.Fatalf("WriteFile(main.tsx) error = %v", err)
 			}
 
-			output := filepath.Join(t.TempDir(), "missing.nspark")
+			output := filepath.Join(t.TempDir(), "missing.nspp")
 			_, err := Pack(context.Background(), dir, output, PackOptions{Policy: testPolicy()})
 			if !errors.Is(err, ErrCompile) {
 				t.Fatalf("Pack() error = %v, want ErrCompile", err)
@@ -141,7 +141,7 @@ func TestPackRealCompilerSurfacesOversizedConfig(t *testing.T) {
 	}
 
 	outParent := t.TempDir()
-	output := filepath.Join(outParent, "config.nspark")
+	output := filepath.Join(outParent, "config.nspp")
 	_, err := Pack(context.Background(), dir, output, PackOptions{Policy: testPolicy()})
 	if !errors.Is(err, ErrCompile) || !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("Pack() error = %v, want ErrCompile/ErrLimitExceeded", err)
@@ -162,7 +162,7 @@ func TestPackRealCompilerRejectsDirectoryConfig(t *testing.T) {
 	}
 
 	outParent := t.TempDir()
-	output := filepath.Join(outParent, "directory-config.nspark")
+	output := filepath.Join(outParent, "directory-config.nspp")
 	_, err := Pack(context.Background(), dir, output, PackOptions{Policy: testPolicy()})
 	if !errors.Is(err, ErrCompile) {
 		t.Fatalf("Pack() error = %v, want ErrCompile", err)
@@ -185,7 +185,7 @@ func TestCreatePackRealCompilerPreservesPluginName(t *testing.T) {
 		t.Fatalf("Create() error = %v", err)
 	}
 
-	output := filepath.Join(t.TempDir(), "name.nspark")
+	output := filepath.Join(t.TempDir(), "name.nspp")
 	packed, err := Pack(context.Background(), dir, output, PackOptions{Policy: testPolicy()})
 	if err != nil {
 		t.Fatalf("Pack() error = %v", err)

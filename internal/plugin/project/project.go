@@ -1,4 +1,4 @@
-// Package project 创建最小 NSpark 插件项目，并把本地项目打包成 .nspark。
+// Package project 创建最小 NSpark 插件项目，并把本地项目打包成 .nspp。
 //
 // 本包只处理开发者本地目录：创建不含能力声明的最小 TSX 项目，读取根
 // manifest.json，用 NSGo v0.5.0 的公开 tsx/bundler 编译源入口，显式收集

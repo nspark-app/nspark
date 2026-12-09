@@ -32,7 +32,7 @@ func pluginSearchRecord(t *testing.T, id string, enabled bool) catalog.Record {
 	}
 	return catalog.Record{
 		FormatVersion: catalog.RecordFormatVersion, TransactionID: tx, Directory: directory,
-		Enabled: enabled, Source: catalog.Source{Kind: catalog.SourceLocal, Name: "fixture.nspark"},
+		Enabled: enabled, Source: catalog.Source{Kind: catalog.SourceLocal, Name: "fixture.nspp"},
 		Manifest: manifest.Manifest{
 			Format: manifest.Format, FormatVersion: manifest.FormatVersion, Target: manifest.Target,
 			ID: id, Name: "时间工具", Version: "1.0.0", Entry: "bundle.js",
@@ -63,7 +63,7 @@ func TestPluginSearchEntries(t *testing.T) {
 			t.Errorf("Match(%q) = %+v", query, got)
 		}
 	}
-	for _, query := range []string{"禁用示例", disabled.Manifest.ID, "bundle.js", "fixture.nspark"} {
+	for _, query := range []string{"禁用示例", disabled.Manifest.ID, "bundle.js", "fixture.nspp"} {
 		if got := idx.Match(query); len(got) != 0 {
 			t.Errorf("non-discovery metadata became searchable: query=%q results=%+v", query, got)
 		}
@@ -267,12 +267,12 @@ func pluginSearchMatches(t *testing.T, h *hostInstallHarness, query string) []se
 
 // TestPluginSearchStartupPackagePrecedesRefresh 覆盖注册前缓存的启动包异步交付，不执行夹具 bundle。
 func TestPluginSearchStartupPackagePrecedesRefresh(t *testing.T) {
-	filename := hostPluginPackage(t, "startup.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "startup.nspp", "1.0.0", nil)
 	h := startHostInstallHarness(t, filename)
 	h.store(t)
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 	state := h.state(t)
-	if state.Phase != installflow.Previewing || state.Preview == nil || state.Preview.Source.Name != "startup.nspark" {
+	if state.Phase != installflow.Previewing || state.Preview == nil || state.Preview.Source.Name != "startup.nspp" {
 		t.Fatalf("startup package was lost to automatic refresh: %+v", state)
 	}
 	if len(pluginSearchMatches(t, h, hostTestPluginID)) != 0 {
@@ -287,7 +287,7 @@ func TestPluginSearchInstallCancelUpdateAndFailure(t *testing.T) {
 	h := startHostInstallHarness(t)
 	record := pluginSearchRecord(t, hostTestPluginID, true)
 	writeSearchInstallation(t, h.root, record)
-	update := hostPluginPackage(t, "update.nspark", "2.0.0", func(m *manifest.Manifest) {
+	update := hostPluginPackage(t, "update.nspp", "2.0.0", func(m *manifest.Manifest) {
 		m.Name, m.Description, m.Keywords = "新版工具", "更新后的本地示例", []string{"new-keyword"}
 	})
 	h.deliver(update)
@@ -321,7 +321,7 @@ func TestPluginSearchInstallCancelUpdateAndFailure(t *testing.T) {
 		t.Fatalf("update fixture did not preserve existing enabled state: %+v", installed)
 	}
 
-	bad := hostPluginPackage(t, "bad.nspark", "3.0.0", func(m *manifest.Manifest) {
+	bad := hostPluginPackage(t, "bad.nspp", "3.0.0", func(m *manifest.Manifest) {
 		m.Capabilities = []string{"clipboard.read"}
 	})
 	before := h.state(t).Revision
@@ -334,7 +334,7 @@ func TestPluginSearchInstallCancelUpdateAndFailure(t *testing.T) {
 		t.Fatal("failed preparation replaced last-good index or installation")
 	}
 
-	fresh := hostPluginPackage(t, "new.nspark", "1.0.0", func(m *manifest.Manifest) {
+	fresh := hostPluginPackage(t, "new.nspp", "1.0.0", func(m *manifest.Manifest) {
 		m.ID, m.Name, m.Keywords = "dev.fixture.new", "新装示例", []string{"fresh-enabled"}
 	})
 	h.deliver(fresh)

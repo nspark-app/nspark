@@ -10,7 +10,7 @@ import (
 )
 
 // TestNSGoConfigAssociatesNSParkPackage 固定 Windows 安装程序的文件关联声明。
-// 声明缺失时安装后不会注册 .nspark，双击包文件的入口会静默失效；
+// 声明缺失时安装后不会注册 .nspp，双击包文件的入口会静默失效；
 // 这里同时要求扩展名与运行时的安装包后缀一致，避免两处定义漂移。
 func TestNSGoConfigAssociatesNSParkPackage(t *testing.T) {
 	config, err := project.Load(".")

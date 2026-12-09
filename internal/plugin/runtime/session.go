@@ -1,4 +1,4 @@
-// Package runtime 为已安装的 .nspark bundle 提供宿主内部的原生 TSX 会话。
+// Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
 // 只接收已启用、固定事务且不声明能力的版本；不提供启用、授权、Host API、
 // 持久化或独立窗口。进程内运行与空 capability 不是 OS 沙箱：NSGo 0.5.0 仍向

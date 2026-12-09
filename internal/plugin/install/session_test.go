@@ -57,7 +57,7 @@ func TestPrepareSessionCleanupFailureRetainsOwner(t *testing.T) {
 			t.Errorf("Store.Close() error = %v", err)
 		}
 	})
-	filename := storePackage(t, t.TempDir(), "cancel.nspark", "1.0.0")
+	filename := storePackage(t, t.TempDir(), "cancel.nspp", "1.0.0")
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	var prepared *Prepared
@@ -111,7 +111,7 @@ func TestPrepareSessionCanceledAfterPrepare(t *testing.T) {
 	})
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
-	filename := storePackage(t, t.TempDir(), "cancel.nspark", "1.0.0")
+	filename := storePackage(t, t.TempDir(), "cancel.nspp", "1.0.0")
 	session, err := prepareSessionWithIcon(ctx, store, filename, testPolicy(),
 		func(context.Context, *Prepared) (string, error) {
 			cancel()
@@ -135,7 +135,7 @@ func TestSessionPreCanceledConfirmDoesNotConsume(t *testing.T) {
 			t.Errorf("Store.Close() error = %v", err)
 		}
 	})
-	session := prepareSession(t, store, storePackage(t, t.TempDir(), "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, t.TempDir(), "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -163,14 +163,14 @@ func TestSessionFirstInstall(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 
 	preview := session.Preview()
 	if preview.Current != nil {
 		t.Fatalf("first preview Current = %+v, want nil", preview.Current)
 	}
-	wantSource := catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"}
+	wantSource := catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspp"}
 	if preview.Source != wantSource {
 		t.Fatalf("Source = %+v, want %+v", preview.Source, wantSource)
 	}
@@ -235,7 +235,7 @@ func TestSessionUpdatePreservesOldVersion(t *testing.T) {
 
 	store := openStore(t, root)
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
 	// 模拟既有启用状态后重新加载 Store。
 	enabled := first.Record.Clone()
@@ -251,7 +251,7 @@ func TestSessionUpdatePreservesOldVersion(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer closeSession(t, session)
 
 	preview := session.Preview()
@@ -301,22 +301,22 @@ func TestSessionPreviewSourceChanged(t *testing.T) {
 		}
 	}()
 	mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "original.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "original.nspp", "1.0.0")), "")
 
-	same := prepareSession(t, store, storePackage(t, sourceDir, "original.nspark", "2.0.0"))
+	same := prepareSession(t, store, storePackage(t, sourceDir, "original.nspp", "2.0.0"))
 	if same.Preview().SourceChanged {
 		t.Fatal("same filename SourceChanged = true")
 	}
 	closeSession(t, same)
 
-	renamed := prepareSession(t, store, storePackage(t, sourceDir, "renamed.nspark", "2.0.0"))
+	renamed := prepareSession(t, store, storePackage(t, sourceDir, "renamed.nspp", "2.0.0"))
 	defer closeSession(t, renamed)
 
 	preview := renamed.Preview()
 	if !preview.SourceChanged {
 		t.Fatal("renamed package SourceChanged = false, want true")
 	}
-	if preview.Source.Name != "renamed.nspark" {
+	if preview.Source.Name != "renamed.nspp" {
 		t.Fatalf("Source.Name = %q", preview.Source.Name)
 	}
 }
@@ -336,9 +336,9 @@ func TestSessionRejectsSameVersion(t *testing.T) {
 		}
 	}()
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 
 	preview := session.Preview()
@@ -379,9 +379,9 @@ func TestSessionPreviewDeepCopy(t *testing.T) {
 		}
 	}()
 	mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer closeSession(t, session)
 
 	first := session.Preview()
@@ -392,7 +392,7 @@ func TestSessionPreviewDeepCopy(t *testing.T) {
 
 	first.Manifest.Capabilities[0] = "mutated"
 	first.Current.Manifest.Capabilities[0] = "mutated-current"
-	first.Source.Name = "mutated.nspark"
+	first.Source.Name = "mutated.nspp"
 	first.IconDataURI = "mutated"
 
 	second := session.Preview()
@@ -402,7 +402,7 @@ func TestSessionPreviewDeepCopy(t *testing.T) {
 	if second.Current.Manifest.Capabilities[0] != "clipboard.read" {
 		t.Fatalf("preview Current shares slice: %v", second.Current.Manifest.Capabilities)
 	}
-	if second.Source.Name != "demo.nspark" {
+	if second.Source.Name != "demo.nspp" {
 		t.Fatalf("preview Source = %+v", second.Source)
 	}
 	if second.IconDataURI != "" {
@@ -425,14 +425,14 @@ func TestSessionConflictAfterOtherCommit(t *testing.T) {
 		}
 	}()
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer closeSession(t, session)
 
 	// 预览之后另一个事务发布；会话确认必须使用固定的旧 transaction ID。
 	other := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "3.0.0")), first.Record.TransactionID)
+		storePackage(t, sourceDir, "demo.nspp", "3.0.0")), first.Record.TransactionID)
 
 	if _, err := session.Confirm(ctx); !errors.Is(err, ErrTransactionConflict) {
 		t.Fatalf("Confirm(stale expected) error = %v, want ErrTransactionConflict", err)
@@ -462,7 +462,7 @@ func TestSessionConcurrentConfirmSingleCommit(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 
 	type outcome struct {
@@ -530,7 +530,7 @@ func TestSessionConfirmWaitCancellation(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 	entered, release := blockCommit(t, store)
 
@@ -588,7 +588,7 @@ func TestSessionConfirmAndCloseSerialized(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	entered, release := blockCommit(t, store)
 
 	firstErr := make(chan error, 1)
@@ -644,8 +644,8 @@ func TestSessionFailureCleanupOnlyOwnStaging(t *testing.T) {
 		}
 	}()
 
-	first := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
-	second := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	first := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
+	second := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	firstDir := first.prepared.Directory()
 	secondDir := second.prepared.Directory()
 
@@ -687,7 +687,7 @@ func TestSessionCloseCleanupRetry(t *testing.T) {
 		}
 	}()
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	defer closeSession(t, session)
 
 	prepared := session.prepared
@@ -730,9 +730,9 @@ func TestSessionConfirmPublishedWithError(t *testing.T) {
 		}
 	}()
 	mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer closeSession(t, session)
 
 	// 提交点已经到达，但事务日志清理失败：必须返回 Committed=true 与错误。
@@ -792,9 +792,9 @@ func TestSessionConfirmUncertainKeepsEvidence(t *testing.T) {
 		}
 	}()
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	session := prepareSession(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer closeSession(t, session)
 
 	// 替换 current 时写入损坏内容并报错，让提交结果无法判断。

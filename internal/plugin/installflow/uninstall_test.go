@@ -137,7 +137,7 @@ func TestPluginWorkerUninstallRejectsPreviewAndBusy(t *testing.T) {
 	installer.pending = false
 	installer.mu.Unlock()
 
-	filename := testPackage(t, t.TempDir(), "preview.nspark", "1.0.0", true)
+	filename := testPackage(t, t.TempDir(), "preview.nspp", "1.0.0", true)
 	if err := installer.Prepare(filename); err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +210,7 @@ func recordForTest(t *testing.T) catalog.Record {
 		FormatVersion: catalog.RecordFormatVersion,
 		TransactionID: "CCCCCCCCCCCCCCCCCCCCCCCCCC",
 		Directory:     directory,
-		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "test.nspark"},
+		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "test.nspp"},
 		Manifest:      parsed,
 	}
 }

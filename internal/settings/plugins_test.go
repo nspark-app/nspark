@@ -124,7 +124,7 @@ func TestPluginPreviewSourceLabel(t *testing.T) {
 		want   string
 	}{
 		{name: "缺失来源", want: "本地文件"},
-		{name: "本地包", source: catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"}, want: "本地文件 · demo.nspark"},
+		{name: "本地包", source: catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspp"}, want: "本地文件 · demo.nspp"},
 	}
 
 	for _, tc := range cases {
@@ -272,7 +272,7 @@ func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
 			ID: "example.local", Name: "示例插件", Version: "1.0.0",
 			Description: "仅用于无头展示测试", Capabilities: []string{"clipboard.read"},
 		},
-		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "example.nspark"},
+		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "example.nspp"},
 	}
 	state := installflow.State{Phase: installflow.Previewing, Preview: &preview}
 	confirmed, canceled := 0, 0

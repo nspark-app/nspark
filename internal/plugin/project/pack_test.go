@@ -22,7 +22,7 @@ func TestPackValidProject(t *testing.T) {
 	if err := os.WriteFile(sibling, []byte("keep"), 0o644); err != nil {
 		t.Fatalf("WriteFile(sibling) error = %v", err)
 	}
-	output := filepath.Join(outParent, "minimal.nspark")
+	output := filepath.Join(outParent, "minimal.nspp")
 	bundle := "console.log('compiled');\n"
 
 	compile := stubCompile(t, func(fsys fs.FS, entry string) (string, error) {
@@ -95,7 +95,7 @@ func TestPackPreservesPluginNameLiteral(t *testing.T) {
 		return string(data), nil
 	})
 
-	output := filepath.Join(t.TempDir(), "name.nspark")
+	output := filepath.Join(t.TempDir(), "name.nspp")
 	if _, err := packWithCompiler(context.Background(), dir, output,
 		PackOptions{Policy: testPolicy()}, compile); err != nil {
 		t.Fatalf("Pack() error = %v", err)
@@ -123,8 +123,8 @@ func TestPackDeterministic(t *testing.T) {
 	outParent := t.TempDir()
 	compile := stubBundle(t, "console.log('stable');\n")
 
-	first := filepath.Join(outParent, "first.nspark")
-	second := filepath.Join(outParent, "second.nspark")
+	first := filepath.Join(outParent, "first.nspp")
+	second := filepath.Join(outParent, "second.nspp")
 	if _, err := packWithCompiler(context.Background(), dir, first, PackOptions{Policy: testPolicy()}, compile); err != nil {
 		t.Fatalf("Pack(first) error = %v", err)
 	}
@@ -154,7 +154,7 @@ func TestPackIconAndResources(t *testing.T) {
 	writeFile(t, dir, "tools/helper.exe", "MZ-not-executed")
 	compile := stubBundle(t, "console.log('assets');\n")
 
-	output := filepath.Join(t.TempDir(), "assets.nspark")
+	output := filepath.Join(t.TempDir(), "assets.nspp")
 	before := snapshotTree(t, dir)
 	if _, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 		Resources: []string{"data", "tools/helper.exe", "assets"},
@@ -229,7 +229,7 @@ func TestPackRejectsBadManifest(t *testing.T) {
 			compile := unusedCompiler(t)
 
 			outParent := t.TempDir()
-			output := filepath.Join(outParent, "bad.nspark")
+			output := filepath.Join(outParent, "bad.nspp")
 			_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 			if !errors.Is(err, test.want) {
 				t.Fatalf("Pack() error = %v, want %v", err, test.want)
@@ -249,7 +249,7 @@ func TestPackCompileFailures(t *testing.T) {
 		})
 
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "bad.nspark")
+		output := filepath.Join(outParent, "bad.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrCompile) {
 			t.Fatalf("Pack() error = %v, want ErrCompile", err)
@@ -262,7 +262,7 @@ func TestPackCompileFailures(t *testing.T) {
 		dir, _ := createTestProject(t)
 		compile := stubBundle(t, "  \n")
 
-		output := filepath.Join(t.TempDir(), "empty.nspark")
+		output := filepath.Join(t.TempDir(), "empty.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrCompile) {
 			t.Fatalf("Pack() error = %v, want ErrCompile", err)
@@ -277,7 +277,7 @@ func TestPackCompileFailures(t *testing.T) {
 		}
 		compile := stubBundle(t, "unused")
 
-		output := filepath.Join(t.TempDir(), "missing.nspark")
+		output := filepath.Join(t.TempDir(), "missing.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrInvalidSource) {
 			t.Fatalf("Pack() error = %v, want ErrInvalidSource", err)
@@ -314,7 +314,7 @@ func TestPackResourceValidation(t *testing.T) {
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			output := filepath.Join(t.TempDir(), "bad.nspark")
+			output := filepath.Join(t.TempDir(), "bad.nspp")
 			_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 				Resources: []string{test.resource},
 				Policy:    testPolicy(),
@@ -339,7 +339,7 @@ func TestPackRejectsSymlinkResource(t *testing.T) {
 		t.Skipf("creating symlink is unavailable: %v", err)
 	}
 
-	output := filepath.Join(t.TempDir(), "link.nspark")
+	output := filepath.Join(t.TempDir(), "link.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 		Resources: []string{"data"},
 		Policy:    testPolicy(),
@@ -398,7 +398,7 @@ func TestPackGeneratedPathConflicts(t *testing.T) {
 			options := test.pack
 			options.Policy = testPolicy()
 
-			output := filepath.Join(t.TempDir(), "conflict.nspark")
+			output := filepath.Join(t.TempDir(), "conflict.nspp")
 			_, err := packWithCompiler(context.Background(), dir, output, options, compile)
 			if !errors.Is(err, ErrResourceConflict) {
 				t.Fatalf("Pack() error = %v, want ErrResourceConflict", err)
@@ -470,7 +470,7 @@ func TestPackLimits(t *testing.T) {
 			options.Policy = policy
 
 			outParent := t.TempDir()
-			output := filepath.Join(outParent, "limit.nspark")
+			output := filepath.Join(outParent, "limit.nspp")
 			_, err := packWithCompiler(context.Background(), dir, output, options, compile)
 			if !errors.Is(err, ErrLimitExceeded) {
 				t.Fatalf("Pack() error = %v, want ErrLimitExceeded", err)
@@ -489,7 +489,7 @@ func TestPackCancel(t *testing.T) {
 		cancel()
 
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "cancel.nspark")
+		output := filepath.Join(outParent, "cancel.nspp")
 		_, err := packWithCompiler(ctx, dir, output, PackOptions{Policy: testPolicy()}, unusedCompiler(t))
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Pack() error = %v, want context.Canceled", err)
@@ -508,7 +508,7 @@ func TestPackCancel(t *testing.T) {
 		})
 
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "cancel.nspark")
+		output := filepath.Join(outParent, "cancel.nspp")
 		_, err := packWithCompiler(ctx, dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, context.Canceled) {
 			t.Fatalf("Pack() error = %v, want context.Canceled", err)
@@ -539,7 +539,7 @@ func TestPackOutputValidation(t *testing.T) {
 	})
 
 	t.Run("missing parent", func(t *testing.T) {
-		output := filepath.Join(t.TempDir(), "missing", "bad.nspark")
+		output := filepath.Join(t.TempDir(), "missing", "bad.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrInvalidOutput) {
 			t.Fatalf("Pack() error = %v, want ErrInvalidOutput", err)
@@ -548,7 +548,7 @@ func TestPackOutputValidation(t *testing.T) {
 
 	t.Run("existing directory", func(t *testing.T) {
 		parent := t.TempDir()
-		output := filepath.Join(parent, "existing.nspark")
+		output := filepath.Join(parent, "existing.nspp")
 		if err := os.Mkdir(output, 0o755); err != nil {
 			t.Fatalf("Mkdir(output) error = %v", err)
 		}
@@ -564,7 +564,7 @@ func TestPackOutputValidation(t *testing.T) {
 func TestPackReplacesExistingOutput(t *testing.T) {
 	dir, _ := createTestProject(t)
 	parent := t.TempDir()
-	output := filepath.Join(parent, "existing.nspark")
+	output := filepath.Join(parent, "existing.nspp")
 	if err := os.WriteFile(output, []byte("old package"), 0o644); err != nil {
 		t.Fatalf("WriteFile(output) error = %v", err)
 	}
@@ -587,7 +587,7 @@ func TestPackReplacesExistingOutput(t *testing.T) {
 func TestPackFailurePreservesExistingOutput(t *testing.T) {
 	dir, _ := createTestProject(t)
 	parent := t.TempDir()
-	output := filepath.Join(parent, "existing.nspark")
+	output := filepath.Join(parent, "existing.nspp")
 	if err := os.WriteFile(output, []byte("keep"), 0o644); err != nil {
 		t.Fatalf("WriteFile(output) error = %v", err)
 	}
@@ -618,7 +618,7 @@ func TestPackVerifyRejectsIncompatibleHost(t *testing.T) {
 		policy := testPolicy()
 		policy.Host.APIVersion = 2
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "host.nspark")
+		output := filepath.Join(outParent, "host.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: policy}, compile)
 		if !errors.Is(err, ErrVerify) || !errors.Is(err, manifest.ErrIncompatibleHostAPI) {
 			t.Fatalf("Pack() error = %v, want ErrVerify/ErrIncompatibleHostAPI", err)
@@ -635,7 +635,7 @@ func TestPackVerifyRejectsIncompatibleHost(t *testing.T) {
 		compile := stubBundle(t, "console.log('capability');\n")
 
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "capability.nspark")
+		output := filepath.Join(outParent, "capability.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 		if !errors.Is(err, ErrVerify) || !errors.Is(err, manifest.ErrUnsupportedCapability) {
 			t.Fatalf("Pack() error = %v, want ErrVerify/ErrUnsupportedCapability", err)
@@ -657,7 +657,7 @@ func TestPackCustomSource(t *testing.T) {
 		return "console.log('alt');\n", nil
 	})
 
-	output := filepath.Join(t.TempDir(), "alt.nspark")
+	output := filepath.Join(t.TempDir(), "alt.nspp")
 	if _, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 		Source: "src/alt.tsx",
 		Policy: testPolicy(),
@@ -675,7 +675,7 @@ func TestPackInvalidSourcePaths(t *testing.T) {
 	tests := []string{".", "/src/main.tsx", "../main.tsx", "src//main.tsx", `src\main.tsx`, "src/missing.tsx", "src/"}
 	for _, source := range tests {
 		t.Run(source, func(t *testing.T) {
-			output := filepath.Join(t.TempDir(), "source.nspark")
+			output := filepath.Join(t.TempDir(), "source.nspp")
 			_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 				Source: source,
 				Policy: testPolicy(),
@@ -700,7 +700,7 @@ func TestPackResourceWalkBounds(t *testing.T) {
 		policy := testPolicy()
 		policy.Limits.Depth = 2
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "depth.nspark")
+		output := filepath.Join(outParent, "depth.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Resources: []string{"data"},
 			Policy:    policy,
@@ -721,7 +721,7 @@ func TestPackResourceWalkBounds(t *testing.T) {
 
 		policy := testPolicy()
 		policy.Limits.Depth = 2
-		output := filepath.Join(t.TempDir(), "depth-root.nspark")
+		output := filepath.Join(t.TempDir(), "depth-root.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Resources: []string{"data/a/b/c"},
 			Policy:    policy,
@@ -745,7 +745,7 @@ func TestPackResourceWalkBounds(t *testing.T) {
 		policy := testPolicy()
 		policy.Limits.Entries = 4
 		outParent := t.TempDir()
-		output := filepath.Join(outParent, "entries.nspark")
+		output := filepath.Join(outParent, "entries.nspp")
 		_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 			Resources: []string{"data"},
 			Policy:    policy,
@@ -776,7 +776,7 @@ func TestPackSurfacesSwallowedOptionalConfigError(t *testing.T) {
 	})
 
 	outParent := t.TempDir()
-	output := filepath.Join(outParent, "config.nspark")
+	output := filepath.Join(outParent, "config.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 	if !errors.Is(err, ErrCompile) || !errors.Is(err, ErrLimitExceeded) {
 		t.Fatalf("Pack() error = %v, want ErrCompile/ErrLimitExceeded", err)
@@ -801,7 +801,7 @@ func TestPackSurfacesSwallowedOptionalConfigLink(t *testing.T) {
 		return "console.log('swallowed-link');\n", nil
 	})
 
-	output := filepath.Join(t.TempDir(), "config-link.nspark")
+	output := filepath.Join(t.TempDir(), "config-link.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 	if !errors.Is(err, ErrCompile) || !errors.Is(err, ErrUnsafePath) {
 		t.Fatalf("Pack() error = %v, want ErrCompile/ErrUnsafePath", err)
@@ -824,7 +824,7 @@ func TestPackSurfacesSwallowedDirectoryConfigError(t *testing.T) {
 	})
 
 	outParent := t.TempDir()
-	output := filepath.Join(outParent, "directory-config.nspark")
+	output := filepath.Join(outParent, "directory-config.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile)
 	if !errors.Is(err, ErrCompile) {
 		t.Fatalf("Pack() error = %v, want ErrCompile", err)
@@ -844,7 +844,7 @@ func TestPackOptionalConfigMissingIsNotFatal(t *testing.T) {
 		return "console.log('no-config');\n", nil
 	})
 
-	output := filepath.Join(t.TempDir(), "no-config.nspark")
+	output := filepath.Join(t.TempDir(), "no-config.nspp")
 	if _, err := packWithCompiler(context.Background(), dir, output, PackOptions{Policy: testPolicy()}, compile); err != nil {
 		t.Fatalf("Pack() error = %v", err)
 	}
@@ -864,7 +864,7 @@ func TestPackRejectsLinkedPaths(t *testing.T) {
 	linkedProject := filepath.Join(projectLink, filepath.Base(dir))
 
 	t.Run("project ancestor", func(t *testing.T) {
-		output := filepath.Join(t.TempDir(), "linked.nspark")
+		output := filepath.Join(t.TempDir(), "linked.nspp")
 		_, err := packWithCompiler(context.Background(), linkedProject, output,
 			PackOptions{Policy: testPolicy()}, unusedCompiler(t))
 		if !errors.Is(err, ErrInvalidTarget) {
@@ -882,7 +882,7 @@ func TestPackRejectsLinkedPaths(t *testing.T) {
 		if err := os.Symlink(realParent, linkParent); err != nil {
 			t.Skipf("creating symlink is unavailable: %v", err)
 		}
-		output := filepath.Join(linkParent, "sub", "linked.nspark")
+		output := filepath.Join(linkParent, "sub", "linked.nspp")
 		compile := stubBundle(t, "console.log('linked');\n")
 		_, err := packWithCompiler(context.Background(), dir, output,
 			PackOptions{Policy: testPolicy()}, compile)
@@ -901,7 +901,7 @@ func TestPackRejectsSymlinkSource(t *testing.T) {
 		t.Skipf("creating symlink is unavailable: %v", err)
 	}
 
-	output := filepath.Join(t.TempDir(), "source-link.nspark")
+	output := filepath.Join(t.TempDir(), "source-link.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 		Source: "src/link.tsx",
 		Policy: testPolicy(),

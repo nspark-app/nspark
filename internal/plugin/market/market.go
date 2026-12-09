@@ -2,7 +2,7 @@
 //
 // 本包是内部基础切片：只处理目录 JSON 的严格解析、带抓取时间的本地缓存和
 // 受限资产下载；不执行插件、不解压或安装包，也不授予能力。安装前仍由
-// install 包完成全部 `.nspark` 格式、兼容性和安全解包检查。
+// install 包完成全部 `.nspp` 格式、兼容性和安全解包检查。
 package market
 
 import (
@@ -216,7 +216,7 @@ func isStrictVersion(version string) bool {
 	return semver.IsValid("v" + version)
 }
 
-// validateAssetName 检查 Release 资产是单个安全的 `.nspark` 文件名。
+// validateAssetName 检查 Release 资产是单个安全的 `.nspp` 文件名。
 func validateAssetName(name string) error {
 	if name == "" || len(name) > maxAssetNameLength {
 		return fmt.Errorf("release asset %q", name)
@@ -229,8 +229,8 @@ func validateAssetName(name string) error {
 			return fmt.Errorf("release asset %q contains control characters", name)
 		}
 	}
-	if !strings.HasSuffix(name, ".nspark") {
-		return fmt.Errorf("release asset %q must end in .nspark", name)
+	if !strings.HasSuffix(name, ".nspp") {
+		return fmt.Errorf("release asset %q must end in .nspp", name)
 	}
 
 	return nil

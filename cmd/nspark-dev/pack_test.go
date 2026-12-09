@@ -51,15 +51,15 @@ func TestRunPackUsageErrors(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "缺少项目目录", args: []string{"-output", "out.nspark"}},
-		{name: "空项目目录", args: []string{"-output", "out.nspark", " "}},
-		{name: "已移除 host-api 选项", args: []string{"-host-api", "1", "-output", "out.nspark", "project"}},
-		{name: "已移除 nsgo 选项", args: []string{"-nsgo", "0.5.0", "-output", "out.nspark", "project"}},
+		{name: "缺少项目目录", args: []string{"-output", "out.nspp"}},
+		{name: "空项目目录", args: []string{"-output", "out.nspp", " "}},
+		{name: "已移除 host-api 选项", args: []string{"-host-api", "1", "-output", "out.nspp", "project"}},
+		{name: "已移除 nsgo 选项", args: []string{"-nsgo", "0.5.0", "-output", "out.nspp", "project"}},
 		{name: "缺少 output", args: []string{"project"}},
-		{name: "空 source", args: []string{"-source", "", "-output", "out.nspark", "project"}},
-		{name: "空 resource", args: []string{"-output", "out.nspark", "-resource", "", "project"}},
-		{name: "空 capability", args: []string{"-output", "out.nspark", "-capability", "", "project"}},
-		{name: "多个目录参数", args: []string{"-output", "out.nspark", "a", "b"}},
+		{name: "空 source", args: []string{"-source", "", "-output", "out.nspp", "project"}},
+		{name: "空 resource", args: []string{"-output", "out.nspp", "-resource", "", "project"}},
+		{name: "空 capability", args: []string{"-output", "out.nspp", "-capability", "", "project"}},
+		{name: "多个目录参数", args: []string{"-output", "out.nspp", "a", "b"}},
 		{name: "未知选项", args: []string{"-unknown"}},
 	}
 
@@ -85,12 +85,12 @@ func TestRunPackUsageErrors(t *testing.T) {
 func TestParsePackFlagsDefaults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-output", "out.nspark", "project",
+		"-output", "out.nspp", "project",
 	}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("parsePackFlags() error = %v; stderr: %q", err, stderr.String())
 	}
-	if opts.directory != "project" || opts.output != "out.nspark" || opts.source != project.DefaultSource {
+	if opts.directory != "project" || opts.output != "out.nspp" || opts.source != project.DefaultSource {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
 	if len(opts.capabilities) != 0 || len(opts.resources) != 0 {
@@ -102,7 +102,7 @@ func TestParsePackFlagsDefaults(t *testing.T) {
 func TestParsePackFlagsRepeated(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-output", "out.nspark",
+		"-output", "out.nspp",
 		"-resource", "assets", "-resource", "bin/tool.exe",
 		"-capability", "clipboard.read", "-capability", "network", "project",
 	}, &stdout, &stderr)
@@ -124,7 +124,7 @@ func TestParsePackFlagsRepeated(t *testing.T) {
 func TestParsePackFlagsAllowsRepeatedValues(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parsePackFlags([]string{
-		"-output", "out.nspark",
+		"-output", "out.nspp",
 		"-resource", "assets", "-resource", "assets",
 		"-capability", "network", "-capability", "network", "project",
 	}, &stdout, &stderr)
@@ -159,7 +159,7 @@ func TestRunPackSuccessAndDeadline(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-output", "out.nspark",
+		"-output", "out.nspp",
 		"-source", "src/custom.tsx",
 		"-resource", "assets", "-resource", "bin/tool.exe",
 		"-capability", "clipboard.read", "-capability", "network", "project",
@@ -167,7 +167,7 @@ func TestRunPackSuccessAndDeadline(t *testing.T) {
 	if code != exitOK {
 		t.Fatalf("runPackWith() = %d, want %d; stderr: %q", code, exitOK, stderr.String())
 	}
-	if gotDirectory != "project" || gotOutput != "out.nspark" || gotOptions.Source != "src/custom.tsx" {
+	if gotDirectory != "project" || gotOutput != "out.nspp" || gotOptions.Source != "src/custom.tsx" {
 		t.Fatalf("unexpected pack call: directory=%q output=%q source=%q", gotDirectory, gotOutput, gotOptions.Source)
 	}
 	if !slices.Equal(gotOptions.Resources, []string{"assets", "bin/tool.exe"}) {
@@ -181,7 +181,7 @@ func TestRunPackSuccessAndDeadline(t *testing.T) {
 	if gotOptions.Policy.Limits.Entries <= 0 || gotOptions.Policy.ManifestBytes <= 0 {
 		t.Fatalf("打包限额未显式提供: %+v", gotOptions.Policy)
 	}
-	if !strings.Contains(stdout.String(), "已打包插件包") || !strings.Contains(stdout.String(), "out.nspark") ||
+	if !strings.Contains(stdout.String(), "已打包插件包") || !strings.Contains(stdout.String(), "out.nspp") ||
 		!strings.Contains(stdout.String(), "dev.example.pack") {
 		t.Fatalf("stdout = %q, want packaging confirmation", stdout.String())
 	}
@@ -205,7 +205,7 @@ func TestRunPackCancellation(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(ctx, []string{
-		"-output", "out.nspark", "project",
+		"-output", "out.nspp", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)
@@ -226,7 +226,7 @@ func TestRunPackInputErrorExitFailure(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-output", "out.nspark", "project",
+		"-output", "out.nspp", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d; stderr: %q", code, exitFailure, stderr.String())
@@ -244,7 +244,7 @@ func TestRunPackWriterFailure(t *testing.T) {
 
 	var stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-output", "out.nspark", "project",
+		"-output", "out.nspp", "project",
 	}, pack, failingWriter{}, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)
@@ -262,7 +262,7 @@ func TestRunPackSanitizesError(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runPackWith(context.Background(), []string{
-		"-output", "out.nspark", "project",
+		"-output", "out.nspp", "project",
 	}, pack, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPackWith() = %d, want %d", code, exitFailure)

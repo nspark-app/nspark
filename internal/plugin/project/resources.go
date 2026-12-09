@@ -16,7 +16,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
-// packFile 是待写入 .nspark 的一个成员。
+// packFile 是待写入 .nspp 的一个成员。
 //
 // data 非 nil 表示清单或编译产物等生成内容；data 为 nil 表示从项目根读取的
 // 图标或显式资源。size 是收集时看到的声明大小，实际写入还会逐块复核。

@@ -228,7 +228,7 @@ func TestReadResourceRejectsIneligibleInstallation(t *testing.T) {
 				want = ErrPluginDisabled
 			case "disk changed":
 				changed := record.Clone()
-				changed.Source.Name = "different.nspark"
+				changed.Source.Name = "different.nspp"
 				writeCurrentFile(t, store.rootPath, changed)
 			case "manifest changed":
 				changed := record.Clone()
@@ -460,7 +460,7 @@ func TestReadResourceRechecksAfterRead(t *testing.T) {
 				changed := record.Clone()
 				switch name {
 				case "record changed":
-					changed.Source.Name = "changed-after-resource-read.nspark"
+					changed.Source.Name = "changed-after-resource-read.nspp"
 					writeCurrentFile(t, store.rootPath, changed)
 				case "disabled":
 					changed.Enabled = false
@@ -537,7 +537,7 @@ func TestReadResourceDiscardsBytesOnFailure(t *testing.T) {
 func TestReadResourceAfterUpdateRejectsStaleTransaction(t *testing.T) {
 	t.Parallel()
 	store, record := resourceFixture(t, []byte("old"))
-	pkg := storePackage(t, t.TempDir(), "update.nspark", "2.0.0")
+	pkg := storePackage(t, t.TempDir(), "update.nspp", "2.0.0")
 	updated := mustCommit(t, store, mustPrepare(t, store, pkg), record.TransactionID)
 	writeBundleFixtureFile(t, versionDir(store.rootPath, updated.Record), "assets/data.bin", []byte("new"))
 	got, err := store.ReadResource(

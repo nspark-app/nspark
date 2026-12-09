@@ -73,7 +73,7 @@ func marketTestEntry() market.Entry {
 		Name:        "NSpark 插件测试台",
 		Description: "用于验证市场列表",
 		Repository:  "nspark-app/plugins",
-		Release:     market.Release{Tag: "v0.1.3", Asset: "nspark-plugin-example.nspark"},
+		Release:     market.Release{Tag: "v0.1.3", Asset: "nspark-plugin-example.nspp"},
 		Version:     "0.1.3",
 		Platforms:   []string{"windows"},
 		Permissions: []string{"clipboard.read"},

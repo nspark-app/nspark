@@ -1,4 +1,4 @@
-// Package install 完成 .nspark 插件包在执行前的安装准备。
+// Package install 完成 .nspp 插件包在执行前的安装准备。
 //
 // Prepare 只读取同一只读文件句柄，复用 archive 的 ZIP 预检与安全解包，
 // 把内容写入调用方自有暂存父目录下的唯一子目录，再解析并校验清单、入口与
@@ -22,7 +22,7 @@ import (
 )
 
 // Extension 是 NSpark 插件包要求的扩展名。
-const Extension = ".nspark"
+const Extension = ".nspp"
 
 // stagingPattern 是暂存子目录的命名前缀；os.MkdirTemp 会追加随机后缀。
 const stagingPattern = "nspark-install-"
@@ -67,8 +67,8 @@ var (
 	ErrInvalidPolicy = errors.New("install: invalid policy")
 	// ErrInvalidStagingParent 表示暂存父目录不是绝对目录。
 	ErrInvalidStagingParent = errors.New("install: invalid staging parent")
-	// ErrInvalidExtension 表示包文件不使用 .nspark 扩展名。
-	ErrInvalidExtension = errors.New("install: package must use .nspark extension")
+	// ErrInvalidExtension 表示包文件不使用 .nspp 扩展名。
+	ErrInvalidExtension = errors.New("install: package must use .nspp extension")
 	// ErrNotRegularFile 表示包路径不是普通文件。
 	ErrNotRegularFile = errors.New("install: package is not a regular file")
 	// ErrMissingManifest 表示包根缺少精确的 manifest.json。
@@ -206,9 +206,9 @@ func (p *Prepared) Close() error {
 	return nil
 }
 
-// Prepare 检查 .nspark 包并解包到调用方的暂存父目录。
+// Prepare 检查 .nspp 包并解包到调用方的暂存父目录。
 //
-// filename 必须是以 .nspark 结尾（Windows 大小写不敏感）的普通文件；
+// filename 必须是以 .nspp 结尾（Windows 大小写不敏感）的普通文件；
 // stagingParent 必须是已存在的绝对目录。整个流程只使用打开后的一只只读文件
 // 句柄完成普通文件检查、ZIP 预检和解包，避免检查与实际读取不同源。
 //

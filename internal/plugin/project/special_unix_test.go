@@ -26,7 +26,7 @@ func TestPackRejectsSpecialFile(t *testing.T) {
 	}
 	compile := stubBundle(t, "console.log('special');\n")
 
-	output := filepath.Join(t.TempDir(), "special.nspark")
+	output := filepath.Join(t.TempDir(), "special.nspp")
 	_, err := packWithCompiler(context.Background(), dir, output, PackOptions{
 		Resources: []string{"special"},
 		Policy:    testPolicy(),

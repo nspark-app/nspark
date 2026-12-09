@@ -79,7 +79,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(.gitignore) error = %v", err)
 	}
-	for _, want := range []string{"*.nspark", "dist/", ".nspark-cache/", ".nsgo/"} {
+	for _, want := range []string{"*.nspp", "dist/", ".nspark-cache/", ".nsgo/"} {
 		if !strings.Contains(string(gitignore), want) {
 			t.Fatalf(".gitignore missing %q:\n%s", want, gitignore)
 		}

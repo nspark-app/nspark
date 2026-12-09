@@ -148,7 +148,7 @@ func parseLocalPackageFlags(command string, args []string, stderr io.Writer) (lo
 		return fail(err.Error())
 	}
 	if fs.NArg() != 1 {
-		return fail(fmt.Sprintf("需要且只能提供一个 .nspark 文件，实际收到 %d 个参数", fs.NArg()))
+		return fail(fmt.Sprintf("需要且只能提供一个 .nspp 文件，实际收到 %d 个参数", fs.NArg()))
 	}
 	// 正整数要求同时保证参数被显式提供，示例值不能成为隐含宿主版本。
 	if *hostAPI == 0 || *hostAPI > math.MaxUint32 {
@@ -287,9 +287,9 @@ func release(parent string, prepared preparedPackage) error {
 
 // printCheckUsage 输出 check 子命令用法。
 func printCheckUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: nspark-dev check [选项] <package.nspark>
+	fmt.Fprint(w, `用法: nspark-dev check [选项] <package.nspp>
 
-校验本地 .nspark 插件包。只读取本地文件，不安装、不执行包内代码、
+校验本地 .nspp 插件包。只读取本地文件，不安装、不执行包内代码、
 不下载、不联网，也不注册任何内容。
 
 选项:

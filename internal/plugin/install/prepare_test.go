@@ -174,7 +174,7 @@ func TestPrepareValidUnsignedPackage(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	prepared, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 	if err != nil {
@@ -231,7 +231,7 @@ func TestPrepareAcceptsUppercaseExtension(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.NSPARK", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.NSPP", validEntries()...)
 
 	prepared, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 	if err != nil {
@@ -251,7 +251,7 @@ func TestPrepareRejectsInput(t *testing.T) {
 		{name: "package.json", data: []byte(`{"name":"foreign"}`)},
 		{name: "bundle.js", data: []byte("console.log('foreign');")},
 	}
-	if err := os.Mkdir(filepath.Join(sourceDir, "dir.nspark"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(sourceDir, "dir.nspp"), 0o755); err != nil {
 		t.Fatalf("create directory package error = %v", err)
 	}
 
@@ -275,25 +275,25 @@ func TestPrepareRejectsInput(t *testing.T) {
 		},
 		{
 			name:      "renamed nsgopkg content",
-			filename:  writePackage(t, sourceDir, "renamed.nspark", plainZip...),
+			filename:  writePackage(t, sourceDir, "renamed.nspp", plainZip...),
 			wantIs:    ErrMissingManifest,
 			wantStage: StageArchive,
 		},
 		{
 			name:      "missing file",
-			filename:  filepath.Join(sourceDir, "missing.nspark"),
+			filename:  filepath.Join(sourceDir, "missing.nspp"),
 			wantIs:    fs.ErrNotExist,
 			wantStage: StageInput,
 		},
 		{
 			name:      "directory",
-			filename:  filepath.Join(sourceDir, "dir.nspark"),
+			filename:  filepath.Join(sourceDir, "dir.nspp"),
 			wantIs:    ErrNotRegularFile,
 			wantStage: StageInput,
 		},
 		{
 			name:      "corrupt archive",
-			filename:  writeRaw(t, sourceDir, "corrupt.nspark", []byte("this is not a zip archive")),
+			filename:  writeRaw(t, sourceDir, "corrupt.nspp", []byte("this is not a zip archive")),
 			wantIs:    archive.ErrCorruptArchive,
 			wantStage: StageArchive,
 		},
@@ -346,7 +346,7 @@ func TestPrepareRequiresExactRootManifest(t *testing.T) {
 
 			sourceDir := t.TempDir()
 			stagingParent := t.TempDir()
-			filename := writePackage(t, sourceDir, "demo.nspark", tt.entries...)
+			filename := writePackage(t, sourceDir, "demo.nspp", tt.entries...)
 
 			_, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 			if !errors.Is(err, ErrMissingManifest) {
@@ -399,7 +399,7 @@ func TestPrepareRejectsInvalidManifest(t *testing.T) {
 				{name: "bundle.js", data: []byte("console.log('demo');")},
 				{name: "assets/icon.png", data: []byte("PNG")},
 			}
-			filename := writePackage(t, sourceDir, "demo.nspark", entries...)
+			filename := writePackage(t, sourceDir, "demo.nspp", entries...)
 
 			_, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 			if !errors.Is(err, tt.wantIs) {
@@ -416,7 +416,7 @@ func TestPrepareRejectsManifestOverLimit(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	policy := testPolicy()
 	policy.ManifestBytes = int64(len(validManifest())) - 1
@@ -452,7 +452,7 @@ func TestPrepareRequiresExactEntryAndIconNames(t *testing.T) {
 				{name: "bundle.js", data: []byte("console.log('demo');")},
 				{name: "assets/icon.png", data: []byte("PNG")},
 			}
-			filename := writePackage(t, sourceDir, "demo.nspark", entries...)
+			filename := writePackage(t, sourceDir, "demo.nspp", entries...)
 
 			_, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 			if !errors.Is(err, tt.wantIs) {
@@ -528,7 +528,7 @@ func TestPrepareRejectsInvalidResources(t *testing.T) {
 			if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
 				t.Fatalf("write sentinel error = %v", err)
 			}
-			filename := writePackage(t, sourceDir, "demo.nspark", tt.entries...)
+			filename := writePackage(t, sourceDir, "demo.nspp", tt.entries...)
 
 			_, err := Prepare(context.Background(), filename, stagingParent, testPolicy())
 			if !errors.Is(err, tt.wantIs) {
@@ -544,7 +544,7 @@ func TestPrepareCompatibility(t *testing.T) {
 	t.Parallel()
 
 	sourceDir := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	tests := []struct {
 		name    string
@@ -600,7 +600,7 @@ func TestPrepareRejectsInvalidPolicyAndStagingParent(t *testing.T) {
 	t.Parallel()
 
 	sourceDir := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 	parentFile := filepath.Join(sourceDir, "not-a-directory")
 	if err := os.WriteFile(parentFile, []byte("x"), 0o644); err != nil {
 		t.Fatalf("write parent file error = %v", err)
@@ -670,7 +670,7 @@ func TestPrepareContextCanceled(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -711,7 +711,7 @@ func TestPrepareCancelsAfterStaging(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	sentinel := filepath.Join(stagingParent, "sentinel.txt")
 	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
@@ -735,7 +735,7 @@ func TestPreparedIndependentStagingAndClose(t *testing.T) {
 
 	sourceDir := t.TempDir()
 	stagingParent := t.TempDir()
-	filename := writePackage(t, sourceDir, "demo.nspark", validEntries()...)
+	filename := writePackage(t, sourceDir, "demo.nspp", validEntries()...)
 
 	sentinel := filepath.Join(stagingParent, "sentinel.txt")
 	if err := os.WriteFile(sentinel, []byte("keep"), 0o644); err != nil {
@@ -830,7 +830,7 @@ func TestPreparePreservesExistingVersionsAndData(t *testing.T) {
 		}
 	}
 
-	valid := writePackage(t, sourceDir, "valid.nspark", validEntries()...)
+	valid := writePackage(t, sourceDir, "valid.nspp", validEntries()...)
 	prepared, err := Prepare(context.Background(), valid, stagingParent, testPolicy())
 	if err != nil {
 		t.Fatalf("Prepare() error = %v", err)
@@ -840,7 +840,7 @@ func TestPreparePreservesExistingVersionsAndData(t *testing.T) {
 	}
 
 	// 准备失败同样不能触碰旧版本、数据和当前指针。
-	broken := writePackage(t, sourceDir, "broken.nspark",
+	broken := writePackage(t, sourceDir, "broken.nspp",
 		zipEntry{name: "manifest.json", data: []byte(validManifest())},
 		zipEntry{name: "assets/icon.png", data: []byte("PNG")},
 	)

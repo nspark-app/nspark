@@ -25,7 +25,7 @@ const validRecordJSON = `{
   "transactionId": "` + validTx + `",
   "directory": "` + validDirectory + `",
   "enabled": false,
-  "source": {"kind": "local", "name": "example.nspark"},
+  "source": {"kind": "local", "name": "example.nspp"},
   "manifest": ` + validManifestJSON + `
 }`
 
@@ -61,7 +61,7 @@ func testRecord(id, version, transactionID string, enabled bool) Record {
 		TransactionID: transactionID,
 		Directory:     directory,
 		Enabled:       enabled,
-		Source:        Source{Kind: SourceLocal, Name: "example.nspark"},
+		Source:        Source{Kind: SourceLocal, Name: "example.nspp"},
 		Manifest: manifest.Manifest{
 			Format:         manifest.Format,
 			FormatVersion:  manifest.FormatVersion,
@@ -93,7 +93,7 @@ func TestParseValid(t *testing.T) {
 	if record.Enabled {
 		t.Fatal("Enabled = true, want false")
 	}
-	if record.Source != (Source{Kind: SourceLocal, Name: "example.nspark"}) {
+	if record.Source != (Source{Kind: SourceLocal, Name: "example.nspp"}) {
 		t.Fatalf("Source = %+v", record.Source)
 	}
 	if record.Manifest.ID != "dev.example.minimal" || record.Manifest.Version != "0.1.0" {
@@ -185,17 +185,17 @@ func TestParseInvalidSourceName(t *testing.T) {
 		json string
 	}{
 		{name: "empty", json: `""`},
-		{name: "windows absolute", json: `"C:\\tools\\example.nspark"`},
-		{name: "relative traversal", json: `"../example.nspark"`},
-		{name: "sub path", json: `"sub/example.nspark"`},
-		{name: "reserved device name", json: `"CON.nspark"`},
+		{name: "windows absolute", json: `"C:\\tools\\example.nspp"`},
+		{name: "relative traversal", json: `"../example.nspp"`},
+		{name: "sub path", json: `"sub/example.nspp"`},
+		{name: "reserved device name", json: `"CON.nspp"`},
 	}
 
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			t.Parallel()
 
-			_, err := Parse(mutateJSON(t, `"name": "example.nspark"`, `"name": `+test.json))
+			_, err := Parse(mutateJSON(t, `"name": "example.nspp"`, `"name": `+test.json))
 			if !errors.Is(err, ErrInvalidSourceName) {
 				t.Fatalf("Parse() error = %v, want ErrInvalidSourceName", err)
 			}

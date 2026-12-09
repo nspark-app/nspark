@@ -69,7 +69,7 @@ func TestPluginWorkerDirectoryCreationPermissionDenied(t *testing.T) {
 		t.Errorf("failed state = %+v, want unavailable/directory without recovery requirement", failed)
 	}
 	if failed.Phase == Unavailable {
-		missingPackage := filepath.Join(t.TempDir(), "missing.nspark")
+		missingPackage := filepath.Join(t.TempDir(), "missing.nspp")
 		if err := installer.Prepare(missingPackage); !errors.Is(err, ErrUnavailable) {
 			t.Errorf("Prepare() error = %v, want ErrUnavailable", err)
 		}
@@ -84,7 +84,7 @@ func TestPluginWorkerDirectoryCreationPermissionDenied(t *testing.T) {
 	waitForState(t, installer, "恢复权限后的刷新", func(state State) bool {
 		return state.Revision > failed.Revision && state.Phase == Idle && !state.Error
 	})
-	missingPackage := filepath.Join(t.TempDir(), "missing.nspark")
+	missingPackage := filepath.Join(t.TempDir(), "missing.nspp")
 	if err := installer.Prepare(missingPackage); err != nil {
 		t.Fatalf("Prepare(missing package) error = %v", err)
 	}

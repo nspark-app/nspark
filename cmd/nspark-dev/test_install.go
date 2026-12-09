@@ -270,7 +270,7 @@ func releaseTestInstall(parent *os.Root, name string, store localInstallStore, r
 }
 
 func printTestInstallUsage(w io.Writer) {
-	fmt.Fprint(w, `用法: nspark-dev test-install [选项] <package.nspark>
+	fmt.Fprint(w, `用法: nspark-dev test-install [选项] <package.nspp>
 
 在新的隔离临时安装目录中演练本地包提交与目录重新读取。
 不修改正式用户安装目录、不授予权限、不运行插件、不联网。
@@ -283,7 +283,7 @@ func printTestInstallUsage(w io.Writer) {
         调用方提供的精确 NSGo 版本，必须显式给出，例如 0.5.0
   -capability name
         宿主支持的能力，可重复；默认空集合，不代表授权
-  -update package.nspark
+  -update package.nspp
         可选：在同一临时目录演练同 ID 新版本更新并检查旧版本保留
 
 退出码:

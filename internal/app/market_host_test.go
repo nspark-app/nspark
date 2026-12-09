@@ -23,7 +23,7 @@ const marketTestCatalog = `{
 		"id": "dev.example.nspark-playground",
 		"name": "NSpark 插件测试台",
 		"repository": "nspark-app/plugins",
-		"release": {"tag": "v0.1.3", "asset": "nspark-plugin-example.nspark"},
+		"release": {"tag": "v0.1.3", "asset": "nspark-plugin-example.nspp"},
 		"version": "0.1.3",
 		"platforms": ["windows"],
 		"updatedAt": "2026-12-09T12:01:31Z"
@@ -31,7 +31,7 @@ const marketTestCatalog = `{
 }`
 
 // marketTestAssetPath 是目录条目对应的 Release 资产路径。
-const marketTestAssetPath = "/nspark-app/plugins/releases/download/v0.1.3/nspark-plugin-example.nspark"
+const marketTestAssetPath = "/nspark-app/plugins/releases/download/v0.1.3/nspark-plugin-example.nspp"
 
 // startMarketSessionTest 在应用图中创建市场会话，目录与资产都由本地服务器提供。
 func startMarketSessionTest(t *testing.T, catalog, asset []byte,

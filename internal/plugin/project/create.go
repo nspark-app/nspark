@@ -36,7 +36,7 @@ mount(App);
 
 // gitignoreTemplate 只忽略本项目生成物和本地缓存，不修改宿主仓库规则。
 const gitignoreTemplate = `# 本地生成的插件包
-*.nspark
+*.nspp
 # 构建与临时产物
 dist/
 nspark-pack-*/
@@ -79,9 +79,9 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 
     nspark-dev preview .
     nspark-dev types .
-    nspark-dev pack -output <package>.nspark .
-    nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspark
-    nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspark
+    nspark-dev pack -output <package>.nspp .
+    nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspp
+    nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspp
 
 pack 固定使用本轮支持的 Host API 1 与 NSGo 0.5.0。
 需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被

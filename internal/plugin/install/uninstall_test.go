@@ -24,7 +24,7 @@ func uninstallFixture(t *testing.T) (*Store, catalog.Record, string) {
 			t.Errorf("Store.Close() error = %v", err)
 		}
 	})
-	filename := storePackage(t, t.TempDir(), "uninstall.nspark", "1.0.0")
+	filename := storePackage(t, t.TempDir(), "uninstall.nspp", "1.0.0")
 	result := mustCommit(t, store, mustPrepare(t, store, filename), "")
 
 	return store, result.Record, root
@@ -51,9 +51,9 @@ func TestStoreUninstallRemovesFilesAndKeepsData(t *testing.T) {
 		}
 	})
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, t.TempDir(), "first.nspark", "1.0.0")), "")
+		storePackage(t, t.TempDir(), "first.nspp", "1.0.0")), "")
 	second := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, t.TempDir(), "second.nspark", "2.0.0")), first.Record.TransactionID)
+		storePackage(t, t.TempDir(), "second.nspp", "2.0.0")), first.Record.TransactionID)
 	record := second.Record
 
 	dataFile := filepath.Join(root, "plugin-data", record.Manifest.ID, "notes.txt")

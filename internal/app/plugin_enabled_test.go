@@ -32,7 +32,7 @@ func TestPluginEnabledInstallDetailAndPersistence(t *testing.T) {
 		h := startHostInstallHarness(t)
 		// 根由父测试保留，避免子测试清理夹具后无法复核重新打开的 Store。
 		h.root = root
-		h.deliver(hostPluginPackage(t, "enabled-detail.nspark", "1.0.0", nil))
+		h.deliver(hostPluginPackage(t, "enabled-detail.nspp", "1.0.0", nil))
 		store := h.store(t)
 		h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 		h.surface.Press("id:plugin-risk-open")
@@ -228,7 +228,7 @@ func TestPluginEnabledDamagedEntryKeepsLastGoodSearch(t *testing.T) {
 	// 真正的 settings 回调必须保留完整 expected，不能只凭相同插件 ID 覆盖最新记录。
 	h.surface.Press("id:plugin-record-" + hostTestPluginID)
 	stale := disabled.Clone()
-	stale.Source.Name = "stale-expected.nspark"
+	stale.Source.Name = "stale-expected.nspp"
 	before := h.state(t).Revision
 	h.app.Post(func() { h.settings.Plugins.SetEnabled(stale, true) })
 	h.surface.WaitUntil(3*time.Second, func() bool {

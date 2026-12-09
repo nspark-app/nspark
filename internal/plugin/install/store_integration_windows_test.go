@@ -30,8 +30,8 @@ func TestWindowsCurrentOccupiedReplaceFails(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 
 	// 以不共享删除的方式持有 current，允许读取但拒绝 MoveFileEx 替换。
 	currentPath := filepath.Join(root, storeTestID, currentFilename)

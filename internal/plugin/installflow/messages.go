@@ -28,7 +28,7 @@ const (
 	MessageBusy              = "请先完成或取消当前安装操作"
 	MessageNoPreview         = "当前没有可确认的安装预览"
 	MessageManyFiles         = "一次只能导入一个插件包"
-	MessageFile              = "请选择一个本地 .nspark 插件包"
+	MessageFile              = "请选择一个本地 .nspp 插件包"
 	MessageIdentityMismatch  = "插件包与目录条目的 ID 或版本不一致，已拒绝安装"
 	MessageCanceled          = "安装操作已取消"
 	MessageTimeout           = "安装操作超时，请重试"

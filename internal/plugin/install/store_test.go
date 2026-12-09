@@ -101,7 +101,7 @@ func storeRecord(t *testing.T, version, tx string, enabled bool) catalog.Record 
 		TransactionID: tx,
 		Directory:     directory,
 		Enabled:       enabled,
-		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"},
+		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspp"},
 		Manifest:      parsed,
 	}
 }
@@ -235,7 +235,7 @@ func TestStoreFirstInstall(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	sourceDir := t.TempDir()
-	pkg := storePackage(t, sourceDir, "demo.nspark", "1.0.0")
+	pkg := storePackage(t, sourceDir, "demo.nspp", "1.0.0")
 
 	store := openStore(t, root)
 	defer func() {
@@ -255,7 +255,7 @@ func TestStoreFirstInstall(t *testing.T) {
 	if !result.Record.Enabled {
 		t.Fatal("first install Enabled = false, want true")
 	}
-	if result.Record.Source != (catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspark"}) {
+	if result.Record.Source != (catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspp"}) {
 		t.Fatalf("Source = %+v", result.Record.Source)
 	}
 	if result.Record.Manifest.Version != "1.0.0" || result.Record.Manifest.ID != storeTestID {
@@ -331,7 +331,7 @@ func TestStoreReopenAcceptsExplicitEmptyManifestArrays(t *testing.T) {
 	store := openStore(t, root)
 	manifestData := strings.Replace(storeManifest("1.0.0"),
 		`"capabilities": ["clipboard.read"]`, `"capabilities": [], "keywords": []`, 1)
-	filename := writePackage(t, sourceDir, "empty-arrays.nspark",
+	filename := writePackage(t, sourceDir, "empty-arrays.nspp",
 		zipEntry{name: "manifest.json", data: []byte(manifestData)},
 		zipEntry{name: "bundle.js", data: []byte("console.log('empty');")},
 		zipEntry{name: "assets/icon.png", data: []byte("PNG")},
@@ -367,7 +367,7 @@ func TestStoreUpdatePreservesDisabledStateAndOldVersion(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 	if !first.Record.Enabled {
 		t.Fatal("first install Enabled = false, want true")
 	}
@@ -387,7 +387,7 @@ func TestStoreUpdatePreservesDisabledStateAndOldVersion(t *testing.T) {
 	}
 
 	update := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "2.0.0")), first.Record.TransactionID)
+		storePackage(t, sourceDir, "demo.nspp", "2.0.0")), first.Record.TransactionID)
 	if update.Record.Enabled {
 		t.Fatal("update Enabled = true, want preserved false")
 	}
@@ -423,9 +423,9 @@ func TestStoreRejectsStaleExpectedAndSameVersion(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	defer func() {
 		if err := prepared.Close(); err != nil {
 			t.Errorf("prepared Close() error = %v", err)
@@ -446,7 +446,7 @@ func TestStoreRejectsStaleExpectedAndSameVersion(t *testing.T) {
 
 	// 同版本重复安装（当前版本和保留的旧版本）都拒绝。
 	for _, version := range []string{"2.0.0", "1.0.0"} {
-		duplicate := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", version))
+		duplicate := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", version))
 		if _, err := store.Commit(ctx, duplicate, second.Record.TransactionID); !errors.Is(err, ErrVersionExists) {
 			t.Fatalf("Commit(same version %s) error = %v, want ErrVersionExists", version, err)
 		}
@@ -463,7 +463,7 @@ func TestStorePreparedOwnershipAndClose(t *testing.T) {
 	rootA := t.TempDir()
 	rootB := t.TempDir()
 	sourceDir := t.TempDir()
-	pkg := storePackage(t, sourceDir, "demo.nspark", "1.0.0")
+	pkg := storePackage(t, sourceDir, "demo.nspp", "1.0.0")
 
 	storeA := openStore(t, rootA)
 	defer func() {
@@ -524,7 +524,7 @@ func TestStoreClosedOperations(t *testing.T) {
 	ctx := context.Background()
 	root := t.TempDir()
 	sourceDir := t.TempDir()
-	pkg := storePackage(t, sourceDir, "demo.nspark", "1.0.0")
+	pkg := storePackage(t, sourceDir, "demo.nspp", "1.0.0")
 
 	store := openStore(t, root)
 	prepared := mustPrepare(t, store, pkg)
@@ -607,7 +607,7 @@ func TestStoreCommitRevalidatesManifest(t *testing.T) {
 		}
 	}()
 
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	if err := os.WriteFile(filepath.Join(prepared.Directory(), "manifest.json"),
 		[]byte(storeManifest("1.0.1")), 0o644); err != nil {
 		t.Fatalf("rewrite staged manifest error = %v", err)
@@ -620,7 +620,7 @@ func TestStoreCommitRevalidatesManifest(t *testing.T) {
 		t.Fatalf("prepared Close() error = %v", err)
 	}
 
-	missing := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	missing := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 	if err := os.Remove(filepath.Join(missing.Directory(), "bundle.js")); err != nil {
 		t.Fatalf("remove staged entry error = %v", err)
 	}
@@ -645,7 +645,7 @@ func TestStoreSnapshotIsolation(t *testing.T) {
 		}
 	}()
 	mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 
 	snapshot := store.Snapshot()
 	if len(snapshot) != 1 || len(snapshot[0].Manifest.Capabilities) == 0 {
@@ -703,10 +703,10 @@ func TestStoreCommitCanceledAfterTransfer(t *testing.T) {
 		}
 	}()
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
 	before := readCurrentRecord(t, root, storeTestID)
 
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	versionsDir := filepath.Join(root, storeTestID, versionsDirname)
 	known := make(map[string]struct{})
 	if entries, err := os.ReadDir(versionsDir); err == nil {
@@ -792,8 +792,8 @@ func TestStoreCommitFaultsBeforeTransfer(t *testing.T) {
 			}()
 
 			first := mustCommit(t, store, mustPrepare(t, store,
-				storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-			prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+				storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+			prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 			tt.inject(t, store)
 
 			_, err := store.Commit(ctx, prepared, first.Record.TransactionID)
@@ -838,7 +838,7 @@ func TestStoreCommitCanceledBeforeStart(t *testing.T) {
 			t.Errorf("Close() error = %v", err)
 		}
 	}()
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "1.0.0"))
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "1.0.0"))
 
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -868,8 +868,8 @@ func TestStoreCommitReplaceFailureBeforePublish(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 	store.ops.replace = func(*os.Root, string, string) error { return errInjected }
 
 	_, err := store.Commit(ctx, prepared, first.Record.TransactionID)
@@ -909,8 +909,8 @@ func TestStoreCommitReplaceErrorAfterPublish(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 
 	replace := store.ops.replace
 	store.ops.replace = func(root *os.Root, temp, current string) error {
@@ -975,8 +975,8 @@ func TestStoreCommitCleanupFailureAfterPublish(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 
 	remove := store.ops.remove
 	store.ops.remove = func(root *os.Root, logical string) error {
@@ -1005,7 +1005,7 @@ func TestStoreCommitCleanupFailureAfterPublish(t *testing.T) {
 	}
 
 	// 待恢复状态禁止后续写入。
-	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspark", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
+	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspp", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
 		t.Fatalf("Prepare() error = %v, want ErrNeedsRecovery", err)
 	}
 
@@ -1024,7 +1024,7 @@ func TestStoreCommitCleanupFailureAfterPublish(t *testing.T) {
 	}
 
 	// 恢复后写入重新可用。
-	next := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "3.0.0"))
+	next := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "3.0.0"))
 	if err := next.Close(); err != nil {
 		t.Fatalf("next Close() error = %v", err)
 	}
@@ -1045,8 +1045,8 @@ func TestStoreCommitUncertainReplace(t *testing.T) {
 	}()
 
 	first := mustCommit(t, store, mustPrepare(t, store,
-		storePackage(t, sourceDir, "demo.nspark", "1.0.0")), "")
-	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspark", "2.0.0"))
+		storePackage(t, sourceDir, "demo.nspp", "1.0.0")), "")
+	prepared := mustPrepare(t, store, storePackage(t, sourceDir, "demo.nspp", "2.0.0"))
 
 	store.ops.replace = func(root *os.Root, _, current string) error {
 		// 写入损坏 current，使提交结果无法判断。
@@ -1083,13 +1083,13 @@ func TestStoreCommitUncertainReplace(t *testing.T) {
 	}
 
 	// 未恢复前禁止写入；损坏证据让 Recover 明确失败。
-	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspark", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
+	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspp", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
 		t.Fatalf("Prepare() error = %v, want ErrNeedsRecovery", err)
 	}
 	if err := store.Recover(ctx); err == nil {
 		t.Fatal("Recover() with corrupt current error = nil, want failure")
 	}
-	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspark", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
+	if _, err := store.Prepare(ctx, storePackage(t, sourceDir, "demo.nspp", "3.0.0"), testPolicy()); !errors.Is(err, ErrNeedsRecovery) {
 		t.Fatalf("Prepare() after failed recovery error = %v, want ErrNeedsRecovery", err)
 	}
 

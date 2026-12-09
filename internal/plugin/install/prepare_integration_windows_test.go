@@ -140,7 +140,7 @@ func cleanupFailurePackage(t *testing.T, tc prepareCleanupFailureCase) (string, 
 		entries = tc.modify(entries, &policy)
 	}
 
-	return writePackage(t, t.TempDir(), "failed.nspark", entries...), policy
+	return writePackage(t, t.TempDir(), "failed.nspp", entries...), policy
 }
 
 // assertCleanupOnlyPrepared 验证失败资源不可提交，删除失败仍持有精确目录并能重试。

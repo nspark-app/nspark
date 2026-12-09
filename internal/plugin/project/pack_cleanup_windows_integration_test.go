@@ -67,7 +67,7 @@ func (c *packCleanupContext) Err() error {
 func TestPackPrepareFailureClosesOwner(t *testing.T) {
 	directory, _ := createTestProject(t)
 	parent := t.TempDir()
-	output := filepath.Join(parent, "failed.nspark")
+	output := filepath.Join(parent, "failed.nspp")
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	fixture := &packCleanupContext{

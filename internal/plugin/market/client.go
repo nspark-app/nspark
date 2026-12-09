@@ -136,7 +136,7 @@ func (client *Client) Download(ctx context.Context, entry Entry, dir string) (st
 	if response.ContentLength > maxBytes {
 		return "", fmt.Errorf("%w: asset is %d bytes, limit %d", ErrDownload, response.ContentLength, maxBytes)
 	}
-	temp, err := os.CreateTemp(dir, ".nspark-*.tmp")
+	temp, err := os.CreateTemp(dir, ".nspp-*.tmp")
 	if err != nil {
 		return "", fmt.Errorf("%w: create temporary asset: %w", ErrDownload, err)
 	}

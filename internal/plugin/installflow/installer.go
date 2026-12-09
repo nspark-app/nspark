@@ -220,7 +220,7 @@ func (p *Installer) Refresh() error {
 	return p.submit(command)
 }
 
-// Prepare 请求准备一个本地 .nspark 包；忙碌或已有预览时立即拒绝。
+// Prepare 请求准备一个本地 .nspp 包；忙碌或已有预览时立即拒绝。
 func (p *Installer) Prepare(filename string) error {
 	return p.prepare(filename, "", "")
 }

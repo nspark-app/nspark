@@ -24,7 +24,7 @@ import (
 // 注入，不修改包级状态，也不并行共享可变编译器。
 type compileFunc func(fsys fs.FS, entry string) (string, error)
 
-// Pack 编译本地项目并发布一个新的 .nspark 包。
+// Pack 编译本地项目并发布一个新的 .nspp 包。
 //
 // 项目通过 os.Root 读取；收集源入口、图标与显式资源，不改写源清单或源码。
 // bundle 只写进归档；若 output 位于项目内，归档及本次暂存会写入该目录。
@@ -160,7 +160,7 @@ func pack(
 		}
 	}()
 
-	archivePath := filepath.Join(staging, "package.nspark")
+	archivePath := filepath.Join(staging, "package.nspp")
 	if err := writePackageArchive(ctx, archivePath, root, files, options.Policy.Limits); err != nil {
 		return manifest.Manifest{}, err
 	}

@@ -47,7 +47,7 @@ func testManifestJSON(capabilities ...string) string {
 func writeTestPackage(t *testing.T, files map[string]string) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "fixture.nspark")
+	path := filepath.Join(t.TempDir(), "fixture.nspp")
 	file, err := os.Create(path)
 	if err != nil {
 		t.Fatalf("创建测试包失败: %v", err)
@@ -87,7 +87,7 @@ func validTestPackage(t *testing.T) string {
 func writeRawFile(t *testing.T, data []byte) string {
 	t.Helper()
 
-	path := filepath.Join(t.TempDir(), "raw.nspark")
+	path := filepath.Join(t.TempDir(), "raw.nspp")
 	if err := os.WriteFile(path, data, 0o644); err != nil {
 		t.Fatalf("写入原始测试文件失败: %v", err)
 	}
@@ -230,13 +230,13 @@ func TestRunCheckUsageErrors(t *testing.T) {
 		args []string
 	}{
 		{name: "缺少文件参数", args: []string{"check"}},
-		{name: "缺少 host-api", args: []string{"check", "-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "host-api 为 0", args: []string{"check", "-host-api", "0", "-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "缺少 nsgo", args: []string{"check", "-host-api", "1", "fixture.nspark"}},
-		{name: "多个文件参数", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "a.nspark", "b.nspark"}},
+		{name: "缺少 host-api", args: []string{"check", "-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "host-api 为 0", args: []string{"check", "-host-api", "0", "-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "缺少 nsgo", args: []string{"check", "-host-api", "1", "fixture.nspp"}},
+		{name: "多个文件参数", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "a.nspp", "b.nspp"}},
 		{name: "未知选项", args: []string{"check", "-unknown"}},
-		{name: "非法 host-api", args: []string{"check", "-host-api", "abc", "-nsgo", "0.5.0", "fixture.nspark"}},
-		{name: "空能力名", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspark"}},
+		{name: "非法 host-api", args: []string{"check", "-host-api", "abc", "-nsgo", "0.5.0", "fixture.nspp"}},
+		{name: "空能力名", args: []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspp"}},
 	}
 
 	for _, tt := range tests {
@@ -356,8 +356,8 @@ func TestCheckPackageReleasesBeforeRemovingParent(t *testing.T) {
 	var prepared *fakePrepared
 
 	prepare := func(_ context.Context, filename, stagingParent string, _ install.Policy) (preparedPackage, error) {
-		if filename != "fixture.nspark" {
-			t.Errorf("filename = %q, want %q", filename, "fixture.nspark")
+		if filename != "fixture.nspp" {
+			t.Errorf("filename = %q, want %q", filename, "fixture.nspp")
 		}
 		info, err := os.Stat(stagingParent)
 		if err != nil {
@@ -372,7 +372,7 @@ func TestCheckPackageReleasesBeforeRemovingParent(t *testing.T) {
 
 	var stdout bytes.Buffer
 	if err := checkPackageIn(context.Background(), checkOptions{
-		filename:       "fixture.nspark",
+		filename:       "fixture.nspp",
 		hostAPIVersion: 1,
 		nsgoVersion:    "0.5.0",
 	}, prepare, &stdout, base); err != nil {
@@ -405,7 +405,7 @@ func TestCheckPackageRemovesParentOnPrepareError(t *testing.T) {
 	}
 
 	err := checkPackageIn(context.Background(), checkOptions{
-		filename:       "fixture.nspark",
+		filename:       "fixture.nspp",
 		hostAPIVersion: 1,
 		nsgoVersion:    "0.5.0",
 	}, prepare, io.Discard, base)
@@ -432,7 +432,7 @@ func TestCheckPackageReleasesOwnerOnPrepareError(t *testing.T) {
 	}
 	var output bytes.Buffer
 	err := checkPackageIn(context.Background(), checkOptions{
-		filename: "fixture.nspark", hostAPIVersion: 1, nsgoVersion: "0.5.0",
+		filename: "fixture.nspp", hostAPIVersion: 1, nsgoVersion: "0.5.0",
 	}, prepare, &output, base)
 	if !errors.Is(err, prepareErr) || owner == nil || !owner.closed || !owner.parentExistedAtClose {
 		t.Fatalf("准备失败资源未按顺序释放: owner=%+v error=%v", owner, err)
@@ -451,7 +451,7 @@ func TestCheckPackageReportsCloseError(t *testing.T) {
 	}
 
 	err := checkPackageIn(context.Background(), checkOptions{
-		filename:       "fixture.nspark",
+		filename:       "fixture.nspp",
 		hostAPIVersion: 1,
 		nsgoVersion:    "0.5.0",
 	}, prepare, io.Discard, base)
@@ -475,7 +475,7 @@ func TestCheckPackageReportsOutputError(t *testing.T) {
 	}
 
 	err := checkPackageIn(context.Background(), checkOptions{
-		filename:       "fixture.nspark",
+		filename:       "fixture.nspp",
 		hostAPIVersion: 1,
 		nsgoVersion:    "0.5.0",
 	}, prepare, failingWriter{}, base)
@@ -499,7 +499,7 @@ func TestRunCheckAddsDeadline(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runCheckWithPrepare(context.Background(), []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspark",
+		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspp",
 	}, prepare, &stdout, &stderr)
 
 	if code != exitOK {
@@ -523,7 +523,7 @@ func TestRunCheckPropagatesCancellation(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runCheckWithPrepare(ctx, []string{
-		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspark",
+		"-host-api", "1", "-nsgo", "0.5.0", "fixture.nspp",
 	}, prepare, &stdout, &stderr)
 
 	if code != exitFailure {
@@ -548,7 +548,7 @@ func TestRunCheckPassesPolicy(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	code := runCheckWithPrepare(context.Background(), []string{
 		"-host-api", "3", "-nsgo", "1.2.3",
-		"-capability", "clipboard.read", "-capability", "network", "fixture.nspark",
+		"-capability", "clipboard.read", "-capability", "network", "fixture.nspp",
 	}, prepare, &stdout, &stderr)
 
 	if code != exitOK {

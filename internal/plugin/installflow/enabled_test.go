@@ -22,7 +22,7 @@ func newEnabledInstaller(t *testing.T) (*Installer, string, catalog.Record) {
 	requireWindows(t)
 
 	dataDir := t.TempDir()
-	filename := testPackage(t, t.TempDir(), "enabled.nspark", "1.0.0", true)
+	filename := testPackage(t, t.TempDir(), "enabled.nspp", "1.0.0", true)
 	installer, _ := newTestInstaller(t, t.Context(), dataDir, testOptions())
 	if err := installer.Prepare(filename); err != nil {
 		t.Fatal(err)
@@ -72,7 +72,7 @@ func newSerialEnabledInstaller(t *testing.T) (*Installer, *pluginWorkerTimer, st
 		}
 	})
 
-	filename := testPackage(t, t.TempDir(), "serial-enabled.nspark", "1.0.0", true)
+	filename := testPackage(t, t.TempDir(), "serial-enabled.nspp", "1.0.0", true)
 	if err := installer.Prepare(filename); err != nil {
 		t.Fatal(err)
 	}
@@ -220,7 +220,7 @@ func TestPluginWorkerSetEnabledCopiesExpectedAndReservesSingleSlot(t *testing.T)
 	}{
 		{name: "enabled", call: func() error { return installer.SetEnabled(record, false) }},
 		{name: "refresh", call: installer.Refresh},
-		{name: "prepare", call: func() error { return installer.Prepare("another.nspark") }},
+		{name: "prepare", call: func() error { return installer.Prepare("another.nspp") }},
 		{name: "confirm", call: installer.Confirm},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -230,7 +230,7 @@ func TestPluginWorkerSetEnabledCopiesExpectedAndReservesSingleSlot(t *testing.T)
 		})
 	}
 	expected.Manifest.Capabilities[0] = "changed.after.submit"
-	expected.Source.Name = "another.nspark"
+	expected.Source.Name = "another.nspp"
 	expected.Enabled = true
 	command := <-installer.commands
 	if !reflect.DeepEqual(command.expected, record) {
@@ -349,7 +349,7 @@ func TestPluginWorkerSetEnabledRequiresOpenedStableStore(t *testing.T) {
 func TestPluginWorkerSetEnabledRejectsPreviewAndCleanup(t *testing.T) {
 	t.Parallel()
 	installer, timer, _, record := newSerialEnabledInstaller(t)
-	filename := testPackage(t, t.TempDir(), "preview.nspark", "2.0.0", true)
+	filename := testPackage(t, t.TempDir(), "preview.nspp", "2.0.0", true)
 	if err := installer.Prepare(filename); err != nil {
 		t.Fatal(err)
 	}
@@ -424,7 +424,7 @@ func TestPluginWorkerSetEnabledRejectsBlockedAndClosingStates(t *testing.T) {
 func TestPluginWorkerSetEnabledOldExpectedDoesNotOverwriteRecords(t *testing.T) {
 	t.Parallel()
 	installer, timer, dataDir, old := newSerialEnabledInstaller(t)
-	filename := testPackage(t, t.TempDir(), "updated.nspark", "2.0.0", true)
+	filename := testPackage(t, t.TempDir(), "updated.nspp", "2.0.0", true)
 	if err := installer.Prepare(filename); err != nil {
 		t.Fatal(err)
 	}
@@ -441,7 +441,7 @@ func TestPluginWorkerSetEnabledOldExpectedDoesNotOverwriteRecords(t *testing.T) 
 	}{
 		{name: "old version", expected: old},
 		{name: "changed state", expected: func() catalog.Record { r := current.Clone(); r.Enabled = false; return r }()},
-		{name: "changed source", expected: func() catalog.Record { r := current.Clone(); r.Source.Name = "stale.nspark"; return r }()},
+		{name: "changed source", expected: func() catalog.Record { r := current.Clone(); r.Source.Name = "stale.nspp"; return r }()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if err := installer.SetEnabled(tc.expected, true); err != nil {
@@ -665,7 +665,7 @@ func TestPluginWorkerSetEnabledNewCommandsClearResult(t *testing.T) {
 			t.Parallel()
 			installer, timer, _, record := newSerialEnabledInstaller(t)
 			if name == "confirm" {
-				filename := testPackage(t, t.TempDir(), "confirm.nspark", "2.0.0", true)
+				filename := testPackage(t, t.TempDir(), "confirm.nspp", "2.0.0", true)
 				if err := installer.Prepare(filename); err != nil {
 					t.Fatal(err)
 				}
@@ -679,7 +679,7 @@ func TestPluginWorkerSetEnabledNewCommandsClearResult(t *testing.T) {
 			case "refresh":
 				err = installer.Refresh()
 			case "prepare":
-				err = installer.Prepare("missing.nspark")
+				err = installer.Prepare("missing.nspp")
 			case "confirm":
 				err = installer.Confirm()
 			case "enabled":
@@ -715,7 +715,7 @@ func enabledResultRecord(t *testing.T) catalog.Record {
 		FormatVersion: catalog.RecordFormatVersion,
 		TransactionID: transaction,
 		Directory:     directory,
-		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "enabled.nspark"},
+		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: "enabled.nspp"},
 		Manifest:      parsed,
 	}
 }

@@ -384,7 +384,7 @@ func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record, d
 	if len(records) == 0 {
 		// 数量与空状态由 plugin-status 说明，这里只给出下一步入口。
 		children = append(children, core.Text{
-			Content: "使用右上角“更多”菜单导入 .nspark 本地插件包。",
+			Content: "使用右上角“更多”菜单导入 .nspp 本地插件包。",
 			Style:   core.Style{Color: colors.subtle, FontSize: 13},
 		})
 	} else {

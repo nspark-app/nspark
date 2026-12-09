@@ -196,7 +196,7 @@ func TestReadBundleRejectsChangedDiskCurrent(t *testing.T) {
 		},
 		{
 			name:   "source changed",
-			change: func(_ *testing.T, r *catalog.Record) { r.Source.Name = "changed.nspark" },
+			change: func(_ *testing.T, r *catalog.Record) { r.Source.Name = "changed.nspp" },
 			want:   ErrTransactionConflict,
 		},
 		{
@@ -504,7 +504,7 @@ func TestReadBundleRejectsUnavailableStoreAndCancellation(t *testing.T) {
 func TestReadBundleAfterUpdateDoesNotSubstituteNewVersion(t *testing.T) {
 	t.Parallel()
 	store, record := bundleFixture(t, true)
-	pkg := storePackage(t, t.TempDir(), "update.nspark", "2.0.0")
+	pkg := storePackage(t, t.TempDir(), "update.nspp", "2.0.0")
 	updated := mustCommit(t, store, mustPrepare(t, store, pkg), record.TransactionID)
 	got, err := store.ReadBundle(t.Context(), record.Manifest.ID, record.TransactionID, bundleTestPolicy())
 	if !errors.Is(err, ErrTransactionConflict) || !reflect.DeepEqual(got, Bundle{}) {
@@ -524,7 +524,7 @@ func TestReadBundleChecksCurrentAgainAfterReading(t *testing.T) {
 	t.Parallel()
 	store, record := bundleFixture(t, true)
 	changed := record.Clone()
-	changed.Source.Name = "changed-after-read.nspark"
+	changed.Source.Name = "changed-after-read.nspp"
 	reads := 0
 
 	// 先调用真实文件读取并确认入口字节，再同步改变 current。

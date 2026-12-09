@@ -1,4 +1,4 @@
-// Package manifest 解析并校验 .nspark 插件包内的 manifest.json。
+// Package manifest 解析并校验 .nspp 插件包内的 manifest.json。
 //
 // 本包只处理清单的语法、结构与语义：不读取 ZIP、不执行插件、不检查入口或
 // 图标文件是否真实存在，也不要求签名、证书或逐文件哈希。调用方应先使用

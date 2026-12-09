@@ -222,7 +222,7 @@ func (h *hostInstallHarness) state(t *testing.T) installflow.State {
 }
 
 func TestPluginPackagePath(t *testing.T) {
-	filename := filepath.Join(t.TempDir(), "local.NSPARK")
+	filename := filepath.Join(t.TempDir(), "local.NSPP")
 	for _, tc := range []struct {
 		name  string
 		paths []string
@@ -231,7 +231,7 @@ func TestPluginPackagePath(t *testing.T) {
 		{"one absolute package", []string{filename}, nil},
 		{"none", nil, installflow.ErrManyFiles},
 		{"multiple", []string{filename, filename}, installflow.ErrManyFiles},
-		{"relative", []string{"local.nspark"}, installflow.ErrFile},
+		{"relative", []string{"local.nspp"}, installflow.ErrFile},
 		{"other extension", []string{filepath.Join(t.TempDir(), "local.zip")}, installflow.ErrFile},
 		{"empty path", []string{""}, installflow.ErrFile},
 	} {
@@ -246,7 +246,7 @@ func TestPluginPackagePath(t *testing.T) {
 
 func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
 	h := startHostInstallHarness(t)
-	filename := hostPluginPackage(t, "demo.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "demo.nspp", "1.0.0", nil)
 	select {
 	case <-h.opened:
 		t.Fatal("Store opened before viewing/importing plugins")
@@ -262,7 +262,7 @@ func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
 		h.surface.Find("id:plugin-preview-version").Text != "1.0.0" {
 		t.Fatal("preview does not show manifest identity")
 	}
-	if got := h.surface.Find("id:plugin-preview-source").Text; !strings.Contains(got, "demo.nspark") || strings.Contains(got, filepath.Dir(filename)) {
+	if got := h.surface.Find("id:plugin-preview-source").Text; !strings.Contains(got, "demo.nspp") || strings.Contains(got, filepath.Dir(filename)) {
 		t.Fatalf("preview exposed incorrect source: %q", got)
 	}
 	h.surface.Press("id:plugin-risk-open")
@@ -302,7 +302,7 @@ func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
 
 func TestPluginInstallCancelPreviewAndClose(t *testing.T) {
 	h := startHostInstallHarness(t)
-	filename := hostPluginPackage(t, "demo.nspark", "1.0.0", nil)
+	filename := hostPluginPackage(t, "demo.nspp", "1.0.0", nil)
 	panelID := h.surface.Config().ID
 	var store *install.Store
 
@@ -364,8 +364,8 @@ func TestPluginInstallCancelThenReimport(t *testing.T) {
 		name    string
 		version string
 	}{
-		{name: "first.nspark", version: "1.0.0"},
-		{name: "second.nspark", version: "2.0.0"},
+		{name: "first.nspp", version: "1.0.0"},
+		{name: "second.nspp", version: "2.0.0"},
 	} {
 		h.deliver(hostPluginPackage(t, fixture.name, fixture.version, nil))
 		if store == nil {
@@ -398,8 +398,8 @@ func TestPluginInstallFilePickerAndDuplicateInputs(t *testing.T) {
 		t.Skip("文件选择器 hook 只验证回调；原生视图使用生产接收函数，系统选择器需独立实测")
 	}
 	h := startHostInstallHarness(t)
-	first := hostPluginPackage(t, "first.nspark", "1.0.0", nil)
-	second := hostPluginPackage(t, "second.nspark", "2.0.0", nil)
+	first := hostPluginPackage(t, "first.nspp", "1.0.0", nil)
+	second := hostPluginPackage(t, "second.nspp", "2.0.0", nil)
 	h.surface.Press("id:launcher-brand")
 	h.surface.Press("id:app-settings-nav-plugins")
 	store := h.store(t)
@@ -451,7 +451,7 @@ func TestPluginInstallCompatibilityRejected(t *testing.T) {
 	} {
 		t.Logf("阶段：%s", stage.name)
 		before := h.state(t).Revision
-		h.deliver(hostPluginPackage(t, "incompatible.nspark", "1.0.0", stage.modify))
+		h.deliver(hostPluginPackage(t, "incompatible.nspp", "1.0.0", stage.modify))
 		if store == nil {
 			store = h.store(t)
 		}
@@ -472,7 +472,7 @@ func TestPluginInstallCompatibilityRejected(t *testing.T) {
 
 func TestPluginInstallPreviewSurvivesThemeChange(t *testing.T) {
 	h := startHostInstallHarness(t)
-	h.deliver(hostPluginPackage(t, "demo.nspark", "1.0.0", nil))
+	h.deliver(hostPluginPackage(t, "demo.nspp", "1.0.0", nil))
 	store := h.store(t)
 	h.surface.WaitFor("id:plugin-preview", 3*time.Second)
 	h.surface.Press("id:app-settings-nav-appearance")

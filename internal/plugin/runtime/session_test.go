@@ -49,7 +49,7 @@ func sessionFixture(
 	record := catalog.Record{
 		FormatVersion: catalog.RecordFormatVersion, TransactionID: sessionTestTransaction,
 		Directory: directory, Enabled: true,
-		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "runtime-fixture.nspark"},
+		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "runtime-fixture.nspp"},
 		Manifest: manifest.Manifest{
 			Format: manifest.Format, FormatVersion: manifest.FormatVersion, Target: manifest.Target,
 			ID: sessionTestID, Name: "受控运行夹具", Version: "1.0.0", Entry: "ui/bundle.js",

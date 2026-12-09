@@ -115,7 +115,7 @@ func parsePackFlags(args []string, stdout, stderr io.Writer) (packOptions, error
 
 	var (
 		source    = fs.String("source", project.DefaultSource, "项目根内的源入口")
-		output    = fs.String("output", "", "输出 .nspark 文件路径（必填）")
+		output    = fs.String("output", "", "输出 .nspp 文件路径（必填）")
 		caps      stringList
 		resources resourceList
 	)
@@ -165,14 +165,14 @@ func printPackUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev pack [选项] <项目目录>
 
 读取项目 manifest.json，用 NSGo 0.5.0 的公开 tsx/bundler 编译源入口，
-收集图标与显式资源，生成新的 .nspark 包。不执行插件、bundle 或辅助程序，
+收集图标与显式资源，生成新的 .nspp 包。不执行插件、bundle 或辅助程序，
 不运行 npm/shell，不联网，不改写源清单或源码；仅发布指定输出。
 Host API 1 与 NSGo 0.5.0 固定为本轮支持版本，无需重复指定。
 若输出位于项目内，会新增或替换该包文件。
 
 选项:
   -output path
-        必填的 .nspark 输出文件路径；父目录必须已存在，已有普通文件会被替换
+        必填的 .nspp 输出文件路径；父目录必须已存在，已有普通文件会被替换
   -source path
         项目根内的源入口，默认 src/main.tsx
   -resource path

@@ -13,6 +13,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
 // 插件安装界面沿用的参考尺寸；points 与 ZTools 的 CSS px 接近但不声称已实测。
@@ -28,7 +29,8 @@ const (
 // 也不执行任何磁盘 I/O。window 是窗口首次 content 的稳定 Scope，交给文件
 // 选择器，避免把 Dynamic 重绘产生的短命 Scope 用于异步答复。
 func pluginSettingsPage(window *core.Scope, settings Options, colors settingsTheme,
-	riskOpen *core.Signal[bool], detail *pluginDetailState, marketOpen *core.Signal[bool],
+	riskOpen *core.Signal[bool], detail *pluginDetailState, market *marketPageState,
+	filter *core.Signal[string],
 ) core.Node {
 	available := settings.Plugins.State != nil
 	var state installflow.State
@@ -37,8 +39,8 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	}
 
 	// 市场页覆盖右侧内容区；安装预览或忙碌阶段仍回到原有进度页。
-	if settings.Market.State != nil && marketOpen.Get() && pluginDetailVisible(state) {
-		return pluginMarketView(settings, state, colors, marketOpen)
+	if settings.Market.State != nil && market.open.Get() && pluginDetailVisible(state) {
+		return pluginMarketView(settings, state, colors, market)
 	}
 
 	// 详情覆盖右侧内容区；状态写入或恢复提示不会把当前详情替换成安装进度页。
@@ -46,7 +48,7 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		return pluginSettingsDetailView(settings.Plugins, state, colors, record, detail)
 	}
 
-	parts := []core.Node{pluginSettingsHeader(window, settings, state, colors, available, marketOpen)}
+	parts := []core.Node{pluginSettingsHeader(window, settings, state, colors, available, market)}
 
 	if settings.Plugins.Notice != nil {
 		if notice := settings.Plugins.Notice(); notice != "" {
@@ -66,9 +68,9 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	}
 
 	// 自动检查结果只提示可更新数量；安装仍需用户进入市场并确认。
-	if settings.Market.State != nil && !marketOpen.Get() && pluginDetailVisible(state) {
+	if settings.Market.State != nil && !market.open.Get() && pluginDetailVisible(state) {
 		if updates := pluginMarketUpdateCount(state.Records, settings.Market.State().Entries); updates > 0 {
-			parts = append(parts, pluginMarketUpdatesView(settings, colors, updates, marketOpen))
+			parts = append(parts, pluginMarketUpdatesView(settings, colors, updates, market))
 		}
 	}
 
@@ -88,7 +90,23 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	case state.Phase == installflow.Complete:
 		parts = append(parts, pluginSettingsCompleteView(colors, settings.Plugins, state))
 	default:
-		parts = append(parts, pluginSettingsRecordsView(colors, state.Records, detail))
+		updates := pluginMarketUpdateEntries(state.Records, pluginMarketEntries(settings))
+		active := "all"
+		if filter != nil {
+			active = filter.Get()
+		}
+		query := pluginSettingsQuery(settings)
+		records := state.Records
+		if active == "updates" {
+			records = pluginSettingsUpdatedRecords(state.Records, updates)
+		}
+		if query != "" {
+			records = pluginSettingsMatchRecords(records, query)
+		}
+		parts = append(parts,
+			pluginSettingsFilterView(colors, state.Records, updates, filter),
+			pluginSettingsRecordsView(settings, colors, records, detail, updates, active == "updates", query != ""),
+		)
 	}
 
 	return pluginSettingsRoot(parts...)
@@ -109,7 +127,7 @@ func pluginSettingsRoot(children ...core.Node) core.Node {
 
 // pluginSettingsHeader 绘制标题、刷新与右上角“更多 → 导入本地插件”。
 func pluginSettingsHeader(window *core.Scope, settings Options, state installflow.State,
-	colors settingsTheme, available bool, marketOpen *core.Signal[bool],
+	colors settingsTheme, available bool, market *marketPageState,
 ) core.Node {
 	plugins := settings.Plugins
 	children := []core.Node{
@@ -134,7 +152,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 			},
 			Children: []core.Node{core.Text{Content: "刷新"}},
 		})
-		children = append(children, pluginSettingsImportMenu(window, settings, state, colors, marketOpen))
+		children = append(children, pluginSettingsImportMenu(window, settings, state, colors, market))
 	}
 
 	return core.View{
@@ -153,7 +171,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 // base.Menu 没有禁用字段；忙碌、已有预览或需要恢复时退化为禁用的只读
 // 按钮，避免出现看起来可用却不会导入的菜单。
 func pluginSettingsImportMenu(window *core.Scope, settings Options,
-	state installflow.State, colors settingsTheme, marketOpen *core.Signal[bool],
+	state installflow.State, colors settingsTheme, market *marketPageState,
 ) core.Node {
 	plugins := settings.Plugins
 	importAllowed := plugins.Import != nil && !state.Busy() && state.Preview == nil &&
@@ -187,13 +205,13 @@ func pluginSettingsImportMenu(window *core.Scope, settings Options,
 			Content: "更多",
 			Style:   core.Style{Color: colors.text, FontSize: 13},
 		},
-		Children: pluginSettingsMoreItems(window, settings, colors, marketOpen),
+		Children: pluginSettingsMoreItems(window, settings, colors, market),
 	}
 }
 
 // pluginSettingsMoreItems 组合“更多”菜单；市场未接线时不显示市场入口。
 func pluginSettingsMoreItems(window *core.Scope, settings Options, colors settingsTheme,
-	marketOpen *core.Signal[bool],
+	market *marketPageState,
 ) []core.Node {
 	items := []core.Node{
 		base.MenuItem{
@@ -212,7 +230,7 @@ func pluginSettingsMoreItems(window *core.Scope, settings Options, colors settin
 			TestID:    "plugin-market-open",
 			Style:     pluginSettingsMenuItemStyle(colors),
 			StyleFunc: colors.itemStyle,
-			OnSelect:  func() { openPluginMarket(settings, marketOpen) },
+			OnSelect:  func() { openPluginMarket(settings, market) },
 			Children:  []core.Node{core.Text{Content: "插件市场"}},
 		})
 	}
@@ -221,11 +239,11 @@ func pluginSettingsMoreItems(window *core.Scope, settings Options, colors settin
 }
 
 // openPluginMarket 打开市场页并请求宿主刷新目录；重复点击不会重建页面。
-func openPluginMarket(settings Options, marketOpen *core.Signal[bool]) {
-	if settings.Market.State == nil || marketOpen == nil {
+func openPluginMarket(settings Options, market *marketPageState) {
+	if settings.Market.State == nil || market == nil || market.open == nil {
 		return
 	}
-	marketOpen.Set(true)
+	market.open.Set(true)
 	if settings.Market.Refresh != nil {
 		settings.Market.Refresh()
 	}
@@ -384,19 +402,107 @@ func pluginSettingsUnavailableView(colors settingsTheme, message string) core.No
 	}
 }
 
-// pluginSettingsRecordsView 展示真实安装记录；点击进入详情，管理动作不堆在列表行。
-// 没有记录时给出导入方向；运行与更新尚未接线，不在列表绘制对应按钮。
-func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record, detail *pluginDetailState) core.Node {
+// pluginSettingsQuery 返回当前标题栏搜索词（小写）；未接线时为空。
+func pluginSettingsQuery(settings Options) string {
+	if settings.TitleSearch == nil {
+		return ""
+	}
+
+	return strings.ToLower(settings.TitleSearch.Query())
+}
+
+// pluginSettingsMatchRecords 按名称或插件 ID 过滤记录，保持原列表顺序。
+func pluginSettingsMatchRecords(records []catalog.Record, query string) []catalog.Record {
+	if query == "" {
+		return records
+	}
+	matched := make([]catalog.Record, 0, len(records))
+	for _, record := range records {
+		name := strings.ToLower(record.Manifest.Name)
+		id := strings.ToLower(record.Manifest.ID)
+		if strings.Contains(name, query) || strings.Contains(id, query) {
+			matched = append(matched, record)
+		}
+	}
+
+	return matched
+}
+
+// pluginSettingsUpdatedRecords 只保留有市场更新的记录，保持原列表顺序。
+func pluginSettingsUpdatedRecords(records []catalog.Record, updates map[string]market.Entry) []catalog.Record {
+	filtered := make([]catalog.Record, 0, len(updates))
+	for _, record := range records {
+		if _, ok := updates[record.Manifest.ID]; ok {
+			filtered = append(filtered, record)
+		}
+	}
+
+	return filtered
+}
+
+// pluginSettingsFilterView 绘制“全部/更新”筛选，数量来自当前快照。
+func pluginSettingsFilterView(colors settingsTheme, records []catalog.Record,
+	updates map[string]market.Entry, filter *core.Signal[string],
+) core.Node {
+	tab := func(value, label string, count int) core.Node {
+		selected := func() bool { return filter != nil && filter.Get() == value }
+		return base.Button{
+			TestID: "plugin-filter-" + value, Label: label,
+			Selected: selected,
+			StyleFunc: func() core.Style {
+				current := colors.surfaceColors()
+				style := core.Style{
+					Height: core.Pt(30), Direction: core.Row, AlignItems: core.AlignCenter,
+					Padding: core.Symmetric(0, 12), CornerRadius: 15,
+					Background: colors.card, BorderWidth: 1, BorderColor: colors.border,
+					Color: colors.subtle, Hover: &core.Style{Background: current.hover},
+					FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
+				}
+				if selected() {
+					style.Background, style.Color, style.BorderColor = colors.selected, colors.text, colors.text
+				}
+
+				return style
+			},
+			OnPress: func(core.PressEvent) {
+				if filter != nil {
+					filter.Set(value)
+				}
+			},
+			Children: []core.Node{core.Text{Content: label + " " + strconv.Itoa(count)}},
+		}
+	}
+
+	return core.View{
+		TestID: "plugin-filters",
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			Margin: core.Edges{Right: 32, Left: 32},
+		},
+		Children: []core.Node{tab("all", "全部", len(records)), tab("updates", "更新", len(updates))},
+	}
+}
+
+// pluginSettingsRecordsView 展示真实安装记录；点击进入详情，更新动作留在列表行。
+func pluginSettingsRecordsView(settings Options, colors settingsTheme, records []catalog.Record,
+	detail *pluginDetailState, updates map[string]market.Entry, updatesOnly, searching bool,
+) core.Node {
 	children := []core.Node{}
 	if len(records) == 0 {
-		// 数量与空状态由 plugin-status 说明，这里只给出下一步入口。
+		message := "使用右上角“更多”菜单导入 .nspp 本地插件包。"
+		if searching {
+			message = "没有匹配的插件。"
+		} else if updatesOnly {
+			message = "所有已安装插件都是最新的。"
+		}
 		children = append(children, core.Text{
-			Content: "使用右上角“更多”菜单导入 .nspp 本地插件包。",
+			Content: message,
 			Style:   core.Style{Color: colors.subtle, FontSize: 13},
 		})
 	} else {
 		for _, record := range records {
-			children = append(children, pluginSettingsRecordRow(colors, record, detail))
+			update, hasUpdate := updates[record.Manifest.ID]
+			children = append(children, pluginSettingsRecordRow(settings, colors, record, detail, update, hasUpdate))
 		}
 	}
 
@@ -412,12 +518,112 @@ func pluginSettingsRecordsView(colors settingsTheme, records []catalog.Record, d
 }
 
 // pluginSettingsRecordRow 沿用 ZTools 的可点击插件列表行，展示静态信息和启用状态。
-// 启用与运行分开表达，点击仅进入同一内容区的详情，不执行入口。
-func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail *pluginDetailState) core.Node {
+// 有更新时在图标上显示红点，并提供不进入详情的更新快捷入口。
+func pluginSettingsRecordRow(settings Options, colors settingsTheme, record catalog.Record,
+	detail *pluginDetailState, update market.Entry, hasUpdate bool,
+) core.Node {
 	name := strings.TrimSpace(record.Manifest.Name)
 	if name == "" {
 		name = record.Manifest.ID
 	}
+	tile := marketCategoryStyle{name: "其他工具", glyph: firstTextRune(name), color: core.RGB(0x6B7280)}
+	if hasUpdate {
+		tile = pluginMarketCategoryStyle(pluginMarketCategory(update))
+	}
+	iconChildren := []core.Node{pluginMarketIconTile(tile, 40, 16)}
+	if hasUpdate {
+		iconChildren = append(iconChildren, core.View{
+			TestID: "plugin-record-update-dot-" + record.Manifest.ID,
+			Style: core.Style{
+				Position: core.Absolute, Top: core.Pt(0), Right: core.Pt(0),
+				Width: core.Pt(8), Height: core.Pt(8), CornerRadius: 4,
+				Background: core.RGB(0xE5484D),
+			},
+		})
+	}
+	rowChildren := []core.Node{
+		core.View{
+			Style: core.Style{
+				Width: core.Pt(40), Height: core.Pt(40),
+				Position: core.Relative, FlexShrink: core.NoShrink,
+			},
+			Children: iconChildren,
+		},
+		core.View{
+			Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1, FlexShrink: core.Shrink(1)},
+			Children: []core.Node{
+				core.View{
+					Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+					Children: []core.Node{
+						core.Text{
+							Content: name, MaxLines: 1,
+							Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold},
+						},
+						core.Text{
+							Content: record.Manifest.Version,
+							Style:   core.Style{Color: colors.subtle, FontSize: 12},
+						},
+					},
+				},
+				core.Text{
+					Content: record.Manifest.ID, MaxLines: 1,
+					Style: core.Style{Color: colors.subtle, FontSize: 12},
+				},
+				core.Text{
+					Content: pluginPreviewSourceLabel(record.Source),
+					Style:   core.Style{Color: colors.subtle, FontSize: 12},
+				},
+			},
+		},
+	}
+	if hasUpdate {
+		rowChildren = append(rowChildren, base.Button{
+			TestID: "plugin-record-update-" + record.Manifest.ID,
+			Label:  "更新 " + name,
+			StyleFunc: func() core.Style {
+				current := colors.surfaceColors()
+
+				return core.Style{
+					Background: current.control,
+					Hover:      &core.Style{Background: current.hover},
+				}
+			},
+			Style: core.Style{
+				Width: core.Pt(30), Height: core.Pt(30), FlexShrink: core.NoShrink,
+				Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				CornerRadius: 15, BorderWidth: 1, BorderColor: colors.border,
+				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text},
+			},
+			OnPress: func(core.PressEvent) {
+				if settings.Market.Install != nil {
+					settings.Market.Install(update.Clone())
+				}
+			},
+			Children: []core.Node{core.Text{Content: "↑", Style: core.Style{Color: colors.text, FontSize: 15}}},
+		})
+	}
+	rowChildren = append(rowChildren, core.View{
+		StyleFunc: func() core.Style {
+			return core.Style{Background: colors.surfaceColors().control}
+		},
+		Style: core.Style{
+			Direction:    core.Row,
+			AlignItems:   core.AlignCenter,
+			Padding:      core.Symmetric(2, 8),
+			Background:   colors.control,
+			BorderWidth:  1,
+			BorderColor:  colors.border,
+			CornerRadius: 10,
+		},
+		Children: []core.Node{
+			core.Text{
+				TestID: "plugin-record-status-" + record.Manifest.ID,
+				// 只有安装记录状态；面板内是否正在运行由运行会话单独决定。
+				Content: pluginEnabledLabel(record.Enabled),
+				Style:   core.Style{Color: colors.subtle, FontSize: 11},
+			},
+		},
+	})
 
 	return base.Button{
 		TestID: "plugin-record-" + record.Manifest.ID,
@@ -445,57 +651,17 @@ func pluginSettingsRecordRow(colors settingsTheme, record catalog.Record, detail
 			Hover:        &core.Style{Background: colors.hover},
 			FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
 		},
-		Children: []core.Node{
-			core.View{
-				Style: core.Style{Direction: core.Column, Gap: 4, FlexGrow: 1},
-				Children: []core.Node{
-					core.View{
-						Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-						Children: []core.Node{
-							core.Text{
-								Content: name,
-								Style:   core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold},
-							},
-							core.Text{
-								Content: record.Manifest.Version,
-								Style:   core.Style{Color: colors.subtle, FontSize: 12},
-							},
-						},
-					},
-					core.Text{
-						Content: record.Manifest.ID,
-						Style:   core.Style{Color: colors.subtle, FontSize: 12},
-					},
-					core.Text{
-						Content: pluginPreviewSourceLabel(record.Source),
-						Style:   core.Style{Color: colors.subtle, FontSize: 12},
-					},
-				},
-			},
-			core.View{
-				StyleFunc: func() core.Style {
-					return core.Style{Background: colors.surfaceColors().control}
-				},
-				Style: core.Style{
-					Direction:    core.Row,
-					AlignItems:   core.AlignCenter,
-					Padding:      core.Symmetric(2, 8),
-					Background:   colors.control,
-					BorderWidth:  1,
-					BorderColor:  colors.border,
-					CornerRadius: 10,
-				},
-				Children: []core.Node{
-					core.Text{
-						TestID: "plugin-record-status-" + record.Manifest.ID,
-						// 只有安装记录状态；面板内是否正在运行由运行会话单独决定。
-						Content: pluginEnabledLabel(record.Enabled),
-						Style:   core.Style{Color: colors.subtle, FontSize: 11},
-					},
-				},
-			},
-		},
+		Children: rowChildren,
 	}
+}
+
+// firstTextRune 返回文本的第一个字符，用作占位图标。
+func firstTextRune(text string) string {
+	for _, char := range text {
+		return string(char)
+	}
+
+	return "?"
 }
 
 // pluginSettingsBusyView 显示不确定进度；只有提交点之前才提供取消。

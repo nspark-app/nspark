@@ -9,9 +9,11 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"golang.org/x/mod/semver"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -57,6 +59,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		Open:   h.openSession,
 		Lookup: h.lookup,
 		Mode:   inst.mode, Brand: h.brand, Log: h.log, Recovery: h.recovery,
+		Update: h.latestUpdate, OpenUpdate: h.showPluginUpdates,
 	})
 	content := h.app.panelContent(
 		h.index, h.brand, inst.mode, h.settings, inst.runner,
@@ -121,6 +124,32 @@ func (h *launcherHost) lookup(id string) (catalog.Record, bool) {
 		}
 	}
 	return catalog.Record{}, false
+}
+
+// latestUpdate 返回当前插件在最近市场快照中的更高版本；只读展示快照。
+func (h *launcherHost) latestUpdate(id string) (market.Entry, bool) {
+	if h.settings.Market.State == nil || id == "" {
+		return market.Entry{}, false
+	}
+	record, ok := h.lookup(id)
+	if !ok {
+		return market.Entry{}, false
+	}
+	for _, entry := range h.settings.Market.State().Entries {
+		if entry.ID == id && semver.Compare("v"+entry.Version, "v"+record.Manifest.Version) > 0 {
+			return entry, true
+		}
+	}
+
+	return market.Entry{}, false
+}
+
+// showPluginUpdates 打开插件管理页；可更新条目在列表与市场入口中展示。
+func (h *launcherHost) showPluginUpdates() {
+	if h.settings.Section != nil {
+		h.settings.Section.Set(settingsview.SectionPlugins)
+	}
+	h.showSettings()
 }
 
 // ensure 返回可用的启动器；不存在或已关闭时按需创建。

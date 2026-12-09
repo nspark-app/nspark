@@ -13,6 +13,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -68,6 +69,10 @@ type pluginRunnerOptions struct {
 	Recovery func() time.Duration
 	// Visible 返回主面板真实可见状态；nil 时在 Bind 后读取宿主窗口。
 	Visible func() bool
+	// Update 返回当前插件在市场中的更高版本；nil 或 false 时不显示更新入口。
+	Update func(id string) (market.Entry, bool)
+	// OpenUpdate 打开插件管理页展示可更新提示；nil 时不响应更新入口。
+	OpenUpdate func()
 }
 
 // pluginRunner 管理主面板内唯一的内嵌插件会话。
@@ -75,14 +80,16 @@ type pluginRunnerOptions struct {
 // 所有公开方法只在图线程调用；后台只负责读取与创建会话，并通过 Scope.Post
 // 交回结果。代次令牌丢弃晚到的完成，隐藏期限使用图定时器，不轮询可见性。
 type pluginRunner struct {
-	cx       *core.Scope
-	open     pluginSessionOpener
-	lookup   func(string) (catalog.Record, bool)
-	mode     *core.Signal[string]
-	brand    *core.SVG
-	log      *slog.Logger
-	recovery func() time.Duration
-	visible  func() bool
+	cx         *core.Scope
+	open       pluginSessionOpener
+	lookup     func(string) (catalog.Record, bool)
+	mode       *core.Signal[string]
+	brand      *core.SVG
+	log        *slog.Logger
+	recovery   func() time.Duration
+	visible    func() bool
+	update     func(id string) (market.Entry, bool)
+	openUpdate func()
 
 	phase   *core.Signal[pluginPhase]
 	title   *core.Signal[string]
@@ -110,6 +117,7 @@ func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner 
 	return &pluginRunner{
 		cx: cx, open: options.Open, lookup: options.Lookup, mode: options.Mode,
 		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
+		update: options.Update, openUpdate: options.OpenUpdate,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
@@ -444,7 +452,8 @@ func (r *pluginRunner) Content() *launcher.Content {
 	case pluginPhaseLoading:
 		content := &launcher.Content{
 			Title: r.title.Get(), Body: r.notice("plugin-runtime-loading", pluginMessageLoading, false),
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(false), DetachedActions: r.actions(true),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true,
+			Actions: r.headerActions(false), DetachedActions: r.headerActions(true),
 		}
 		if r.CanDetach() {
 			content.Detach = r.detach
@@ -460,7 +469,8 @@ func (r *pluginRunner) Content() *launcher.Content {
 				StyleFunc: r.bodyStyle,
 				Children:  []core.Node{r.node},
 			},
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false, Actions: r.actions(false), DetachedActions: r.actions(true),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false,
+			Actions: r.headerActions(false), DetachedActions: r.headerActions(true),
 		}
 		if r.CanDetach() {
 			content.Detach = r.detach
@@ -470,7 +480,8 @@ func (r *pluginRunner) Content() *launcher.Content {
 		alert := r.phase.Get() == pluginPhaseFailed
 		return &launcher.Content{
 			Title: r.title.Get(), Body: r.notice("plugin-runtime-error", r.message.Get(), alert),
-			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true, Actions: r.actions(false), DetachedActions: r.actions(true),
+			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: true,
+			Actions: r.headerActions(false), DetachedActions: r.headerActions(true),
 		}
 	default:
 		return nil
@@ -501,6 +512,65 @@ func (r *pluginRunner) notice(testID, message string, alert bool) core.Node {
 			},
 		},
 	}
+}
+
+// titlebarUpdateIcon 是标题栏更新入口的上箭头；不复制参考产品图标。
+var titlebarUpdateIcon = core.MustParseSVG([]byte(`<svg viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg>`))
+
+// headerActions 组合可选的市场更新入口与原有品牌菜单；两者都没有时返回 nil。
+func (r *pluginRunner) headerActions(detached bool) core.Node {
+	children := []core.Node{}
+	if update := r.updateAction(detached); update != nil {
+		children = append(children, update)
+	}
+	if actions := r.actions(detached); actions != nil {
+		children = append(children, actions)
+	}
+	if len(children) == 0 {
+		return nil
+	}
+
+	return core.View{
+		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 4},
+		Children: children,
+	}
+}
+
+// updateAction 在插件标题栏显示可更新入口；点击转到插件管理页查看更新。
+func (r *pluginRunner) updateAction(detached bool) core.Node {
+	if r.update == nil || r.openUpdate == nil {
+		return nil
+	}
+
+	return core.Dynamic(func(cx *core.Scope) core.Node {
+		entry, ok := r.update(r.currentID)
+		if !ok {
+			return nil
+		}
+		style := launcher.TitlebarToolStyle(cx)
+		var child core.Node = core.Icon{SVG: titlebarUpdateIcon,
+			Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}
+		if !detached {
+			text, hover := core.RGB(0x222222), core.RGBA(0x000000, 0.05)
+			if cx.Env().Dark() {
+				text, hover = core.RGB(0xF2F2F2), core.RGBA(0xFFFFFF, 0.08)
+			}
+			style = core.Style{
+				Width: core.Pt(28), Height: core.Pt(28), Direction: core.Row,
+				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+				CornerRadius: 4, Color: text, Hover: &core.Style{Background: hover},
+				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text},
+			}
+			child = core.Text{Content: "↑", Style: core.Style{Color: text, FontSize: 15}}
+		}
+
+		return base.Button{
+			TestID: "plugin-title-update", Label: "有可用更新：" + entry.Version,
+			Style:    style,
+			OnPress:  func(core.PressEvent) { r.openUpdate() },
+			Children: []core.Node{child},
+		}
+	})
 }
 
 // actions 提供与设置正文一致的品牌与上下文菜单，只暴露结束运行。

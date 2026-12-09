@@ -13,7 +13,9 @@ type DetachedHeaderOptions struct {
 	TestID, TitleTestID string
 	Title               string
 	// Icon 使用宿主已持有的图标；nil 时使用通用插件图标，不读取包内文件。
-	Icon    *core.SVG
+	Icon *core.SVG
+	// Extra 位于标题与右侧工具之间（例如设置搜索框）；nil 时不占位。
+	Extra   core.Node
 	Actions []core.Node
 }
 
@@ -33,13 +35,18 @@ func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {
 				MaxWidth: core.Pt(120), FontSize: 13, FontWeight: core.FontWeightMedium,
 				FlexShrink: core.Shrink(1),
 			}},
+	}
+	if options.Extra != nil {
+		children = append(children, options.Extra)
+	}
+	children = append(children,
 		core.View{Style: core.Style{FlexGrow: 1}},
 		core.View{TestID: options.TestID + "-tools",
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 4,
 				FlexShrink: core.NoShrink},
 			Children: options.Actions},
-	}
+	)
 	return core.View{
 		TestID: options.TestID, Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		StyleFunc: func() core.Style {

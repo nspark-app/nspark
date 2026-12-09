@@ -72,6 +72,7 @@ func marketTestEntry() market.Entry {
 		ID:          "dev.example.nspark-playground",
 		Name:        "NSpark 插件测试台",
 		Description: "用于验证市场列表",
+		Category:    "效率工具",
 		Repository:  "nspark-app/plugins",
 		Release:     market.Release{Tag: "v0.1.3", Asset: "nspark-plugin-example.nspp"},
 		Version:     "0.1.3",
@@ -96,7 +97,7 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 		FetchedAt: "2026-12-09T12:00:00Z",
 		Cached:    true,
 	})
-	if !h.surface.Exists("id:plugin-market-entry-" + entry.ID) {
+	if !h.surface.Exists("id:plugin-market-entry-latest-" + entry.ID) {
 		t.Fatal("市场页缺少目录条目")
 	}
 	visible := strings.Join(h.surface.Texts(), "\n")
@@ -105,10 +106,10 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 			t.Fatalf("市场页缺少 %q；可见文本：%q", want, visible)
 		}
 	}
-	if !h.surface.Enabled("id:plugin-market-install-" + entry.ID) {
+	if !h.surface.Enabled("id:plugin-market-install-latest-" + entry.ID) {
 		t.Fatal("空闲状态下的安装按钮不可用")
 	}
-	h.surface.Press("id:plugin-market-install-" + entry.ID)
+	h.surface.Press("id:plugin-market-install-latest-" + entry.ID)
 	select {
 	case got := <-h.installs:
 		if got.ID != entry.ID || got.Version != entry.Version {
@@ -137,11 +138,11 @@ func TestPluginMarketInstalledAndErrors(t *testing.T) {
 		h.pluginState.Set(&installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
 	})
 	h.app.Settle()
-	if h.surface.Enabled("id:plugin-market-install-" + entry.ID) {
+	if h.surface.Enabled("id:plugin-market-install-latest-" + entry.ID) {
 		t.Fatal("已安装同版条目仍可重复安装")
 	}
-	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "已安装") {
-		t.Fatalf("已安装条目缺少状态文案：%q", visible)
+	if label := h.surface.Find("id:plugin-market-install-latest-" + entry.ID).Props.Label; !strings.Contains(label, "已安装") {
+		t.Fatalf("已安装条目的动作标签 = %q", label)
 	}
 
 	h.publish(t, MarketState{
@@ -211,6 +212,67 @@ func TestPluginMarketUpdatesBanner(t *testing.T) {
 	default:
 		t.Fatal("从更新提示进入市场页未刷新目录")
 	}
+}
+
+// TestPluginSettingsUpdateFilterAndShortcut 验证已安装列表的更新筛选与快捷更新。
+func TestPluginSettingsUpdateFilterAndShortcut(t *testing.T) {
+	h := startMarketTest(t)
+	entry := marketTestEntry()
+	entry.Version = "0.2.0"
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	record := catalog.Record{
+		Manifest: manifest.Manifest{ID: entry.ID, Name: entry.Name, Version: "0.1.0"},
+		Enabled:  true,
+	}
+	h.app.Post(func() {
+		h.pluginState.Set(&installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}})
+	})
+	h.app.Settle()
+
+	if !h.surface.Exists("id:plugin-record-update-dot-" + entry.ID) {
+		t.Fatal("可更新插件缺少红点")
+	}
+	if !h.surface.Exists("id:plugin-record-update-" + entry.ID) {
+		t.Fatal("可更新插件缺少快捷更新入口")
+	}
+	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "更新 1") {
+		t.Fatalf("更新筛选缺少数量：%q", visible)
+	}
+	h.surface.Press("id:plugin-filter-updates")
+	h.surface.WaitFor("id:plugin-record-"+entry.ID, time.Second)
+	if h.surface.Exists("id:plugin-detail") {
+		t.Fatal("切换更新筛选不应打开插件详情")
+	}
+	h.surface.Press("id:plugin-record-update-" + entry.ID)
+	select {
+	case got := <-h.installs:
+		if got.ID != entry.ID || got.Version != entry.Version {
+			t.Fatalf("快捷更新请求 = %+v", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("快捷更新未提交安装请求")
+	}
+}
+
+// TestPluginMarketCategoryFilter 验证分类卡片筛选与返回全部。
+func TestPluginMarketCategoryFilter(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	entry := marketTestEntry()
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	if !h.surface.Exists("id:plugin-market-entry-latest-" + entry.ID) {
+		t.Fatal("全部分类下缺少最新发布条目")
+	}
+	h.surface.Press("id:plugin-market-category-效率工具")
+	h.surface.WaitFor("id:plugin-market-entry-category-"+entry.ID, time.Second)
+	if h.surface.Exists("id:plugin-market-entry-latest-" + entry.ID) {
+		t.Fatal("分类筛选后仍显示全部分区")
+	}
+	if !h.surface.Exists("text:/分类：效率工具/") {
+		t.Fatal("分类筛选后缺少当前分类标题")
+	}
+	h.surface.Press("id:plugin-market-category-clear")
+	h.surface.WaitFor("id:plugin-market-entry-latest-"+entry.ID, time.Second)
 }
 
 // TestPluginMarketRefreshDisabledWhileLoading 验证刷新期间按钮不可重复提交。

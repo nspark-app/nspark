@@ -23,7 +23,9 @@ import (
 )
 
 const (
-	appName       = "NSpark"
+	appName = "NSpark"
+	// Version 是宿主版本，与 cmd/nspark/nsgo.yaml 的 version 保持一致。
+	Version       = "0.1.0"
 	appSettingsID = "nspark:settings"
 
 	panelModeLauncher = "launcher"
@@ -136,6 +138,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.PluginUpdates = settingsview.PluginUpdateOptions{
 		Value: updates.Get, Change: updates.Set,
 	}
+	settings.About = settingsview.AboutOptions{Version: func() string { return Version }}
 	// 首次启动器必须拿到已完成热键、登录项与恢复期接线的选项副本。
 	host.settings = settings
 	showHotkeySettings := func() {

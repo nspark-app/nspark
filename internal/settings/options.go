@@ -115,6 +115,11 @@ func (state MarketState) Clone() MarketState {
 	return state
 }
 
+// AboutOptions 传递关于页展示的宿主版本；nil 时使用占位版本。
+type AboutOptions struct {
+	Version func() string
+}
+
 // MarketViewOptions 传递官方目录快照与用户动作；nil State 表示市场未接线。
 // Refresh 由宿主在后台拉取目录，Install 只接收用户明确选择的条目。
 type MarketViewOptions struct {
@@ -133,6 +138,7 @@ type Options struct {
 	PluginUpdates  PluginUpdateOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
+	About          AboutOptions
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
 	// OnDispose 由宿主管理视图转移及唯一设置会话的结束；nil 沿用销毁即取消。
@@ -141,6 +147,8 @@ type Options struct {
 	Activate func()
 	// Back 在设置内容仍存活时接收主面板转交的 Escape，用于关闭详情等内层页面。
 	Back *BackHandler
+	// TitleSearch 是标题栏搜索状态；宿主创建并挂载输入，nil 时标题栏不显示搜索。
+	TitleSearch *TitleSearch
 	// Size 返回正文可用大小；nil 使用设计尺寸。只约束正文，顶部栏由宿主绘制。
 	Size func() core.Size
 	// Visible 由宿主报告正文是否仍显示；Holder 脱离时只取消快捷键录入，不结束插件预览。

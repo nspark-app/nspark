@@ -100,9 +100,14 @@ func (a *Application) panelContent(
 				}
 				holder = core.NewHolder(view, settingsview.Content(view, current.options))
 			}
+			var center core.Node
+			if settings.TitleSearch != nil {
+				center = settings.TitleSearch.Node(view)
+			}
 			return &launcher.Content{
 				Title: "设置", Body: holder.Place(), BackPress: session.options.Back.Handle,
 				Back: showLauncher, End: end, Detach: detach, FocusBack: true,
+				Center:  center,
 				Actions: settingsPanelActions(brand, session.options, showLauncher, end, detach, false),
 			}
 		}

@@ -39,6 +39,8 @@ const (
 	SectionAppearance = "appearance"
 	// SectionPlugins 标识本地插件安装管理分组。
 	SectionPlugins = "plugins"
+	// SectionAbout 标识关于与更新检查分组。
+	SectionAbout = "about"
 )
 
 // 主题在 KV 中的持久化值；只有这些值会被识别，其余一律回到系统默认。
@@ -264,15 +266,16 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			settingsOpen:  core.NewSignal(view, false),
 			uninstallOpen: core.NewSignal(view, false),
 		}
-		marketOpen := page.marketOpen
+		market := &page.market
+		filter := page.pluginFilter
 		if settings.Back != nil {
 			// 顶栏每次重挂都会重新登记返回，必须主动转交内层导航而非依赖登记先后。
 			settings.Back.Set(func() bool {
 				if section.Get() != SectionPlugins || settings.Plugins.State == nil {
 					return false
 				}
-				if settings.Market.State != nil && marketOpen.Get() {
-					marketOpen.Set(false)
+				if settings.Market.State != nil && market.open.Get() {
+					market.open.Set(false)
 					return true
 				}
 				state := settings.Plugins.State()
@@ -299,10 +302,24 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 				}
 			})
 		}
+		if settings.TitleSearch != nil {
+			// 标题栏搜索只跟随分组与市场页；详情、预览与普通设置页不显示。
+			view.Effect(func() {
+				placeholder, visible := "", false
+				if section.Get() == SectionPlugins && settings.Plugins.State != nil {
+					if market.open.Get() {
+						placeholder, visible = "搜索插件市场…", true
+					} else {
+						placeholder, visible = "搜索已安装插件…", true
+					}
+				}
+				settings.TitleSearch.SetPage(placeholder, visible)
+			})
+		}
 
 		return core.Dynamic(func(inner *core.Scope) core.Node {
 			return settingsView(
-				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, marketOpen,
+				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, market, filter,
 			)
 		})
 	}
@@ -424,7 +441,8 @@ func (colors settingsTheme) popupStyle() core.Style {
 // 稳定 Scope 另行传入，供文件选择器等长生命周期操作使用。
 func settingsView(view, cx, window *core.Scope, settings Options,
 	section, selected, materialSelected, saveErr *core.Signal[string],
-	riskOpen *core.Signal[bool], detail *pluginDetailState, marketOpen *core.Signal[bool],
+	riskOpen *core.Signal[bool], detail *pluginDetailState, market *marketPageState,
+	filter *core.Signal[string],
 ) core.Node {
 	colors := settingsColorsFor(view.Env().Dark())
 	colors.view = view
@@ -441,7 +459,9 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 			return generalSettingsPage(scope, settings, colors)
 		})
 	case SectionPlugins:
-		content = pluginSettingsPage(window, settings, colors, riskOpen, detail, marketOpen)
+		content = pluginSettingsPage(window, settings, colors, riskOpen, detail, market, filter)
+	case SectionAbout:
+		content = aboutSettingsPage(view, settings, colors)
 	default:
 		content = appearanceSettingsPage(
 			view, cx, colors, selected, materialSelected, saveErr, settings,
@@ -495,6 +515,7 @@ func settingsSidebar(colors settingsTheme, section *core.Signal[string], setting
 			settingsNavButton(colors, section, settings, SectionAppearance, "外观", "app-settings-nav-appearance"),
 			settingsNavButton(colors, section, settings, SectionPlugins, "插件", "app-settings-nav-plugins"),
 			core.View{Style: core.Style{FlexGrow: 1}},
+			settingsNavButton(colors, section, settings, SectionAbout, "关于", "app-settings-nav-about"),
 		},
 	}
 }

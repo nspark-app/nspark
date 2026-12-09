@@ -99,6 +99,7 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 				launcher.DetachedHeader(view, launcher.DetachedHeaderOptions{
 					TestID: "settings-detached-header", TitleTestID: "settings-detached-title",
 					Title: "设置", Icon: brand,
+					Extra:   options.TitleSearch.Node(view),
 					Actions: []core.Node{settingsPanelActions(brand, options, nil, end, nil, true)},
 				}),
 				// 正文内部已响应主题、分组与快照；初始化不能订阅 KV 后重跑并误结束实例。

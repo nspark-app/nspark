@@ -59,8 +59,9 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
 	settings := settingsview.Options{
-		Section: section,
-		Market:  market.options(),
+		Section:     section,
+		Market:      market.options(),
+		TitleSearch: settingsview.NewTitleSearch(cx),
 		Plugins: settingsview.InstallViewOptions{
 			State:   func() installflow.State { return state.Get().Clone() },
 			Notice:  notice.Get,

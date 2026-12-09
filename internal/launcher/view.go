@@ -73,8 +73,10 @@ type Content struct {
 	// BackPress 先处理当前正文的内层 Escape；返回 false 后再调用 Back 离开正文。
 	BackPress func() bool
 	Actions   core.Node
-	Back      func()
-	End       func()
+	// Center 是标题栏中部节点（例如设置搜索框）；nil 时不占位。
+	Center core.Node
+	Back   func()
+	End    func()
 	// Detach 请求宿主将当前内容分离；nil 时不注册该快捷键。
 	Detach func()
 	// FocusBack 让顶部返回按钮在正文挂载时取得焦点；插件运行正文应交给插件控件。
@@ -297,7 +299,7 @@ func (s *state) detachedBar(content *Content) core.Node {
 	tools = append(tools, s.pinButton())
 	return DetachedHeader(s.cx, DetachedHeaderOptions{
 		TestID: "plugin-detached-header", TitleTestID: "plugin-detached-title",
-		Title: content.Title, Icon: content.Icon, Actions: tools,
+		Title: content.Title, Icon: content.Icon, Extra: content.Center, Actions: tools,
 	})
 }
 

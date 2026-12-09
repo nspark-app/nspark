@@ -6,6 +6,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/project"
 
+	"github.com/nspark-dev/nspark/internal/app"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 )
 
@@ -16,6 +17,10 @@ func TestNSGoConfigAssociatesNSParkPackage(t *testing.T) {
 	config, err := project.Load(".")
 	if err != nil {
 		t.Fatalf("project.Load() error = %v", err)
+	}
+
+	if config.Version != app.Version {
+		t.Fatalf("nsgo.yaml version %q 与 app.Version %q 不一致", config.Version, app.Version)
 	}
 
 	extension := strings.TrimPrefix(install.Extension, ".")

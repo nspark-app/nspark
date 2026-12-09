@@ -34,6 +34,7 @@ const (
 	defaultMaxAssetBytes   int64 = 64 << 20 // 64 MiB
 	maxNameLength                = 128
 	maxDescriptionLength         = 2048
+	maxCategoryLength            = 32
 	maxRepositoryLength          = 140
 	maxTagLength                 = 128
 	maxAssetNameLength           = 255
@@ -79,6 +80,7 @@ type Entry struct {
 	ID          string   `json:"id"`
 	Name        string   `json:"name"`
 	Description string   `json:"description,omitempty"`
+	Category    string   `json:"category,omitempty"`
 	IconURL     string   `json:"iconUrl,omitempty"`
 	Repository  string   `json:"repository"`
 	Release     Release  `json:"release"`
@@ -144,6 +146,9 @@ func validateEntry(entry Entry) error {
 	}
 	if utf8.RuneCountInString(entry.Description) > maxDescriptionLength {
 		return fmt.Errorf("%w: %s description exceeds %d characters", ErrInvalidCatalog, entry.ID, maxDescriptionLength)
+	}
+	if utf8.RuneCountInString(entry.Category) > maxCategoryLength {
+		return fmt.Errorf("%w: %s category exceeds %d characters", ErrInvalidCatalog, entry.ID, maxCategoryLength)
 	}
 	if entry.IconURL != "" {
 		parsed, err := url.Parse(entry.IconURL)

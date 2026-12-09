@@ -41,6 +41,7 @@ const (
 	maxIDLength         = 128
 	maxNameLength       = 128
 	maxDescriptionLen   = 2048
+	maxCategoryLength   = 32
 	maxPathLength       = 1024
 	maxKeywordLength    = 64
 	maxKeywords         = 32
@@ -60,6 +61,7 @@ var idRegexp = regexp.MustCompile(idPattern)
 //
 // 字段只覆盖首发已明确的清单结构；多入口、平台、单例、后台任务和数据迁移
 // 等尚未定稿的字段不在本类型中冻结。未知字段会被拒绝，而不是静默忽略。
+// Category 是可选分类，最多 32 个 Unicode 字符；缺失保持空值，允许自定义分类。
 type Manifest struct {
 	Format         string   `json:"format"`
 	FormatVersion  uint32   `json:"formatVersion"`
@@ -69,6 +71,7 @@ type Manifest struct {
 	Version        string   `json:"version"`
 	Entry          string   `json:"entry"`
 	Description    string   `json:"description,omitempty"`
+	Category       string   `json:"category,omitempty"`
 	Icon           string   `json:"icon,omitempty"`
 	Keywords       []string `json:"keywords,omitempty"`
 	HostAPIVersion uint32   `json:"hostApiVersion"`

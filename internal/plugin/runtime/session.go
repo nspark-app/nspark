@@ -1,7 +1,7 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
-// 只接收已启用、固定事务且不声明能力的版本；不提供启用、授权、Host API、
-// 持久化或独立窗口。进程内运行与空 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
+// 只接收已启用、固定事务且不声明能力的版本；仅可显式绑定标题栏搜索 UI 桥，
+// 不提供启用、敏感授权、持久化或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
 // 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
 // 按产品 D-30 接受这些残余风险，只运行用户信任的插件，不据此声称可安全执行
@@ -124,8 +124,9 @@ type Session struct {
 	isBound  bool
 
 	// owner 只用于线程安全的 Post；Dispose 一律在其图线程执行。
-	owner *core.Scope
-	view  *tsx.ViewRuntime
+	owner       *core.Scope
+	view        *tsx.ViewRuntime
+	titleSearch *titleSearchBridge
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
@@ -215,6 +216,20 @@ func (s *Session) Mount(cx *core.Scope) (core.Node, error) {
 		s.mu.Unlock()
 		return nil, ErrAlreadyMounted
 	}
+	bridge := s.titleSearch
+	s.mu.Unlock()
+	if bridge != nil && !bridge.acceptsOwner(cx) {
+		return nil, ErrInvalidTitleSearch
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosing || s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return nil, ErrClosed
+	}
+	if s.isBound {
+		s.mu.Unlock()
+		return nil, ErrAlreadyMounted
+	}
 	s.isBound = true
 	s.state.Phase = PhaseStarting
 	s.mu.Unlock()
@@ -271,7 +286,10 @@ func (s *Session) render(cx *core.Scope) core.Node {
 // sandbox 显式切断 capability 与 Host 继承。运行限额沿用 NSGo 0.5.0 默认数值，
 // 但使用独立值，不共享其可变全局配置；这些是工程保护，不是性能达标结论。
 func (s *Session) sandbox() tsx.Sandbox {
-	return tsx.Sandbox{
+	s.mu.Lock()
+	bridge := s.titleSearch
+	s.mu.Unlock()
+	sandbox := tsx.Sandbox{
 		Capabilities: &pkg.Capabilities{}, Grant: &pkg.Capabilities{},
 		Host: nil, Storage: s.identity.PluginID, DisableStorage: true,
 		Limits: &tsx.Limits{
@@ -287,6 +305,12 @@ func (s *Session) sandbox() tsx.Sandbox {
 			}
 		},
 	}
+	if bridge != nil {
+		sandbox.Host = bridge.host
+		sandbox.Capabilities = bridge.capabilities()
+		sandbox.Grant = bridge.capabilities()
+	}
+	return sandbox
 }
 
 // publishRuntime 在入口执行前登记句柄，补上取消先于句柄发布的交错。
@@ -344,8 +368,10 @@ func (s *Session) requestClose(reason error) {
 	}
 	s.state.Phase = PhaseClosing
 	owner, view, bound, cancel := s.owner, s.view, s.isBound, s.cancel
+	bridge := s.titleSearch
 	s.mu.Unlock()
 
+	bridge.close()
 	cause := diagnostic
 	if cause == nil {
 		cause = ErrClosed
@@ -394,10 +420,11 @@ func (s *Session) finish() {
 	}
 	s.state.Phase = PhaseClosed
 	s.owner, s.view, s.source = nil, nil, ""
-	stop, cancel := s.stop, s.cancel
-	s.life, s.cancel, s.stop = nil, nil, nil
+	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
+	s.life, s.cancel, s.stop, s.titleSearch = nil, nil, nil, nil
 	s.mu.Unlock()
 
+	bridge.close()
 	if stop != nil {
 		stop()
 	}

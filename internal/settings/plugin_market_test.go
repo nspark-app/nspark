@@ -20,6 +20,7 @@ type marketTestHarness struct {
 	surface     *nsgotest.Surface
 	pluginState *core.Signal[*installflow.State]
 	marketState *core.Signal[*MarketState]
+	section     *core.Signal[string]
 	refresh     chan struct{}
 	installs    chan market.Entry
 }
@@ -33,11 +34,11 @@ func startMarketTest(t *testing.T) *marketTestHarness {
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		h.pluginState = core.NewSignal(cx, &installflow.State{Phase: installflow.Idle})
 		h.marketState = core.NewSignal(cx, &MarketState{})
-		section := core.NewSignal(cx, SectionPlugins)
+		h.section = core.NewSignal(cx, SectionPlugins)
 		openSettingsTestContent(t, cx, Content(cx, Options{
-			Section: section,
+			Section: h.section,
 			Plugins: InstallViewOptions{
-				// 市场入口与导入共用“更多”菜单；导入本身在此用例中不可用。
+				// 市场通过独立侧栏入口打开；这里仅保留可发现的本地导入桩。
 				Import: func(*core.Scope, func()) {},
 				State:  func() installflow.State { return h.pluginState.Get().Clone() },
 			},
@@ -55,9 +56,7 @@ func startMarketTest(t *testing.T) *marketTestHarness {
 
 func (h *marketTestHarness) openMarket(t *testing.T) {
 	t.Helper()
-	h.surface.Press("id:plugin-import-more")
-	h.surface.WaitFor("id:plugin-market-open", time.Second)
-	h.surface.Press("id:plugin-market-open")
+	h.surface.Press("id:app-settings-nav-market")
 	h.surface.WaitFor("id:plugin-market", time.Second)
 }
 
@@ -101,13 +100,16 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 		t.Fatal("市场页缺少目录条目")
 	}
 	visible := strings.Join(h.surface.Texts(), "\n")
-	for _, want := range []string{"官方", "v0.1.3", "能力：clipboard.read", "来自缓存"} {
+	for _, want := range []string{"官方", "v0.1.3", "来自缓存"} {
 		if !strings.Contains(visible, want) {
 			t.Fatalf("市场页缺少 %q；可见文本：%q", want, visible)
 		}
 	}
 	if !h.surface.Enabled("id:plugin-market-install-latest-" + entry.ID) {
 		t.Fatal("空闲状态下的安装按钮不可用")
+	}
+	if hint := h.surface.Find("id:plugin-market-install-latest-" + entry.ID).Props.Hint; hint != "能力：clipboard.read" {
+		t.Fatalf("安装动作缺少能力说明：%q", hint)
 	}
 	h.surface.Press("id:plugin-market-install-latest-" + entry.ID)
 	select {
@@ -119,7 +121,7 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 		t.Fatal("市场页未提交安装请求")
 	}
 
-	h.surface.Press("id:plugin-market-back")
+	h.surface.Press("id:app-settings-nav-plugins")
 	h.surface.WaitFor("id:plugin-list", time.Second)
 	if h.surface.Exists("id:plugin-market") {
 		t.Fatal("返回插件列表后市场页仍存在")

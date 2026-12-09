@@ -115,6 +115,63 @@ func TestRunCheckSuccess(t *testing.T) {
 	}
 }
 
+// TestRunCheckCategory 验证 check 使用同一清单校验并把分类完整交给安装准备结果。
+func TestRunCheckCategory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		category string
+		wantCode int
+	}{
+		{name: "empty", wantCode: exitOK},
+		{name: "published category", category: "效率工具", wantCode: exitOK},
+		{name: "custom category", category: "我的专属分类", wantCode: exitOK},
+		{name: "32 unicode characters", category: strings.Repeat("𠮷", 32), wantCode: exitOK},
+		{name: "33 unicode characters", category: strings.Repeat("𠮷", 33), wantCode: exitFailure},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			m, err := manifest.Parse([]byte(testManifestJSON()))
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			m.Category = tt.category
+			data, err := json.Marshal(m)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			pkg := writeTestPackage(t, map[string]string{
+				manifest.Filename: string(data),
+				"bundle.js":       "not executed",
+			})
+			prepare := func(ctx context.Context, filename, parent string, policy install.Policy) (preparedPackage, error) {
+				prepared, err := install.Prepare(ctx, filename, parent, policy)
+				if prepared == nil {
+					return nil, err
+				}
+				if err == nil && prepared.Manifest().Category != tt.category {
+					t.Errorf("prepared category = %q, want %q", prepared.Manifest().Category, tt.category)
+				}
+				return prepared, err
+			}
+
+			var stdout, stderr bytes.Buffer
+			code := runCheckWithPrepare(t.Context(), []string{
+				"-host-api", "1", "-nsgo", "0.5.0", pkg,
+			}, prepare, &stdout, &stderr)
+			if code != tt.wantCode {
+				t.Fatalf("runCheckWithPrepare() = %d, want %d; stderr: %q", code, tt.wantCode, stderr.String())
+			}
+			if code != exitOK && (stdout.Len() != 0 || !strings.Contains(stderr.String(), "category")) {
+				t.Fatalf("invalid category output = %q / %q", stdout.String(), stderr.String())
+			}
+		})
+	}
+}
+
 // TestRunCheckRejectsInvalidPackages 覆盖结构、清单、路径与兼容性拒绝路径。
 func TestRunCheckRejectsInvalidPackages(t *testing.T) {
 	notZip := writeRawFile(t, []byte("not a zip"))

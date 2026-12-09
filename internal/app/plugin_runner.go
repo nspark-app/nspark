@@ -17,6 +17,7 @@ import (
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
 const (
@@ -71,8 +72,10 @@ type pluginRunnerOptions struct {
 	Visible func() bool
 	// Update 返回当前插件在市场中的更高版本；nil 或 false 时不显示更新入口。
 	Update func(id string) (market.Entry, bool)
-	// OpenUpdate 打开插件管理页展示可更新提示；nil 时不响应更新入口。
-	OpenUpdate func()
+	// OpenUpdate 打开独立设置中的市场；InstallUpdate 只开始下载/预览，仍需确认安装。
+	OpenUpdate    func()
+	InstallUpdate func(market.Entry)
+	UpdateAllowed func(market.Entry) bool
 }
 
 // pluginRunner 管理主面板内唯一的内嵌插件会话。
@@ -80,16 +83,18 @@ type pluginRunnerOptions struct {
 // 所有公开方法只在图线程调用；后台只负责读取与创建会话，并通过 Scope.Post
 // 交回结果。代次令牌丢弃晚到的完成，隐藏期限使用图定时器，不轮询可见性。
 type pluginRunner struct {
-	cx         *core.Scope
-	open       pluginSessionOpener
-	lookup     func(string) (catalog.Record, bool)
-	mode       *core.Signal[string]
-	brand      *core.SVG
-	log        *slog.Logger
-	recovery   func() time.Duration
-	visible    func() bool
-	update     func(id string) (market.Entry, bool)
-	openUpdate func()
+	cx            *core.Scope
+	open          pluginSessionOpener
+	lookup        func(string) (catalog.Record, bool)
+	mode          *core.Signal[string]
+	brand         *core.SVG
+	log           *slog.Logger
+	recovery      func() time.Duration
+	visible       func() bool
+	update        func(id string) (market.Entry, bool)
+	openUpdate    func()
+	installUpdate func(market.Entry)
+	updateAllowed func(market.Entry) bool
 
 	phase   *core.Signal[pluginPhase]
 	title   *core.Signal[string]
@@ -98,13 +103,16 @@ type pluginRunner struct {
 	view *core.Scope
 	// 以下字段只在图线程读写。
 	// detached 返回当前窗口是否已分离；closeWindow 结束独立窗口；detach 请求原地分离。
-	detached        func() bool
-	closeWindow     func()
-	detach          func()
-	generation      uint64
-	currentID       string
-	session         pluginSession
-	node            core.Node
+	detached    func() bool
+	closeWindow func()
+	detach      func()
+	generation  uint64
+	currentID   string
+	session     pluginSession
+	node        core.Node
+	// 搜索与插件正文归本次运行的稳定作用域，原地分离只重新放置标题栏。
+	searchOwner     *core.Scope
+	titleSearch     *titlesearch.Search
 	cancel          context.CancelFunc
 	openStop        func() bool
 	recoverStop     func() bool
@@ -118,6 +126,7 @@ func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner 
 		cx: cx, open: options.Open, lookup: options.Lookup, mode: options.Mode,
 		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
 		update: options.Update, openUpdate: options.OpenUpdate,
+		installUpdate: options.InstallUpdate, updateAllowed: options.UpdateAllowed,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
@@ -219,7 +228,7 @@ func (r *pluginRunner) exitOrClose() {
 
 // Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
 func (r *pluginRunner) Open(entry search.Entry) error {
-	if r == nil || r.open == nil {
+	if r == nil || r.open == nil || r.view == nil || r.view.Disposed() {
 		return errPluginNotRunnable
 	}
 	id := strings.TrimPrefix(entry.ID, "plugin:")
@@ -239,6 +248,10 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			r.generation++
 			generation := r.generation
 			r.currentID = id
+			r.view.Run(func() {
+				r.searchOwner = r.view.Child()
+				r.titleSearch = titlesearch.New(r.searchOwner)
+			})
 			ctx, cancel := context.WithCancel(r.cx.Context())
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
@@ -289,7 +302,19 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 		return
 	}
 
-	node, mountErr := session.Mount(r.view)
+	// 可选接口让旧假会话维持原有测试合同；真实运行时始终绑定独立搜索桥。
+	if binder, ok := session.(interface {
+		BindTitleSearch(*titlesearch.Search) error
+	}); ok {
+		if bindErr := binder.BindTitleSearch(r.titleSearch); bindErr != nil {
+			session.Close()
+			r.invalidate()
+			r.phase.Set(pluginPhaseFailed)
+			r.message.Set(pluginMessageOpenFailed)
+			return
+		}
+	}
+	node, mountErr := session.Mount(r.searchOwner)
 	if mountErr != nil {
 		session.Close()
 		r.cx.Batch(func() {
@@ -325,6 +350,7 @@ func (r *pluginRunner) sessionClosed(generation uint64, session pluginSession) {
 	state := session.State()
 	r.session = nil
 	r.node = nil
+	r.releaseTitleSearch()
 	if r.cancel != nil {
 		r.cancel()
 		r.cancel = nil
@@ -396,6 +422,19 @@ func (r *pluginRunner) invalidate() {
 		session.Close()
 	}
 	r.node = nil
+	r.releaseTitleSearch()
+}
+
+// releaseTitleSearch 只释放本次运行的标题栏与正文 owner，不影响其他窗口或新实例。
+func (r *pluginRunner) releaseTitleSearch() {
+	if r.titleSearch != nil {
+		r.titleSearch.Close()
+		r.titleSearch = nil
+	}
+	if r.searchOwner != nil {
+		r.searchOwner.Dispose()
+		r.searchOwner = nil
+	}
 }
 
 // hidden 在窗口隐藏后启动恢复期；失败/结束提示没有会话，直接回到搜索。
@@ -470,6 +509,7 @@ func (r *pluginRunner) Content() *launcher.Content {
 				Children:  []core.Node{r.node},
 			},
 			Back: r.exitOrClose, End: r.exitOrClose, FocusBack: false,
+			Center:  r.titleSearchNode(),
 			Actions: r.headerActions(false), DetachedActions: r.headerActions(true),
 		}
 		if r.CanDetach() {
@@ -486,6 +526,16 @@ func (r *pluginRunner) Content() *launcher.Content {
 	default:
 		return nil
 	}
+}
+
+// titleSearchNode 在运行作用域创建输入 Holder；头栏切换形态不会销毁原生输入。
+func (r *pluginRunner) titleSearchNode() core.Node {
+	if r.titleSearch == nil || r.searchOwner == nil {
+		return nil
+	}
+	return r.titleSearch.Node(r.searchOwner, titlesearch.NodeOptions{
+		TestID: "plugin-title-search", Label: "搜索当前插件",
+	})
 }
 
 // notice 是加载与结束状态的固定提示，不携带脚本错误或本地路径。
@@ -536,40 +586,64 @@ func (r *pluginRunner) headerActions(detached bool) core.Node {
 	}
 }
 
-// updateAction 在插件标题栏显示可更新入口；点击转到插件管理页查看更新。
-func (r *pluginRunner) updateAction(detached bool) core.Node {
+// updateAction 参考标题栏更新按钮组：悬停或键盘聚焦展开，点击图标也可展开。
+// 仅点击明确动作才进入市场/下载预览，展开本身不结束或重建插件会话。
+func (r *pluginRunner) updateAction(_ bool) core.Node {
 	if r.update == nil || r.openUpdate == nil {
 		return nil
 	}
-
-	return core.Dynamic(func(cx *core.Scope) core.Node {
-		entry, ok := r.update(r.currentID)
-		if !ok {
-			return nil
-		}
-		style := launcher.TitlebarToolStyle(cx)
-		var child core.Node = core.Icon{SVG: titlebarUpdateIcon,
-			Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}
-		if !detached {
-			text, hover := core.RGB(0x222222), core.RGBA(0x000000, 0.05)
-			if cx.Env().Dark() {
-				text, hover = core.RGB(0xF2F2F2), core.RGBA(0xFFFFFF, 0.08)
+	return core.Func(func(cx *core.Scope) core.Node {
+		opened := core.NewSignal(cx, false)
+		entry := func() (market.Entry, bool) { return r.update(r.currentID) }
+		allowed := func() bool {
+			if r.installUpdate == nil || r.updateAllowed == nil {
+				return false
 			}
-			style = core.Style{
-				Width: core.Pt(28), Height: core.Pt(28), Direction: core.Row,
-				AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
-				CornerRadius: 4, Color: text, Hover: &core.Style{Background: hover},
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: text},
+			incoming, ok := entry()
+			return ok && r.updateAllowed(incoming)
+		}
+		actionStyle := launcher.TitlebarToolStyle(cx)
+		actionStyle.Width = core.Pt(100)
+		actionStyle.FontSize = 12
+		return core.Show{When: func() bool { _, ok := entry(); return ok }, Then: func(*core.Scope) core.Node {
+			return core.View{
+				TestID:       "plugin-title-update-group",
+				Desktop:      core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+				OnMouseEnter: func(core.MouseEvent) { opened.Set(true) },
+				OnMouseLeave: func(core.MouseEvent) { opened.Set(false) },
+				OnFocusIn:    func() { opened.Set(true) },
+				OnFocusOut:   func() { opened.Set(false) },
+				Style:        core.Style{Direction: core.Row, AlignItems: core.AlignCenter, FlexShrink: core.NoShrink},
+				Children: []core.Node{
+					core.View{StyleFunc: func() core.Style {
+						if !opened.Get() {
+							return core.Style{Display: core.DisplayNone}
+						}
+						return core.Style{Direction: core.Row, AlignItems: core.AlignCenter}
+					}, Children: []core.Node{
+						base.Button{TestID: "plugin-title-update-market", Label: "进入市场查看",
+							Style: actionStyle, OnPress: func(core.PressEvent) { r.openUpdate() },
+							Children: []core.Node{core.Text{Content: "进入市场查看", Style: core.Style{FontSize: 12}}}},
+						base.Button{TestID: "plugin-title-update-install", Label: "立即升级",
+							Hint:  "下载新版本后仍需确认安装，当前运行状态保持不变",
+							Style: actionStyle, Disabled: func() bool { return !allowed() },
+							OnPress: func(core.PressEvent) {
+								if incoming, ok := entry(); ok && allowed() {
+									r.installUpdate(incoming.Clone())
+								}
+							}, Children: []core.Node{core.Text{Content: "立即升级", Style: core.Style{FontSize: 12}}}},
+					}},
+					base.Button{TestID: "plugin-title-update", LabelFunc: func() string {
+						incoming, _ := entry()
+						return "有可用更新：" + incoming.Version
+					}, Expanded: opened.Get, Style: launcher.TitlebarToolStyle(cx),
+						// 原生点击先产生 MouseEnter，不能在 OnPress 再反转成关闭。
+						OnPress: func(core.PressEvent) { opened.Set(true) },
+						Children: []core.Node{core.Icon{SVG: titlebarUpdateIcon,
+							Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}}},
+				},
 			}
-			child = core.Text{Content: "↑", Style: core.Style{Color: text, FontSize: 15}}
-		}
-
-		return base.Button{
-			TestID: "plugin-title-update", Label: "有可用更新：" + entry.Version,
-			Style:    style,
-			OnPress:  func(core.PressEvent) { r.openUpdate() },
-			Children: []core.Node{child},
-		}
+		}}
 	})
 }
 

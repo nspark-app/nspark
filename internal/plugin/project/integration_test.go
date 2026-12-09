@@ -18,7 +18,9 @@ import (
 // 不启动 GUI，只使用临时目录中的最小项目。
 func TestCreatePackRealCompiler(t *testing.T) {
 	dir := filepath.Join(t.TempDir(), "minimal")
-	m, err := Create(context.Background(), dir, testCreateOptions())
+	options := testCreateOptions()
+	options.Category = "效率工具"
+	m, err := Create(context.Background(), dir, options)
 	if err != nil {
 		t.Fatalf("Create() error = %v", err)
 	}
@@ -30,7 +32,7 @@ func TestCreatePackRealCompiler(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Pack() error = %v", err)
 	}
-	if packed.ID != m.ID || packed.Entry != m.Entry {
+	if packed.ID != m.ID || packed.Entry != m.Entry || packed.Category != "效率工具" {
 		t.Fatalf("Pack() manifest = %+v, want %+v", packed, m)
 	}
 	assertTreeEqual(t, before, snapshotTree(t, dir))

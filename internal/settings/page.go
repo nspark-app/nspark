@@ -11,11 +11,26 @@ type PageState struct {
 	market       marketPageState
 }
 
-// marketPageState 保存市场页的导航、分类筛选和“换一批”轮次。
+// marketPageState 只保存独立市场分组内的浏览状态，不负责切换设置分组。
 type marketPageState struct {
-	open     *core.Signal[bool]
 	category *core.Signal[string]
+	list     *core.Signal[string]
 	seed     *core.Signal[uint64]
+}
+
+// reset 返回市场首页；查询由通用标题栏搜索单独清理。
+func (p *marketPageState) reset() {
+	p.category.Set("")
+	p.list.Set("")
+}
+
+// back 只退出市场内层筛选，不把一级市场分组当作已安装插件的子页。
+func (p *marketPageState) back() bool {
+	if p.category.GetUntracked() == "" && p.list.GetUntracked() == "" {
+		return false
+	}
+	p.reset()
+	return true
 }
 
 // NewPageState 为一次设置实例创建可在同一应用图内重新挂载的页面状态。
@@ -24,8 +39,8 @@ func NewPageState(cx *core.Scope) *PageState {
 		selectedID:   core.NewSignal(cx, ""),
 		pluginFilter: core.NewSignal(cx, "all"),
 		market: marketPageState{
-			open:     core.NewSignal(cx, false),
 			category: core.NewSignal(cx, ""),
+			list:     core.NewSignal(cx, ""),
 			seed:     core.NewSignal(cx, uint64(0)),
 		},
 	}

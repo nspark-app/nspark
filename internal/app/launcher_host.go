@@ -60,6 +60,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		Lookup: h.lookup,
 		Mode:   inst.mode, Brand: h.brand, Log: h.log, Recovery: h.recovery,
 		Update: h.latestUpdate, OpenUpdate: h.showPluginUpdates,
+		InstallUpdate: h.installPluginUpdate, UpdateAllowed: h.pluginUpdateAllowed,
 	})
 	content := h.app.panelContent(
 		h.index, h.brand, inst.mode, h.settings, inst.runner,
@@ -144,12 +145,62 @@ func (h *launcherHost) latestUpdate(id string) (market.Entry, bool) {
 	return market.Entry{}, false
 }
 
-// showPluginUpdates 打开插件管理页；可更新条目在列表与市场入口中展示。
-func (h *launcherHost) showPluginUpdates() {
-	if h.settings.Section != nil {
-		h.settings.Section.Set(settingsview.SectionPlugins)
+// pluginUpdateAllowed 复用市场的忙碌与预览门槛，标题栏不能发起重复下载。
+func (h *launcherHost) pluginUpdateAllowed(entry market.Entry) bool {
+	if len(entry.Platforms) != 0 && !slices.Contains(entry.Platforms, "windows") {
+		return false
 	}
-	h.showSettings()
+	if h.settings.Market.Install == nil || h.settings.Market.State == nil || h.settings.Plugins.State == nil {
+		return false
+	}
+	state := h.settings.Plugins.State()
+	marketState := h.settings.Market.State()
+	return !marketState.Loading && marketState.Installing == "" && !state.Busy() && state.Preview == nil &&
+		!state.RecoveryRequired && state.Phase != installflow.Unavailable &&
+		state.Phase != installflow.CleanupFailed && state.Phase != installflow.Closed
+}
+
+// showPluginUpdates 在独立设置中定位市场，不挤掉当前内嵌插件或改变其输入状态。
+func (h *launcherHost) showPluginUpdates() {
+	h.openUpdateSettings(settingsview.SectionMarket)
+}
+
+// installPluginUpdate 只发起用户选择的下载与预览；旧会话在确认前继续运行。
+func (h *launcherHost) installPluginUpdate(entry market.Entry) {
+	if !h.pluginUpdateAllowed(entry) {
+		return
+	}
+	h.openUpdateSettings(settingsview.SectionPlugins)
+	h.settings.Market.Install(entry.Clone())
+}
+
+func (h *launcherHost) openUpdateSettings(section string) {
+	if h.settings.Section != nil {
+		h.settings.Section.Set(section)
+	}
+	if session := h.settingsSession; session != nil && session.window != nil && !session.window.Closed() {
+		session.window.Focus()
+		return
+	}
+	// 内嵌插件不能与设置共享正文槽；只有明确更新动作才单独打开设置。
+	current := h.settingsSession
+	if current != nil && current.detach != nil {
+		current.detach()
+		return
+	}
+	if current == nil {
+		current = newSettingsSession(h.cx, h.settings, func() {
+			if h.settingsSession != current {
+				return
+			}
+			h.settingsSession = nil
+			if h.settings.Plugins.Cancel != nil {
+				h.settings.Plugins.Cancel()
+			}
+		})
+		h.settingsSession = current
+	}
+	openDetachedSettings(h.cx, h.brand, current)
 }
 
 // ensure 返回可用的启动器；不存在或已关闭时按需创建。

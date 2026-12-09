@@ -9,7 +9,7 @@ import (
 const HeaderHeight = searchBarHeight
 
 // contentBar 沿用 ZTools 的当前内容胶囊、返回按钮和右侧上下文操作区。
-// 不放一个不能搜索正文的输入框，也不把尚未实现的插件动作画成空按钮。
+// 中部由宿主提供通用搜索控件；未绑定正文搜索时不显示空输入。
 func (s *state) contentBar(colors palette, content *Content) core.Node {
 	children := []core.Node{
 		base.Button{
@@ -34,11 +34,10 @@ func (s *state) contentBar(colors palette, content *Content) core.Node {
 			},
 		},
 	}
-	if content.Center != nil {
-		children = append(children, content.Center)
-	}
 	children = append(children,
-		core.View{Style: core.Style{FlexGrow: 1}},
+		// 中部只有一个伸缩区域，搜索占据可用空间，其余空白仍可拖动窗口。
+		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: core.Shrink(1)},
+			Children: []core.Node{content.Center}},
 		content.Actions,
 	)
 

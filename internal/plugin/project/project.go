@@ -48,10 +48,12 @@ const (
 // CreateOptions 是创建最小项目所需的显式参数。
 //
 // 本包不隐式补全版本、Host API 或 NSGo 版本；调用方（CLI）必须给出这些值。
+// Category 是可选分类；空值保持未分类，模板默认值由调用方提供。
 type CreateOptions struct {
 	ID             string
 	Name           string
 	Version        string
+	Category       string
 	HostAPIVersion uint32
 	NSGoVersion    string
 }
@@ -119,6 +121,7 @@ func createManifest(options CreateOptions) ([]byte, manifest.Manifest, error) {
 		ID:             options.ID,
 		Name:           options.Name,
 		Version:        options.Version,
+		Category:       options.Category,
 		Entry:          defaultEntry,
 		HostAPIVersion: options.HostAPIVersion,
 		Runtime:        manifest.Runtime{NSGo: options.NSGoVersion},

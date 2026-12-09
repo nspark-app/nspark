@@ -1,104 +1,115 @@
 package settings
 
 import (
-	"fmt"
+	"runtime"
 
+	"github.com/ayangweb/nsgo-iconify/icons/lucide"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/updater"
 )
 
-// aboutSettingsPage 绘制关于页：版本、自动检查开关与手动检查更新。
-// 只展示宿主提供的版本和近期目录状态，不读取安装路径或网络凭据。
+// aboutSettingsPage 参考关于截图的品牌、版本、信息卡片与更新操作层级。
+// NSpark 更新使用 NSGo updater；插件检查留在通用设置与插件市场，不能互相代替。
 func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme) core.Node {
-	version := "0.1.0"
+	version := "开发版本"
 	if settings.About.Version != nil {
-		version = settings.About.Version()
+		version = "v" + settings.About.Version()
 	}
-
-	return core.View{
-		TestID: "app-settings-about",
-		Style:  core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)},
-		Children: []core.Node{
-			core.Text{
-				Content: "关于",
-				Style:   core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold},
+	icon := settings.About.Icon
+	if icon == nil {
+		icon = lucide.Zap()
+	}
+	return core.View{TestID: "app-settings-about", Style: core.Style{
+		Direction: core.Column, Gap: 22, Padding: core.All(32), AlignItems: core.AlignCenter,
+	}, Children: []core.Node{
+		aboutAutomaticChecks(scope, colors),
+		core.View{Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Gap: 10,
+			Padding: core.Edges{Top: 8, Bottom: 14}}, Children: []core.Node{
+			core.SVGView{SVG: icon, Style: core.Style{Width: core.Pt(88), Height: core.Pt(88)}},
+			core.Text{TestID: "app-settings-about-name", Content: "NSpark",
+				Style: core.Style{Color: colors.text, FontSize: 26, FontWeight: core.FontWeightSemibold}},
+			core.Text{TestID: "app-settings-about-version", Content: version,
+				Style: core.Style{Color: colors.subtle, FontSize: 13}},
+		}},
+		core.View{Style: core.Style{Display: core.DisplayGrid,
+			GridTemplateColumns: "repeat(2, minmax(0, 1fr))", Gap: 12, Width: core.Pct(100)}, Children: []core.Node{
+			aboutInfoCard(colors, "桌面技术", "Go + NSGo", lucide.CodeXml()),
+			aboutInfoCard(colors, "插件界面", "原生 TSX", lucide.Puzzle()),
+		}},
+		core.Text{Content: runtime.Version() + "   NSGo 0.5.0", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		core.Text{TestID: "app-settings-about-update-status", ContentFunc: func() string { return aboutUpdateStatus(scope) },
+			Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		base.Button{TestID: "app-settings-about-check-updates", Label: "检查 NSpark 更新",
+			Style: core.Style{Height: core.Pt(38), Direction: core.Row, AlignItems: core.AlignCenter,
+				JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(0, 24), CornerRadius: 8,
+				Background: settingsAccent(colors), Color: core.RGB(0xFFFFFF),
+				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
+			Disabled: func() bool {
+				return settings.About.CheckUpdates == nil || updater.CapabilityOf(scope).Managed == updater.ManagedUnavailable
 			},
-			core.View{
-				Role:      core.RoleGroup,
-				StyleFunc: colors.cardStyle,
-				Style: core.Style{
-					Direction: core.Column, Gap: 12, Padding: core.All(16),
-					Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8,
-				},
-				Children: []core.Node{pluginUpdateCheckRow(scope, settings.PluginUpdates, colors)},
-			},
-			core.View{
-				Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Gap: 6, Padding: core.Symmetric(16, 0)},
-				Children: []core.Node{
-					core.Text{
-						TestID: "app-settings-about-name", Content: "NSpark",
-						Style: core.Style{Color: colors.text, FontSize: 24, FontWeight: core.FontWeightSemibold},
-					},
-					core.Text{
-						TestID: "app-settings-about-version", Content: "v" + version,
-						Style: core.Style{Color: colors.subtle, FontSize: 13},
-					},
-				},
-			},
-			core.Dynamic(func(*core.Scope) core.Node {
-				loading := false
-				if settings.Market.State != nil {
-					loading = settings.Market.State().Loading
+			OnPress: func(core.PressEvent) {
+				if settings.About.CheckUpdates != nil && updater.CapabilityOf(scope).Managed != updater.ManagedUnavailable {
+					settings.About.CheckUpdates()
 				}
-				return core.View{
-					Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Gap: 8},
-					Children: []core.Node{
-						core.Text{
-							TestID: "app-settings-about-update-status", Content: pluginAboutUpdateStatus(settings),
-							Style: core.Style{Color: colors.subtle, FontSize: 12},
-						},
-						base.Button{
-							TestID: "app-settings-about-check-updates", Label: "检查更新",
-							Style:     pluginSettingsPrimaryButtonStyle(colors),
-							StyleFunc: colors.controlStyle,
-							Disabled:  func() bool { return loading },
-							OnPress: func(core.PressEvent) {
-								if settings.Market.Refresh != nil {
-									settings.Market.Refresh()
-								}
-							},
-							Children: []core.Node{core.Text{Content: "检查更新"}},
-						},
-					},
-				}
-			}),
-			core.Text{
-				Content: "© 2026 NSpark",
-				Style:   core.Style{Color: colors.subtle, FontSize: 11},
 			},
+			Children: []core.Node{core.Icon{SVG: lucide.RefreshCw(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}},
+				core.Text{Content: "检查更新"}},
 		},
-	}
+		core.Text{Content: "© 2026 NSpark", Style: core.Style{Color: colors.subtle, FontSize: 11}},
+	}}
 }
 
-// pluginAboutUpdateStatus 描述最近一次目录检查与可更新数量。
-func pluginAboutUpdateStatus(settings Options) string {
-	if settings.Plugins.State == nil || settings.Market.State == nil {
-		return "插件市场未接线"
-	}
-	marketState := settings.Market.State()
-	if marketState.Loading {
-		return "正在检查更新…"
-	}
-	if marketState.Error != "" {
-		return marketState.Error
-	}
-	if marketState.FetchedAt == "" {
-		return "尚未检查更新"
-	}
-	state := settings.Plugins.State()
-	if updates := pluginMarketUpdateCount(state.Records, marketState.Entries); updates > 0 {
-		return fmt.Sprintf("发现 %d 个插件可更新", updates)
-	}
+func aboutInfoCard(colors settingsTheme, title, value string, icon *core.SVG) core.Node {
+	return core.View{Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Gap: 9,
+		Padding: core.Symmetric(16, 12), BorderWidth: 1, BorderColor: colors.border, CornerRadius: 10},
+		StyleFunc: colors.cardStyle, Children: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(36), Height: core.Pt(36), AlignItems: core.AlignCenter,
+				JustifyContent: core.JustifyCenter, Background: settingsAccent(colors).Faded(0.08), CornerRadius: 8},
+				Children: []core.Node{core.Icon{SVG: icon, Style: core.Style{Width: core.Pt(21), Height: core.Pt(21), Color: settingsAccent(colors)}}}},
+			core.Text{Content: title, Style: core.Style{Color: colors.subtle, FontSize: 12}},
+			core.Text{Content: value, Style: core.Style{Color: colors.text, FontSize: 14}},
+		}}
+}
 
-	return "所有插件都是最新的"
+func aboutAutomaticChecks(scope *core.Scope, colors settingsTheme) core.Node {
+	available := func() bool {
+		managed := updater.CapabilityOf(scope).Managed
+		return managed == updater.ManagedSelf || managed == updater.ManagedPage
+	}
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter,
+		JustifyContent: core.JustifyEnd, Gap: 10, Width: core.Pct(100)}, Children: []core.Node{
+		core.Text{Content: "自动检查 NSpark 更新", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		base.Switch{TestID: "app-settings-about-automatic", Label: "自动检查 NSpark 更新",
+			Checked: func() bool { return updater.Status(scope).AutomaticChecks }, Disabled: func() bool { return !available() },
+			OnChange: func(on bool) {
+				if available() {
+					updater.SetAutomaticChecks(scope, on)
+				}
+			},
+			Style: core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
+			TrackStyle: core.Style{Width: core.Pt(36), Height: core.Pt(20), CornerRadius: 10,
+				Background: colors.border, Checked: &core.Style{Background: settingsAccent(colors)}},
+			ThumbStyle: core.Style{Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: core.RGB(0xFFFFFF)},
+		},
+	}}
+}
+
+func aboutUpdateStatus(scope *core.Scope) string {
+	state := updater.Status(scope)
+	switch state.Capability.Managed {
+	case updater.ManagedUnavailable:
+		return "当前构建未配置 NSpark 更新源"
+	case updater.ManagedDevelopment:
+		return "开发版本由本地构建更新"
+	case updater.ManagedChannel, updater.ManagedStore:
+		return "此版本由安装渠道提供更新"
+	}
+	if state.Available != "" {
+		return "可更新至 v" + state.Available
+	}
+	if state.LastCheck.IsZero() {
+		return "尚未检查 NSpark 更新"
+	}
+	return "最近检查：" + state.LastCheck.Local().Format("2006-01-02 15:04")
 }

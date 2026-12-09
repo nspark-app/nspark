@@ -22,6 +22,38 @@ const TSConfig = `{
 }
 `
 
+// TitleSearchDeclarations 仅描述 raw host 协议 DTO，不注册或声明运行时 JS 函数。
+// 插件用 import type 从 nspark/title-search 取类型，调用与监听仍使用 nsgo 的 host。
+const TitleSearchDeclarations = `// NSpark 标题栏搜索 v1，仅类型声明；没有对应的运行时 JS 模块。
+export type TitleSearchMethod = "titleSearch.configure" | "titleSearch.read" | "titleSearch.setText";
+export type TitleSearchEventName = "titleSearch.query" | "titleSearch.submit";
+
+/** placeholder 最多 128 Unicode 码点；visible 缺省 true，不清文本也不请求焦点。 */
+export interface TitleSearchConfigureRequest {
+  version: 1;
+  placeholder: string;
+  visible?: boolean;
+}
+export interface TitleSearchReadRequest { version: 1 }
+/** text 最多 4096 Unicode 码点；不伪造用户编辑或提交事件。 */
+export interface TitleSearchSetTextRequest { version: 1; text: string }
+export interface TitleSearchState {
+  version: 1;
+  text: string;
+  query: string;
+  composing: boolean;
+  placeholder: string;
+  visible: boolean;
+}
+/** query 只含完成编辑的文本；submit 是明确提交，IME 组合期不发这两类事件。 */
+export interface TitleSearchEvent { version: 1; text: string; query: string }
+export interface TitleSearchRequests {
+  "titleSearch.configure": TitleSearchConfigureRequest;
+  "titleSearch.read": TitleSearchReadRequest;
+  "titleSearch.setText": TitleSearchSetTextRequest;
+}
+`
+
 // Sync writes .nsgo/types and .nsgo/tsconfig.json, and creates the project
 // tsconfig.json when absent. It returns whether the project config was created.
 func Sync(directory string) (created bool, err error) {
@@ -31,6 +63,13 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := tsx.WriteDeclarations(filepath.Join(root, ".nsgo")); err != nil {
 		return false, fmt.Errorf("write types: %w", err)
+	}
+	dtoDirectory := filepath.Join(root, ".nsgo", "types", "nspark")
+	if err := os.MkdirAll(dtoDirectory, 0o755); err != nil {
+		return false, fmt.Errorf("create title search types directory: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "title-search.d.ts"), []byte(TitleSearchDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write title search types: %w", err)
 	}
 
 	config := filepath.Join(root, "tsconfig.json")

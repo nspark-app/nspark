@@ -55,10 +55,14 @@ func (a *Application) panelContent(
 			current.transferring = true
 			holder.Dispose()
 			holder, session = nil, nil
-			showLauncher()
+			// 更新入口可转移暂离正文槽的设置，此时插件仍占槽，不能切回启动器。
+			if mode.GetUntracked() == panelModeSettings {
+				showLauncher()
+			}
 			// 独立设置与原启动器是应用级兄弟；原窗口随后转为插件并关闭时不能级联销毁它。
 			openDetachedSettings(panel().owner, brand, current)
 			current.transferring = false
+			current.detach = nil
 		}
 		content := func() *launcher.Content {
 			if mode.Get() == panelModePlugin {
@@ -87,6 +91,7 @@ func (a *Application) panelContent(
 					}
 				})
 				session = current
+				current.detach = detach
 				panel().settings = current
 				if panel().onSettingsChanged != nil {
 					panel().onSettingsChanged(nil, current)
@@ -98,11 +103,12 @@ func (a *Application) panelContent(
 					current.options.Section.Set(settingsview.SectionPlugins)
 					showSettings()
 				}
+				current.bindTitleSearch(view)
 				holder = core.NewHolder(view, settingsview.Content(view, current.options))
 			}
 			var center core.Node
-			if settings.TitleSearch != nil {
-				center = settings.TitleSearch.Node(view)
+			if session.options.TitleSearch != nil {
+				center = settingsview.TitleSearchNode(session.options.TitleSearch, session.searchOwner)
 			}
 			return &launcher.Content{
 				Title: "设置", Body: holder.Place(), BackPress: session.options.Back.Handle,

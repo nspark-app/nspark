@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -8,6 +9,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
+	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
 // BackHandler 让主面板的 Escape 路由查询设置正文当前的内层导航。
@@ -84,6 +86,9 @@ type InstallViewOptions struct {
 	Confirm func()
 	Cancel  func()
 	Touch   func()
+	// LoadIcon 后台只读固定已安装记录的图标，返回规范 PNG data URI；nil 时使用分类图标。
+	// 资源上下文取消离页请求，不开放禁用插件的代码运行权限，也不向界面交付文件句柄。
+	LoadIcon func(context.Context, catalog.Record, core.ResourceInfo) (string, error)
 	// SetEnabled 只传递用户看到的完整记录与目标值；后台拥有持久化及结果判定。
 	SetEnabled func(catalog.Record, bool)
 	// Open 只传递用户明确打开的已启用记录；宿主负责建立内嵌运行会话。
@@ -115,9 +120,11 @@ func (state MarketState) Clone() MarketState {
 	return state
 }
 
-// AboutOptions 传递关于页展示的宿主版本；nil 时使用占位版本。
+// AboutOptions 传递关于页的真实宿主版本与品牌图标，不混入插件目录更新状态。
 type AboutOptions struct {
-	Version func() string
+	Version      func() string
+	Icon         *core.SVG
+	CheckUpdates func()
 }
 
 // MarketViewOptions 传递官方目录快照与用户动作；nil State 表示市场未接线。
@@ -126,6 +133,8 @@ type MarketViewOptions struct {
 	State   func() MarketState
 	Refresh func()
 	Install func(market.Entry)
+	// LoadIcon 在后台有界读取目录图标，返回规范 PNG data URI；nil 时使用内置图标。
+	LoadIcon func(context.Context, string, core.ResourceInfo) (string, error)
 }
 
 // Options 由应用注入分组信号和安装动作；本包不反向依赖应用组合层。
@@ -148,7 +157,7 @@ type Options struct {
 	// Back 在设置内容仍存活时接收主面板转交的 Escape，用于关闭详情等内层页面。
 	Back *BackHandler
 	// TitleSearch 是标题栏搜索状态；宿主创建并挂载输入，nil 时标题栏不显示搜索。
-	TitleSearch *TitleSearch
+	TitleSearch *titlesearch.Search
 	// Size 返回正文可用大小；nil 使用设计尺寸。只约束正文，顶部栏由宿主绘制。
 	Size func() core.Size
 	// Visible 由宿主报告正文是否仍显示；Holder 脱离时只取消快捷键录入，不结束插件预览。

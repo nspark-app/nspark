@@ -17,6 +17,7 @@ import (
 // TestPackValidProject 验证有效项目编译、打包、正式复核和输出替换。
 func TestPackValidProject(t *testing.T) {
 	dir, _ := createTestProject(t)
+	rewriteManifest(t, dir, func(m *manifest.Manifest) { m.Category = "效率工具" })
 	outParent := t.TempDir()
 	sibling := filepath.Join(outParent, "keep.txt")
 	if err := os.WriteFile(sibling, []byte("keep"), 0o644); err != nil {
@@ -46,7 +47,7 @@ func TestPackValidProject(t *testing.T) {
 		t.Fatalf("Pack() error = %v", err)
 	}
 	assertTreeEqual(t, before, snapshotTree(t, dir))
-	if packed.ID != testCreateOptions().ID || packed.Entry != defaultEntry {
+	if packed.ID != testCreateOptions().ID || packed.Entry != defaultEntry || packed.Category != "效率工具" {
 		t.Fatalf("Pack() manifest = %+v", packed)
 	}
 
@@ -62,7 +63,21 @@ func TestPackValidProject(t *testing.T) {
 	if members[manifest.Filename] != string(sourceManifest) {
 		t.Fatalf("packed manifest differs from source manifest")
 	}
-	verifyPackage(t, output)
+	prepared, err := install.Prepare(context.Background(), output, t.TempDir(), testPolicy())
+	if err != nil {
+		t.Fatalf("install.Prepare() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := prepared.Close(); err != nil {
+			t.Errorf("Prepared.Close() error = %v", err)
+		}
+	})
+	if got := prepared.Manifest().Category; got != "效率工具" {
+		t.Fatalf("prepared category = %q, want 效率工具", got)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Prepared.Close() error = %v", err)
+	}
 	assertNoStaging(t, outParent)
 
 	// 同一路径再次打包应成功替换已有输出，且不影响同级文件。
@@ -209,6 +224,15 @@ func TestPackRejectsBadManifest(t *testing.T) {
 			mutate: func(t *testing.T, dir string) {
 				t.Helper()
 				replaceManifest(t, dir, `"dev.example.minimal"`, `"Bad"`)
+			},
+			want: ErrUnsupportedManifest,
+		},
+		{
+			name: "category too long",
+			mutate: func(t *testing.T, dir string) {
+				t.Helper()
+				replaceManifest(t, dir, `"format":`,
+					`"category": "`+strings.Repeat("类", 33)+`", "format":`)
 			},
 			want: ErrUnsupportedManifest,
 		},

@@ -25,12 +25,7 @@ const uiPluginID = "dev.fixture.ui"
 // 夹具入口由测试自行编译，不读取或执行真实用户插件。
 func startUIPluginHost(t *testing.T) *hostInstallHarness {
 	t.Helper()
-	h := startHostInstallHarness(t)
-	record := pluginSearchRecord(t, uiPluginID, true)
-	record.Manifest.Name = "界面夹具插件"
-	record.Manifest.Description = "内嵌运行面板夹具"
-	record.Manifest.Keywords = []string{"界面互动"}
-	code, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(`import { mount, signal, Text, View } from "nsgo";
+	return startUIPluginSource(t, `import { mount, signal, Text, View } from "nsgo";
 import { Button } from "nsgo/ui";
 const count = signal(0);
 mount(() => (
@@ -38,7 +33,18 @@ mount(() => (
 		<Text testID="plugin-ui-value">{String(count())}</Text>
 		<Button testID="plugin-ui-add" text="增加" onPress={() => count.set(count() + 1)} />
 	</View>
-));`)}}, "main.tsx")
+));`)
+}
+
+// startUIPluginSource 只编译测试自制入口，与正式安装器和运行器组合运行。
+func startUIPluginSource(t *testing.T, source string) *hostInstallHarness {
+	t.Helper()
+	h := startHostInstallHarness(t)
+	record := pluginSearchRecord(t, uiPluginID, true)
+	record.Manifest.Name = "界面夹具插件"
+	record.Manifest.Description = "内嵌运行面板夹具"
+	record.Manifest.Keywords = []string{"界面互动"}
+	code, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(source)}}, "main.tsx")
 	if err != nil {
 		t.Fatal(err)
 	}

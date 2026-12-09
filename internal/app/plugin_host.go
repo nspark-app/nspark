@@ -59,9 +59,8 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
 	settings := settingsview.Options{
-		Section:     section,
-		Market:      market.options(),
-		TitleSearch: settingsview.NewTitleSearch(cx),
+		Section: section,
+		Market:  market.options(),
 		Plugins: settingsview.InstallViewOptions{
 			State:   func() installflow.State { return state.Get().Clone() },
 			Notice:  notice.Get,
@@ -69,6 +68,9 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			Confirm: func() { action(installer.Confirm) },
 			Cancel:  func() { action(installer.Cancel) },
 			Touch:   installer.Touch,
+			LoadIcon: func(ctx context.Context, expected catalog.Record, _ core.ResourceInfo) (string, error) {
+				return installer.LoadInstalledIcon(ctx, expected)
+			},
 			SetEnabled: func(expected catalog.Record, enabled bool) {
 				// 状态动作使用专属固定原因，底层路径和安装错误文本不交给界面。
 				err := installer.SetEnabled(expected.Clone(), enabled)

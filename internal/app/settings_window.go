@@ -6,15 +6,18 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
 // settingsSession 管理一次内置设置实例及跨窗重挂，不转移安装器的应用级所有权。
 // 所有状态只在图线程访问；转移期间销毁旧正文不触发取消。
 type settingsSession struct {
 	options      settingsview.Options
+	searchOwner  *core.Scope
 	transferring bool
 	ended        bool
 	finish       func()
+	detach       func()
 	window       *desktop.Window
 }
 
@@ -25,11 +28,31 @@ func newSettingsSession(cx *core.Scope, options settingsview.Options, finish fun
 		if s.options.Section == nil {
 			s.options.Section = core.NewSignal(cx, settingsview.SectionAppearance)
 		}
+		// 页面选择只是值状态；不创建在窗口清理时被重入销毁的应用级兄弟 owner。
 		s.options.Page = settingsview.NewPageState(cx)
 	})
 	s.options.Back = &settingsview.BackHandler{}
 	s.options.OnDispose = s.dispose
 	return s
+}
+
+// bindTitleSearch 只把值快照带入新窗口，不把原生输入的 Holder 跨 Tree 放置。
+// 新搜索归窗口的稳定子作用域，替换后旧实例及其监听立即失效。
+func (s *settingsSession) bindTitleSearch(view *core.Scope) {
+	var state titlesearch.State
+	if previous := s.options.TitleSearch; previous != nil {
+		state, _ = previous.Read()
+		previous.Close()
+	}
+	if s.searchOwner != nil {
+		s.searchOwner.Dispose()
+	}
+	view.Run(func() {
+		s.searchOwner = view.Child()
+		s.options.TitleSearch = titlesearch.New(s.searchOwner)
+		_ = s.options.TitleSearch.Configure(state.Placeholder, state.Visible)
+		_ = s.options.TitleSearch.SetText(state.Text)
+	})
 }
 
 // dispose 幂等结束当前实例，跨窗重挂由新正文继续拥有取消责任。
@@ -39,6 +62,13 @@ func (s *settingsSession) dispose() {
 	}
 	s.ended = true
 	s.options.Back.Clear()
+	if s.options.TitleSearch != nil {
+		s.options.TitleSearch.Close()
+	}
+	if s.searchOwner != nil {
+		s.searchOwner.Dispose()
+		s.searchOwner = nil
+	}
 	if s.finish != nil {
 		s.finish()
 	}
@@ -72,6 +102,9 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 		TitleBar: desktop.TitleBarHidden, TitleBarHeight: launcher.DetachedHeaderHeight,
 		Constraints: desktop.WindowConstraints{MinWidth: 600, MinHeight: 360},
 	}, func(view *core.Scope) core.Node {
+		session.bindTitleSearch(view)
+		options.TitleSearch = session.options.TitleSearch
+		session.options = options
 		bindWindowMaterial(view, nil)
 		desktop.SetWindowControls(view, desktop.WindowControls{Style: desktop.WindowControlsSystem})
 		// 分离后的正文可见性由自身窗口报告，不再跟随主面板的搜索模式。
@@ -99,7 +132,7 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 				launcher.DetachedHeader(view, launcher.DetachedHeaderOptions{
 					TestID: "settings-detached-header", TitleTestID: "settings-detached-title",
 					Title: "设置", Icon: brand,
-					Extra:   options.TitleSearch.Node(view),
+					Extra:   settingsview.TitleSearchNode(options.TitleSearch, session.searchOwner),
 					Actions: []core.Node{settingsPanelActions(brand, options, nil, end, nil, true)},
 				}),
 				// 正文内部已响应主题、分组与快照；初始化不能订阅 KV 后重跑并误结束实例。

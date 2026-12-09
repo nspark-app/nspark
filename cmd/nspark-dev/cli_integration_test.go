@@ -13,6 +13,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
 )
@@ -171,6 +172,84 @@ func TestCLIChainCreatePackCheckTestInstall(t *testing.T) {
 	code, stdout, stderr = runCLI(t, "test-install", "-host-api", "1", "-nsgo", "0.5.0", output)
 	if code != exitOK || !strings.Contains(stdout, "安装演练通过") {
 		t.Fatalf("test-install = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+}
+
+// TestCLICategoryInstallRoundTrip 验证创建、真实打包、check 与安装重开均保留分类。
+// 仅写入测试独占的临时目录，不运行插件，也不修改正式安装根。
+func TestCLICategoryInstallRoundTrip(t *testing.T) {
+	const category = "我的专属分类"
+	projectDir := filepath.Join(t.TempDir(), "minimal")
+	code, stdout, stderr := runCLI(
+		t, "create",
+		"-id", "dev.example.category", "-name", "分类示例", "-category", category,
+		"-host-api", "1", "-nsgo", "0.5.0", projectDir,
+	)
+	if code != exitOK {
+		t.Fatalf("create = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	output := filepath.Join(t.TempDir(), "category.nspp")
+	code, stdout, stderr = runCLI(t, "pack", "-output", output, projectDir)
+	if code != exitOK {
+		t.Fatalf("pack = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+	packed, err := manifest.Parse([]byte(cliZipMembers(t, output)[manifest.Filename]))
+	if err != nil || packed.Category != category {
+		t.Fatalf("packed category = %q, error = %v, want %q", packed.Category, err, category)
+	}
+	code, stdout, stderr = runCLI(t, "check", "-host-api", "1", "-nsgo", "0.5.0", output)
+	if code != exitOK {
+		t.Fatalf("check = %d; stdout=%q stderr=%q", code, stdout, stderr)
+	}
+
+	root := t.TempDir()
+	store, err := install.OpenStore(t.Context(), root)
+	if errors.Is(err, install.ErrUnsupportedPlatform) {
+		t.Skip("当前平台不支持安装 Store，创建/打包/check 已通过")
+	}
+	if err != nil {
+		t.Fatalf("OpenStore() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if store != nil {
+			if err := store.Close(); err != nil {
+				t.Errorf("Store.Close() error = %v", err)
+			}
+		}
+	})
+	prepared, err := store.Prepare(t.Context(), output, newDevPolicy(1, "0.5.0", nil))
+	if prepared != nil {
+		t.Cleanup(func() {
+			if err := prepared.Close(); err != nil {
+				t.Errorf("Prepared.Close() error = %v", err)
+			}
+		})
+	}
+	if err != nil {
+		t.Fatalf("Store.Prepare() error = %v", err)
+	}
+	if got := prepared.Manifest().Category; got != category {
+		t.Fatalf("prepared category = %q, want %q", got, category)
+	}
+	result, err := store.Commit(t.Context(), prepared, "")
+	if err != nil || !result.Committed || result.Record.Manifest.Category != category {
+		t.Fatalf("Store.Commit() = %+v, error = %v", result, err)
+	}
+	// 提交后的 Prepared 已转移所有权，关闭它不得删除安装版本。
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Prepared.Close() error = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Store.Close() error = %v", err)
+	}
+	store = nil
+	store, err = install.OpenStore(t.Context(), root)
+	if err != nil {
+		t.Fatalf("OpenStore(reopen) error = %v", err)
+	}
+	record, ok := store.Lookup(packed.ID)
+	if !ok || record.Manifest.Category != category {
+		t.Fatalf("reopened record = %+v, found = %v, want category %q", record, ok, category)
 	}
 }
 

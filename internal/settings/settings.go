@@ -4,6 +4,7 @@ package settings
 import (
 	"errors"
 
+	"github.com/ayangweb/nsgo-iconify/icons/lucide"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
@@ -37,8 +38,10 @@ const (
 	SectionGeneral = "general"
 	// SectionAppearance 标识外观设置分组。
 	SectionAppearance = "appearance"
-	// SectionPlugins 标识本地插件安装管理分组。
+	// SectionPlugins 标识已安装插件分组。
 	SectionPlugins = "plugins"
+	// SectionMarket 标识与已安装插件平级的插件市场。
+	SectionMarket = "market"
 	// SectionAbout 标识关于与更新检查分组。
 	SectionAbout = "about"
 )
@@ -242,6 +245,8 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		if section == nil {
 			section = core.NewSignal(view, SectionAppearance)
 		}
+		// 所有一级导航共用这一分组信号，包括更新提示和市场入口。
+		settings.Section = section
 		selected := core.NewSignal(view, appearanceValue(readSavedAppearance(cx)))
 		// 主题是应用级数据；另一实例保存后同步选择值，不重建正文或触发取消。
 		view.Effect(func() {
@@ -271,12 +276,14 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		if settings.Back != nil {
 			// 顶栏每次重挂都会重新登记返回，必须主动转交内层导航而非依赖登记先后。
 			settings.Back.Set(func() bool {
+				if section.Get() == SectionMarket {
+					if clearTitleSearch(settings.TitleSearch) {
+						return true
+					}
+					return market.back()
+				}
 				if section.Get() != SectionPlugins || settings.Plugins.State == nil {
 					return false
-				}
-				if settings.Market.State != nil && market.open.Get() {
-					market.open.Set(false)
-					return true
 				}
 				state := settings.Plugins.State()
 				if _, ok := detail.record(state); !ok || !pluginDetailVisible(state) {
@@ -296,24 +303,33 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		}
 		if settings.Plugins.State != nil {
 			view.Effect(func() {
+				state := settings.Plugins.State()
+				// 市场下载进入安装/预览后转到已安装插件分组，避免确认页被一级导航遮住。
+				if installationNeedsPage(state) && section.GetUntracked() == SectionMarket {
+					section.Set(SectionPlugins)
+				}
 				// 离开预览阶段时撤销风险弹层；主题切换不改变阶段，弹层保留。
-				if settings.Plugins.State().Phase != installflow.Previewing && riskOpen.GetUntracked() {
+				if state.Phase != installflow.Previewing && riskOpen.GetUntracked() {
 					riskOpen.Set(false)
 				}
 			})
 		}
 		if settings.TitleSearch != nil {
-			// 标题栏搜索只跟随分组与市场页；详情、预览与普通设置页不显示。
+			// 只有当前正文确实可筛选时显示搜索；普通快照/主题/尺寸变化不清输入。
 			view.Effect(func() {
 				placeholder, visible := "", false
-				if section.Get() == SectionPlugins && settings.Plugins.State != nil {
-					if market.open.Get() {
-						placeholder, visible = "搜索插件市场…", true
-					} else {
-						placeholder, visible = "搜索已安装插件…", true
+				switch section.Get() {
+				case SectionPlugins:
+					placeholder = "搜索已安装插件…"
+					if settings.Plugins.State != nil {
+						state := settings.Plugins.State()
+						_, showingDetail := detail.record(state)
+						visible = pluginListSearchVisible(state) && !showingDetail
 					}
+				case SectionMarket:
+					placeholder, visible = "搜索插件市场…", settings.Market.State != nil
 				}
-				settings.TitleSearch.SetPage(placeholder, visible)
+				_ = settings.TitleSearch.SetPage(placeholder, visible)
 			})
 		}
 
@@ -322,6 +338,29 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, market, filter,
 			)
 		})
+	}
+}
+
+// installationNeedsPage 只针对安装阶段转交确认页，不因普通目录刷新改变一级导航。
+func installationNeedsPage(state installflow.State) bool {
+	switch state.Phase {
+	case installflow.Preparing, installflow.Previewing, installflow.Committing, installflow.Complete:
+		return true
+	default:
+		return false
+	}
+}
+
+// pluginListSearchVisible 仅在实际列表阶段显示筛选输入，错误、预览与进度页不放空搜索。
+func pluginListSearchVisible(state installflow.State) bool {
+	if state.Busy() || state.Preview != nil || state.RecoveryRequired {
+		return false
+	}
+	switch state.Phase {
+	case installflow.Unavailable, installflow.CleanupFailed, installflow.Closed, installflow.Complete:
+		return false
+	default:
+		return true
 	}
 }
 
@@ -446,11 +485,6 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 ) core.Node {
 	colors := settingsColorsFor(view.Env().Dark())
 	colors.view = view
-	size := core.Size{Width: Width, Height: Height}
-	if settings.Size != nil {
-		size = settings.Size()
-	}
-
 	var content core.Node
 	switch section.Get() {
 	case SectionGeneral:
@@ -459,7 +493,14 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 			return generalSettingsPage(scope, settings, colors)
 		})
 	case SectionPlugins:
-		content = pluginSettingsPage(window, settings, colors, riskOpen, detail, market, filter)
+		content = core.Func(func(page *core.Scope) core.Node {
+			colors.view = page
+			return core.Dynamic(func(*core.Scope) core.Node {
+				return pluginSettingsPage(window, settings, colors, riskOpen, detail, filter)
+			})
+		})
+	case SectionMarket:
+		content = pluginMarketView(settings, colors, market)
 	case SectionAbout:
 		content = aboutSettingsPage(view, settings, colors)
 	default:
@@ -470,14 +511,15 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 
 	return core.View{
 		TestID: "app-settings",
-		Style: core.Style{
-			Direction: core.Row,
-			Width:     core.Pt(size.Width),
-			Height:    core.Pt(size.Height),
-		},
-		// 只在局部样式绑定中读取实际底材，材质变化不会重挂正文。
+		Style:  core.Style{Direction: core.Row},
+		// 尺寸与底材仅更新布局，不因独立窗口缩放而重挂页面、菜单或输入。
 		StyleFunc: func() core.Style {
-			return core.Style{Background: colors.surfaceColors().background}
+			size := core.Size{Width: Width, Height: Height}
+			if settings.Size != nil {
+				size = settings.Size()
+			}
+			return core.Style{Width: core.Pt(size.Width), Height: core.Pt(size.Height),
+				Background: colors.surfaceColors().background}
 		},
 		Children: []core.Node{
 			settingsSidebar(colors, section, settings),
@@ -511,9 +553,12 @@ func settingsSidebar(colors settingsTheme, section *core.Signal[string], setting
 				Content: "设置",
 				Style:   core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold},
 			},
-			settingsNavButton(colors, section, settings, SectionGeneral, "通用", "app-settings-nav-general"),
+			settingsNavButton(colors, section, settings, SectionGeneral, "通用设置", "app-settings-nav-general"),
 			settingsNavButton(colors, section, settings, SectionAppearance, "外观", "app-settings-nav-appearance"),
-			settingsNavButton(colors, section, settings, SectionPlugins, "插件", "app-settings-nav-plugins"),
+			settingsNavButton(colors, section, settings, SectionPlugins, "已安装插件", "app-settings-nav-plugins"),
+			core.Show{When: func() bool { return settings.Market.State != nil }, Then: func(*core.Scope) core.Node {
+				return settingsNavButton(colors, section, settings, SectionMarket, "插件市场", "app-settings-nav-market")
+			}},
 			core.View{Style: core.Style{FlexGrow: 1}},
 			settingsNavButton(colors, section, settings, SectionAbout, "关于", "app-settings-nav-about"),
 		},
@@ -529,6 +574,7 @@ func settingsNavButton(colors settingsTheme, section *core.Signal[string], setti
 		Direction:    core.Row,
 		AlignItems:   core.AlignCenter,
 		Padding:      core.Symmetric(0, 12),
+		ColumnGap:    10,
 		CornerRadius: 6,
 		Background:   colors.card,
 		Color:        colors.text,
@@ -562,11 +608,30 @@ func settingsNavButton(colors settingsTheme, section *core.Signal[string], setti
 			section.Set(value)
 			if value == SectionPlugins {
 				RefreshPluginsOnSection(settings.Plugins)
+			} else if value == SectionMarket && settings.Market.Refresh != nil {
+				settings.Market.Refresh()
 			}
 		},
 		Children: []core.Node{
+			core.Icon{SVG: settingsNavigationIcon(value), Style: core.Style{Width: core.Pt(17), Height: core.Pt(17)}},
 			core.Text{Content: title},
 		},
+	}
+}
+
+// settingsNavigationIcon 只使用通用 Lucide 图标，不复制参考产品的品牌素材。
+func settingsNavigationIcon(section string) *core.SVG {
+	switch section {
+	case SectionPlugins:
+		return lucide.Puzzle()
+	case SectionMarket:
+		return lucide.ShoppingBag()
+	case SectionAbout:
+		return lucide.Info()
+	case SectionAppearance:
+		return lucide.Palette()
+	default:
+		return lucide.Settings()
 	}
 }
 

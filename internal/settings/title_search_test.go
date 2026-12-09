@@ -2,20 +2,23 @@ package settings
 
 import (
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
 // TestTitleSearchPageAndQuery 验证标题栏搜索按页面显示、输入与页面切换清空。
 func TestTitleSearchPageAndQuery(t *testing.T) {
-	var search *TitleSearch
+	var search *titlesearch.Search
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
-		search = NewTitleSearch(cx)
+		search = titlesearch.New(cx)
 		openSettingsTestContent(t, cx, func(view *core.Scope) core.Node {
 			return core.View{
 				Style:    core.Style{Direction: core.Column},
-				Children: []core.Node{search.Node(view)},
+				Children: []core.Node{TitleSearchNode(search, view)},
 			}
 		})
 	}, testDesktopEnvironment())
@@ -32,8 +35,11 @@ func TestTitleSearchPageAndQuery(t *testing.T) {
 	}
 	surface.Type("id:settings-title-search", "alpha")
 	var query string
-	app.Post(func() { query = search.Query() })
-	app.Settle()
+	app.WaitUntil(time.Second, func() bool {
+		app.Post(func() { query = search.Query() })
+		app.Settle()
+		return query == "alpha"
+	})
 	if query != "alpha" {
 		t.Fatalf("Query() = %q，期望 alpha", query)
 	}

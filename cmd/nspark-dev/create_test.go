@@ -5,6 +5,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -35,7 +37,10 @@ func TestRunCreateHelp(t *testing.T) {
 				t.Fatalf("run(create %s) = %d, want %d; stderr: %q", option, code, exitOK, stderr.String())
 			}
 			combined := stdout.String() + stderr.String()
-			for _, want := range []string{"-id", "-name", "-version", "-host-api", "-nsgo", "退出码"} {
+			for _, want := range []string{
+				"-id", "-name", "-version", "-category", "其他工具", "32 个 Unicode 字符",
+				"-host-api", "-nsgo", "退出码",
+			} {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("帮助缺少 %q: %q", want, combined)
 				}
@@ -81,7 +86,7 @@ func TestRunCreateUsageErrors(t *testing.T) {
 	}
 }
 
-// TestParseCreateFlagsDefaults 验证版本默认值与显式参数解析。
+// TestParseCreateFlagsDefaults 验证版本、分类默认值与显式参数解析。
 func TestParseCreateFlagsDefaults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	opts, err := parseCreateFlags([]string{
@@ -91,7 +96,8 @@ func TestParseCreateFlagsDefaults(t *testing.T) {
 		t.Fatalf("parseCreateFlags() error = %v; stderr: %q", err, stderr.String())
 	}
 	if opts.directory != "minimal" || opts.id != "dev.example.cli" || opts.name != "示例" ||
-		opts.version != defaultPluginVersion || opts.hostAPIVersion != 2 || opts.nsgoVersion != "0.5.0" {
+		opts.version != defaultPluginVersion || opts.category != "其他工具" ||
+		opts.hostAPIVersion != 2 || opts.nsgoVersion != "0.5.0" {
 		t.Fatalf("unexpected parsed options: %+v", opts)
 	}
 }
@@ -115,14 +121,14 @@ func TestRunCreateSuccessAndDeadline(t *testing.T) {
 
 	var stdout, stderr bytes.Buffer
 	code := runCreateWith(context.Background(), []string{
-		"-id", "dev.example.cli", "-name", "示例", "-version", "1.2.3",
+		"-id", "dev.example.cli", "-name", "示例", "-version", "1.2.3", "-category", "开发工具",
 		"-host-api", "2", "-nsgo", "0.5.0", "minimal",
 	}, create, &stdout, &stderr)
 	if code != exitOK {
 		t.Fatalf("runCreateWith() = %d, want %d; stderr: %q", code, exitOK, stderr.String())
 	}
 	if gotDirectory != "minimal" || gotOptions.ID != "dev.example.cli" || gotOptions.Name != "示例" ||
-		gotOptions.Version != "1.2.3" || gotOptions.HostAPIVersion != 2 ||
+		gotOptions.Version != "1.2.3" || gotOptions.Category != "开发工具" || gotOptions.HostAPIVersion != 2 ||
 		gotOptions.NSGoVersion != "0.5.0" {
 		t.Fatalf("unexpected create call: directory=%q options=%+v", gotDirectory, gotOptions)
 	}
@@ -131,6 +137,61 @@ func TestRunCreateSuccessAndDeadline(t *testing.T) {
 	}
 	if stderr.Len() != 0 {
 		t.Fatalf("stderr = %q, want empty", stderr.String())
+	}
+}
+
+// TestRunCreateCategory 验证 CLI 默认分类、显式空值、自定义值及 schema 错误退出码。
+func TestRunCreateCategory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		args     []string
+		want     string
+		wantCode int
+	}{
+		{name: "default", want: "其他工具", wantCode: exitOK},
+		{name: "empty", args: []string{"-category", ""}, wantCode: exitOK},
+		{name: "custom", args: []string{"-category", "我的专属分类"}, want: "我的专属分类", wantCode: exitOK},
+		{name: "32 unicode characters", args: []string{"-category", strings.Repeat("𠮷", 32)},
+			want: strings.Repeat("𠮷", 32), wantCode: exitOK},
+		{name: "33 unicode characters", args: []string{"-category", strings.Repeat("𠮷", 33)}, wantCode: exitUsage},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := filepath.Join(t.TempDir(), "minimal")
+			args := []string{"-id", "dev.example.cli", "-name", "示例", "-host-api", "1", "-nsgo", "0.5.0"}
+			args = append(args, tt.args...)
+			args = append(args, dir)
+			var stdout, stderr bytes.Buffer
+			code := runCreateWith(t.Context(), args, project.Create, &stdout, &stderr)
+			if code != tt.wantCode {
+				t.Fatalf("runCreateWith() = %d, want %d; stderr: %q", code, tt.wantCode, stderr.String())
+			}
+			if tt.wantCode != exitOK {
+				if _, err := os.Lstat(dir); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("invalid category created directory: %v", err)
+				}
+				if stdout.Len() != 0 || !strings.Contains(stderr.String(), "category") {
+					t.Fatalf("invalid category output = %q / %q", stdout.String(), stderr.String())
+				}
+				return
+			}
+
+			data, err := os.ReadFile(filepath.Join(dir, manifest.Filename))
+			if err != nil {
+				t.Fatalf("ReadFile(manifest) error = %v", err)
+			}
+			m, err := manifest.Parse(data)
+			if err != nil {
+				t.Fatalf("Parse(manifest) error = %v", err)
+			}
+			if m.Category != tt.want {
+				t.Fatalf("created category = %q, want %q", m.Category, tt.want)
+			}
+		})
 	}
 }
 

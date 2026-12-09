@@ -23,6 +23,7 @@ func buildManifestSchema() *jsonschema.Schema {
 			"version":        boundedString(1, 64),
 			"entry":          boundedString(1, maxPathLength),
 			"description":    boundedString(0, maxDescriptionLen),
+			"category":       boundedString(0, maxCategoryLength),
 			"icon":           boundedString(1, maxPathLength),
 			"keywords":       stringArray(1, maxKeywordLength, maxKeywords),
 			"hostApiVersion": uint32Schema(1),

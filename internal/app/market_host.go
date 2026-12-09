@@ -22,6 +22,8 @@ const (
 	marketMessageOffline        = "无法连接插件目录，请检查网络后重试"
 	marketMessageInvalidCached  = "插件目录内容无效，已显示上次缓存"
 	marketMessageOfflineCached  = "无法连接插件目录，已显示上次缓存"
+
+	marketIconCacheBytes = 8 << 20
 )
 
 // marketSession 管理官方目录刷新与安装包下载；网络与磁盘工作不占用图线程。
@@ -42,6 +44,18 @@ type marketSession struct {
 
 	tempMu sync.Mutex
 	temps  []string
+	// 图标只缓存规范化的小尺寸 PNG；界面重绘不重复读取同一远程图标。
+	iconMu           sync.Mutex
+	icons            map[string]string
+	iconBytes        int
+	iconSlots        chan struct{}
+	iconSingleflight map[string]*marketIconRequest
+}
+
+type marketIconRequest struct {
+	done chan struct{}
+	data string
+	err  error
 }
 
 // newMarketSession 创建市场会话并读取最近缓存。
@@ -59,11 +73,12 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 	}
 	sessionCtx, cancel := context.WithCancel(ctx)
 	session := &marketSession{
-		ctx:     sessionCtx,
-		cancel:  cancel,
-		cx:      cx,
-		prepare: prepare,
-		notice:  notice,
+		ctx:       sessionCtx,
+		cancel:    cancel,
+		cx:        cx,
+		prepare:   prepare,
+		notice:    notice,
+		iconSlots: make(chan struct{}, 2),
 	}
 	var cache *market.Cache
 	if dir := cx.CacheDir(); dir != "" {
@@ -85,9 +100,10 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 // options 返回设置页使用的只读快照与动作。
 func (session *marketSession) options() settingsview.MarketViewOptions {
 	return settingsview.MarketViewOptions{
-		State:   func() settingsview.MarketState { return session.state.Get().Clone() },
-		Refresh: session.refresh,
-		Install: session.install,
+		State:    func() settingsview.MarketState { return session.state.Get().Clone() },
+		Refresh:  session.refresh,
+		Install:  session.install,
+		LoadIcon: session.loadIcon,
 	}
 }
 
@@ -207,6 +223,116 @@ func marketSnapshotState(snapshot market.Snapshot, err error) settingsview.Marke
 	return state
 }
 
+// loadIcon 从界面 Resource 的后台任务调用，缓存与同 URL 合并均不占网络槽位。
+func (session *marketSession) loadIcon(ctx context.Context, endpoint string, _ core.ResourceInfo) (string, error) {
+	if ctx == nil {
+		ctx = session.ctx
+	}
+	if err := session.iconContextErr(ctx); err != nil {
+		return "", err
+	}
+
+	session.iconMu.Lock()
+	if err := session.iconContextErr(ctx); err != nil {
+		session.iconMu.Unlock()
+		return "", err
+	}
+	if cached, ok := session.icons[endpoint]; ok {
+		session.iconMu.Unlock()
+		return cached, nil
+	}
+	if pending := session.iconSingleflight[endpoint]; pending != nil {
+		session.iconMu.Unlock()
+		return session.waitForIcon(ctx, pending)
+	}
+	request := &marketIconRequest{done: make(chan struct{})}
+	if session.iconSingleflight == nil {
+		session.iconSingleflight = make(map[string]*marketIconRequest)
+	}
+	session.iconSingleflight[endpoint] = request
+	session.iconMu.Unlock()
+
+	// 发起者的 Resource 取消会结束共享任务；等待者取消只结束自己的等待。
+	icon, err := session.loadIconRemote(ctx, endpoint)
+	session.iconMu.Lock()
+	defer session.iconMu.Unlock()
+	if session.iconSingleflight[endpoint] != request {
+		// close 已发布取消结果，不能再次关闭通知或重新写入缓存。
+		return request.data, request.err
+	}
+	if contextErr := session.iconContextErr(ctx); contextErr != nil {
+		icon, err = "", contextErr
+	}
+	entryBytes := len(endpoint) + len(icon)
+	if err == nil && entryBytes <= marketIconCacheBytes {
+		// 键和值都计入 8 MiB 预算；溢出时释放旧缓存，不保留无限目录历史。
+		if session.iconBytes+entryBytes > marketIconCacheBytes {
+			session.icons = nil
+			session.iconBytes = 0
+		}
+		if session.icons == nil {
+			session.icons = make(map[string]string)
+		}
+		session.icons[endpoint] = icon
+		session.iconBytes += entryBytes
+	}
+	request.data, request.err = icon, err
+	delete(session.iconSingleflight, endpoint)
+	close(request.done)
+	return icon, err
+}
+
+// waitForIcon 独立响应页面与会话取消，不取消发起者的网络请求。
+func (session *marketSession) waitForIcon(ctx context.Context, request *marketIconRequest) (string, error) {
+	select {
+	case <-request.done:
+		if err := session.iconContextErr(ctx); err != nil {
+			return "", err
+		}
+		return request.data, request.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-session.ctx.Done():
+		return "", session.ctx.Err()
+	}
+}
+
+// loadIconRemote 只在实际加载处获取一次槽位，同时保留 Resource 的 deadline 和 values。
+func (session *marketSession) loadIconRemote(ctx context.Context, endpoint string) (string, error) {
+	if err := session.iconContextErr(ctx); err != nil {
+		return "", err
+	}
+	select {
+	case session.iconSlots <- struct{}{}:
+		defer func() { <-session.iconSlots }()
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-session.ctx.Done():
+		return "", session.ctx.Err()
+	}
+	if err := session.iconContextErr(ctx); err != nil {
+		return "", err
+	}
+
+	requestCtx, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(session.ctx, cancel)
+	defer func() {
+		stop()
+		cancel()
+	}()
+	if err := session.iconContextErr(ctx); err != nil {
+		return "", err
+	}
+	return session.client.LoadIcon(requestCtx, endpoint)
+}
+
+func (session *marketSession) iconContextErr(ctx context.Context) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	return session.ctx.Err()
+}
+
 // trackTemp 登记本次下载目录，退出时统一清理。
 func (session *marketSession) trackTemp(dir string) {
 	session.tempMu.Lock()
@@ -220,6 +346,16 @@ func (session *marketSession) close() {
 		return
 	}
 	session.cancel()
+	session.iconMu.Lock()
+	clear(session.icons)
+	session.icons = nil
+	session.iconBytes = 0
+	for _, request := range session.iconSingleflight {
+		request.err = session.ctx.Err()
+		close(request.done)
+	}
+	session.iconSingleflight = nil
+	session.iconMu.Unlock()
 	session.tempMu.Lock()
 	temps := session.temps
 	session.temps = nil

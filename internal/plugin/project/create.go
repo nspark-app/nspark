@@ -68,6 +68,10 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 - tsconfig.json：TypeScript 工程配置，继承 .nsgo/tsconfig.json。
 - bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
 
+manifest.json 的 category 描述插件分类，是可选字符串，最多 32 个 Unicode 字符。
+可填写“效率工具”“开发工具”或自定义分类；缺失或空值保持未分类，供宿主归入
+“未分类”。nspark-dev create 默认填写“其他工具”，可用 -category 指定或留空。
+
 ## 编辑器类型提示
 
 项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui
@@ -86,6 +90,22 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 pack 固定使用本轮支持的 Host API 1 与 NSGo 0.5.0。
 需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被
 pack 自动收集。
+
+## 标题栏搜索（宿主 v1 UI 桥）
+
+在 NSpark 安装运行时可以使用 nsgo 的 host 配置当前页面标题栏：
+
+    host.call("titleSearch.configure", { version: 1, placeholder: "搜索当前页面…" })
+    const remove = host.on("titleSearch.query", event => { /* 用 event.query 筛选正文 */ })
+    host.on("titleSearch.submit", event => { /* 用户按 Enter 明确提交 */ })
+
+placeholder 上限 128 个 Unicode 码点；visible 可选、默认 true。configure 不清文本、不抢焦点。
+read 返回文本、完成编辑的 query、composing 和配置；setText 允许程序设置最多 4096 个码点的文本，
+但不伪造用户查询/提交。IME 组合期间只跟随文本，不发布 query/submit；查询在下一显示帧收敛。
+监听返回解除函数，组件清理时调用；实例结束自动移除 Host handlers 和监听。
+
+nspark/title-search 仅提供 types 生成的 DTO，用 import type 引入，没有对应的运行时模块。
+这项 UI 桥不申请文件/网络权限；热预览未提供 Host，先用 host.available() 判断。
 
 ## 当前边界
 

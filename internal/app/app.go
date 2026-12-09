@@ -14,6 +14,7 @@ import (
 	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/updater"
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -138,7 +139,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.PluginUpdates = settingsview.PluginUpdateOptions{
 		Value: updates.Get, Change: updates.Set,
 	}
-	settings.About = settingsview.AboutOptions{Version: func() string { return Version }}
+	settings.About = settingsview.AboutOptions{
+		Version: func() string { return Version }, Icon: brand,
+		CheckUpdates: func() { updater.Check(cx) },
+	}
 	// 首次启动器必须拿到已完成热键、登录项与恢复期接线的选项副本。
 	host.settings = settings
 	showHotkeySettings := func() {

@@ -20,6 +20,7 @@ const fullManifestJSON = `{
   "version": "1.0.0",
   "entry": "bundle.js",
   "description": "在时间戳与带时区日期之间转换",
+  "category": "开发工具",
   "icon": "assets/icon.png",
   "keywords": ["timestamp", "unix", "时间戳", "日期"],
   "hostApiVersion": 1,
@@ -80,6 +81,9 @@ func TestParseValid(t *testing.T) {
 		if m.Entry != "bundle.js" || m.Icon != "assets/icon.png" {
 			t.Fatalf("unexpected paths: %+v", m)
 		}
+		if m.Category != "开发工具" {
+			t.Fatalf("Category = %q, want 开发工具", m.Category)
+		}
 		if len(m.Keywords) != 4 || len(m.Capabilities) != 2 {
 			t.Fatalf("unexpected collections: %+v", m)
 		}
@@ -92,7 +96,7 @@ func TestParseValid(t *testing.T) {
 		t.Parallel()
 
 		m := parseValid(t, minimalManifestJSON)
-		if m.Description != "" || m.Icon != "" || m.Keywords != nil || m.Capabilities != nil {
+		if m.Description != "" || m.Category != "" || m.Icon != "" || m.Keywords != nil || m.Capabilities != nil {
 			t.Fatalf("optional fields should be empty: %+v", m)
 		}
 	})
@@ -167,6 +171,65 @@ func TestParseValid(t *testing.T) {
 			t.Fatalf("Parse() error = %v", err)
 		}
 	})
+}
+
+// TestParseCategory 约束可选分类的类型、Unicode 字符边界和原值往返。
+func TestParseCategory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name    string
+		value   string
+		want    string
+		wantErr bool
+	}{
+		{name: "omitted"},
+		{name: "empty", value: `""`},
+		{name: "published category", value: `"效率工具"`, want: "效率工具"},
+		{name: "custom category", value: `"我的专属分类"`, want: "我的专属分类"},
+		{name: "32 ascii characters", value: `"` + strings.Repeat("a", 32) + `"`, want: strings.Repeat("a", 32)},
+		{name: "32 chinese characters", value: `"` + strings.Repeat("类", 32) + `"`, want: strings.Repeat("类", 32)},
+		{name: "32 non-bmp characters", value: `"` + strings.Repeat("𠮷", 32) + `"`, want: strings.Repeat("𠮷", 32)},
+		{name: "33 ascii characters", value: `"` + strings.Repeat("a", 33) + `"`, wantErr: true},
+		{name: "33 chinese characters", value: `"` + strings.Repeat("类", 33) + `"`, wantErr: true},
+		{name: "33 non-bmp characters", value: `"` + strings.Repeat("𠮷", 33) + `"`, wantErr: true},
+		{name: "null", value: `null`, wantErr: true},
+		{name: "number", value: `1`, wantErr: true},
+		{name: "boolean", value: `true`, wantErr: true},
+		{name: "array", value: `[]`, wantErr: true},
+		{name: "object", value: `{}`, wantErr: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			data := minimalManifestJSON
+			if tt.value != "" {
+				data = strings.TrimSuffix(data, "}") + `, "category": ` + tt.value + "}"
+			}
+			m, err := Parse([]byte(data))
+			if tt.wantErr {
+				if !errors.Is(err, ErrInvalidManifest) {
+					t.Fatalf("Parse() error = %v, want ErrInvalidManifest", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if m.Category != tt.want {
+				t.Fatalf("Category = %q, want %q", m.Category, tt.want)
+			}
+			encoded, err := json.Marshal(m)
+			if err != nil {
+				t.Fatalf("Marshal() error = %v", err)
+			}
+			roundTrip := parseValid(t, string(encoded))
+			if roundTrip.Category != tt.want {
+				t.Fatalf("round-trip category = %q, want %q", roundTrip.Category, tt.want)
+			}
+		})
+	}
 }
 
 func TestParseStrictJSON(t *testing.T) {

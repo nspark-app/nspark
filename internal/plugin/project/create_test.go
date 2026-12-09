@@ -31,6 +31,9 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if m.Entry != defaultEntry {
 		t.Fatalf("Entry = %q, want %q", m.Entry, defaultEntry)
 	}
+	if m.Category != "" {
+		t.Fatalf("Category = %q, want empty", m.Category)
+	}
 	if m.Icon != "" {
 		t.Fatalf("Icon = %q, want empty", m.Icon)
 	}
@@ -69,7 +72,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(README.md) error = %v", err)
 	}
-	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion} {
+	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符", "titleSearch.configure", "nspark/title-search"} {
 		if !strings.Contains(string(readme), want) {
 			t.Fatalf("README.md missing %q:\n%s", want, readme)
 		}
@@ -114,6 +117,49 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	want := []string{".", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("project files = %v, want %v", names, want)
+	}
+}
+
+// TestCreateCategory 验证分类按原值写入清单，空值不补默认分类。
+func TestCreateCategory(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name     string
+		category string
+	}{
+		{name: "empty"},
+		{name: "published category", category: "效率工具"},
+		{name: "custom category", category: "我的专属分类"},
+		{name: "32 unicode characters", category: strings.Repeat("𠮷", 32)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := filepath.Join(t.TempDir(), "minimal")
+			options := testCreateOptions()
+			options.Category = tt.category
+			created, err := Create(t.Context(), dir, options)
+			if err != nil {
+				t.Fatalf("Create() error = %v", err)
+			}
+			data, err := os.ReadFile(filepath.Join(dir, manifest.Filename))
+			if err != nil {
+				t.Fatalf("ReadFile(manifest) error = %v", err)
+			}
+			parsed, err := manifest.Parse(data)
+			if err != nil {
+				t.Fatalf("Parse(manifest) error = %v", err)
+			}
+			if created.Category != tt.category || parsed.Category != tt.category {
+				t.Fatalf("created/parsed categories = %q/%q, want %q",
+					created.Category, parsed.Category, tt.category)
+			}
+			if tt.category == "" && strings.Contains(string(data), `"category"`) {
+				t.Fatalf("empty category should be omitted: %s", data)
+			}
+		})
 	}
 }
 
@@ -222,6 +268,9 @@ func TestCreateInvalidOptions(t *testing.T) {
 	}{
 		{name: "invalid id", mutate: func(o *CreateOptions) { o.ID = "Invalid" }, want: manifest.ErrInvalidID},
 		{name: "empty name", mutate: func(o *CreateOptions) { o.Name = "" }, want: ErrInvalidOptions},
+		{name: "category exceeds 32 unicode characters", mutate: func(o *CreateOptions) {
+			o.Category = strings.Repeat("𠮷", 33)
+		}, want: manifest.ErrInvalidManifest},
 		{name: "short version", mutate: func(o *CreateOptions) { o.Version = "1.0" }, want: manifest.ErrInvalidVersion},
 		{name: "zero host api", mutate: func(o *CreateOptions) { o.HostAPIVersion = 0 }, want: ErrInvalidOptions},
 		{name: "old nsgo", mutate: func(o *CreateOptions) { o.NSGoVersion = "0.4.0" }, want: ErrUnsupportedNSGo},

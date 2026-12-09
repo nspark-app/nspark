@@ -22,12 +22,16 @@ const createTimeout = time.Minute
 // defaultPluginVersion 是 create 未显式指定 -version 时的插件版本。
 const defaultPluginVersion = "0.1.0"
 
+// defaultPluginCategory 只用于新建模板；解析既有清单时不补默认分类。
+const defaultPluginCategory = "其他工具"
+
 // createOptions 是 create 子命令解析后的输入。
 type createOptions struct {
 	directory      string
 	id             string
 	name           string
 	version        string
+	category       string
 	hostAPIVersion uint32
 	nsgoVersion    string
 }
@@ -78,6 +82,7 @@ func runCreateConfigured(
 		ID:             opts.id,
 		Name:           opts.name,
 		Version:        opts.version,
+		Category:       opts.category,
 		HostAPIVersion: opts.hostAPIVersion,
 		NSGoVersion:    opts.nsgoVersion,
 	}); err != nil {
@@ -137,11 +142,12 @@ func parseCreateFlags(args []string, stdout, stderr io.Writer) (createOptions, e
 	fs.Usage = func() {}
 
 	var (
-		id      = fs.String("id", "", "插件 ID（必填，反向域名形式）")
-		name    = fs.String("name", "", "插件显示名称（必填）")
-		version = fs.String("version", defaultPluginVersion, "插件语义化版本")
-		hostAPI = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
-		nsgo    = fs.String("nsgo", "", "调用方提供的宿主 NSGo 编译器版本（必填，本轮必须是 0.5.0）")
+		id       = fs.String("id", "", "插件 ID（必填，反向域名形式）")
+		name     = fs.String("name", "", "插件显示名称（必填）")
+		version  = fs.String("version", defaultPluginVersion, "插件语义化版本")
+		category = fs.String("category", defaultPluginCategory, "插件分类（可选，最多 32 个 Unicode 字符，可留空或自定义）")
+		hostAPI  = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
+		nsgo     = fs.String("nsgo", "", "调用方提供的宿主 NSGo 编译器版本（必填，本轮必须是 0.5.0）")
 	)
 
 	fail := func(message string) (createOptions, error) {
@@ -192,6 +198,7 @@ func parseCreateFlags(args []string, stdout, stderr io.Writer) (createOptions, e
 		id:             *id,
 		name:           *name,
 		version:        *version,
+		category:       *category,
 		hostAPIVersion: uint32(*hostAPI),
 		nsgoVersion:    *nsgo,
 	}, nil
@@ -212,6 +219,8 @@ func printCreateUsage(w io.Writer) {
         插件显示名称，必填
   -version string
         插件语义化版本，默认 0.1.0
+  -category string
+        插件分类，可选，默认“其他工具”；最多 32 个 Unicode 字符，可留空或自定义
   -host-api uint
         调用方提供的宿主 Host API 版本，必填正整数；示例值不代表宿主已发布该版本
   -nsgo string

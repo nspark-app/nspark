@@ -36,11 +36,9 @@ func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {
 				FlexShrink: core.Shrink(1),
 			}},
 	}
-	if options.Extra != nil {
-		children = append(children, options.Extra)
-	}
 	children = append(children,
-		core.View{Style: core.Style{FlexGrow: 1}},
+		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: core.Shrink(1)},
+			Children: []core.Node{options.Extra}},
 		core.View{TestID: options.TestID + "-tools",
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
 			Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, ColumnGap: 4,

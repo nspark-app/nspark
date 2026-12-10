@@ -24,6 +24,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	_ "github.com/nspark-dev/nspark/internal/plugin/tsxicons"
 	"github.com/nspark-dev/nspark/internal/plugin/tsxtypes"
 )
@@ -128,6 +129,7 @@ func runWindow(
 		cx.Cleanup(func() { cancelQuit() })
 
 		var windowScope *core.Scope
+		var windowContent core.Node
 		setTheme := func(value string) {
 			choice, err := resolveTheme(value)
 			if err != nil {
@@ -148,13 +150,29 @@ func runWindow(
 		}
 		content := func(window *core.Scope) core.Node {
 			windowScope = window
+			var mountErr error
+			window.Run(func() {
+				windowContent, mountErr = pluginruntime.MountPreviewWindow(
+					window,
+					"搜索预览内容…",
+					pluginApp,
+					func(titleSearch, body core.Node) core.Node {
+						return previewRootWithTitleSearch(
+							window, identity, theme, windowMaterial,
+							setTheme, setMaterial,
+							func(*core.Scope) core.Node { return body },
+							status, healthy, titleSearch,
+						)
+					},
+				)
+			})
+			if mountErr != nil {
+				panic(mountErr)
+			}
 			// Windows 只有在带材质的窗口上才能运行期切换材质；先应用所选值，
 			// 即使它是 None，合成通道也已由 WindowOptions.Material 建立。
 			desktop.SetWindowMaterial(window, material)
-			return previewRoot(
-				window, identity, theme, windowMaterial,
-				setTheme, setMaterial, pluginApp, status, healthy,
-			)
+			return windowContent
 		}
 		if window := desktop.OpenWindow(cx, desktop.WindowOptions{
 			Title:    previewTitle(compiled.Manifest),
@@ -210,7 +228,7 @@ func runWindow(
 	return nil
 }
 
-// previewRoot 把插件正文放进带状态栏的独立预览壳。
+// previewRoot 保留不带标题栏搜索的预览壳，用于既有界面测试和调用点。
 func previewRoot(
 	cx *core.Scope,
 	identity *core.Signal[string],
@@ -219,6 +237,23 @@ func previewRoot(
 	app func(*core.Scope) core.Node,
 	status *core.Signal[string],
 	healthy *core.Signal[bool],
+) core.Node {
+	return previewRootWithTitleSearch(
+		cx, identity, theme, material, setTheme, setMaterial,
+		app, status, healthy, nil,
+	)
+}
+
+// previewRootWithTitleSearch 把插件正文和可选的标题栏搜索放进预览壳。
+func previewRootWithTitleSearch(
+	cx *core.Scope,
+	identity *core.Signal[string],
+	theme, material *core.Signal[string],
+	setTheme, setMaterial func(string),
+	app func(*core.Scope) core.Node,
+	status *core.Signal[string],
+	healthy *core.Signal[bool],
+	titleSearch core.Node,
 ) core.Node {
 	return core.View{
 		TestID: "preview-root",
@@ -230,6 +265,16 @@ func previewRoot(
 		},
 		Children: []core.Node{
 			previewHeader(cx, identity, theme, material, setTheme, setMaterial, status, healthy),
+			core.Show{When: func() bool { return titleSearch != nil }, Then: func(*core.Scope) core.Node {
+				return core.View{
+					TestID: "preview-titlebar-search",
+					Style: core.Style{
+						Direction: core.Row, AlignItems: core.AlignCenter,
+						Padding: core.Symmetric(2, 12), MinWidth: core.Pt(0), Height: core.Pt(34),
+					},
+					Children: []core.Node{titleSearch},
+				}
+			}},
 			core.View{
 				TestID: "preview-body",
 				Style:  core.Style{FlexGrow: 1, Direction: core.Column},

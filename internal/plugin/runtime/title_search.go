@@ -3,6 +3,7 @@ package runtime
 import (
 	"encoding/json/v2"
 	"errors"
+	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -20,13 +21,13 @@ const (
 	TitleSearchSetTextMethod   = "titleSearch.setText"
 	TitleSearchQueryEvent      = "titleSearch.query"
 	TitleSearchSubmitEvent     = "titleSearch.submit"
-
 	// 错误码只固定本轮搜索协议，不冻结完整 Host API 或权限模型。
 	TitleSearchInvalidRequest = "ERR_TITLE_SEARCH_INVALID_REQUEST"
 	TitleSearchClosed         = "ERR_TITLE_SEARCH_CLOSED"
 )
 
 var (
+	// ErrInvalidTitleSearch 和 ErrTitleSearchBound 约束正式 Session 的绑定时序。
 	ErrInvalidTitleSearch = errors.New("plugin runtime: a live title search is required")
 	ErrTitleSearchBound   = errors.New("plugin runtime: title search is already bound")
 )
@@ -66,6 +67,7 @@ func (s *Session) BindTitleSearch(search *titlesearch.Search) error {
 
 // titleSearchBridge 不向 JS 注册 Go 对象/任意函数，只将 NSGo Host 接到固定 JSON DTO。
 // handlers 在同一图上执行；mu 只保护引用，不跨信号写入/flush 持锁，Close 不等待图线程。
+// 预览工具也复用这一窄桥，但不会创建正式运行 Session。
 type titleSearchBridge struct {
 	mu       sync.Mutex
 	isClosed atomic.Bool
@@ -73,8 +75,16 @@ type titleSearchBridge struct {
 	search   *titlesearch.Search
 	remove   func()
 
+	capabilityMethods []string
+	provided          atomic.Bool
+
 	// 累积关闭标记先于图线程回收，迟到的事件不得进入已关闭 Host。
 	sessionClosed func() bool
+}
+
+// newPreviewTitleSearchBridge 限制预览源码仅调用标题栏搜索的三种方法。
+func newPreviewTitleSearchBridge(search *titlesearch.Search, ownerDisposed func() bool) (*titleSearchBridge, error) {
+	return newTitleSearchBridgeWithMethods(search, ownerDisposed, titleSearchMethods())
 }
 
 type titleSearchState struct {
@@ -96,7 +106,21 @@ type titleSearchRequest struct {
 }
 
 func newTitleSearchBridge(search *titlesearch.Search, sessionClosed func() bool) (*titleSearchBridge, error) {
-	b := &titleSearchBridge{host: core.NewHost(), search: search, sessionClosed: sessionClosed}
+	return newTitleSearchBridgeWithMethods(search, sessionClosed, nil)
+}
+
+func newTitleSearchBridgeWithMethods(
+	search *titlesearch.Search,
+	sessionClosed func() bool,
+	methods []string,
+) (*titleSearchBridge, error) {
+	if search == nil || search.Closed() || sessionClosed == nil {
+		return nil, ErrInvalidTitleSearch
+	}
+	b := &titleSearchBridge{
+		host: core.NewHost(), search: search, sessionClosed: sessionClosed,
+		capabilityMethods: append([]string(nil), methods...),
+	}
 	remove, err := search.Listen(func(event titlesearch.Event) {
 		if b.sessionClosed() {
 			return
@@ -132,9 +156,105 @@ func titleSearchMethods() []string {
 }
 
 func (b *titleSearchBridge) capabilities() *pkg.Capabilities {
-	// 两份独立值作为声明与 grant；没有通配、文件、网络或 Storage 放行。
-	return &pkg.Capabilities{Host: titleSearchMethods()}
+	methods := b.capabilityMethods
+	if methods == nil {
+		methods = titleSearchMethods()
+	}
+	methods = slices.Clone(methods)
+	// 每次返回独立 slice；没有通配、文件、网络或 Storage 放行。
+	return &pkg.Capabilities{Host: methods}
 }
+
+// Provide 将精确 Host 和能力 allow-list 绑定到专属正文作用域。
+// owner 应是与 Search 同级的窗口子作用域；销毁窗口时会级联解绑。
+func (b *titleSearchBridge) provide(owner *core.Scope) (*core.Scope, error) {
+	if b == nil || b.isClosed.Load() || owner == nil || owner.Disposed() || !owner.HasTree() {
+		return nil, ErrInvalidTitleSearch
+	}
+	if !b.provided.CompareAndSwap(false, true) {
+		return nil, ErrTitleSearchBound
+	}
+	owner.Run(func() {
+		owner.ProvideAccess(titleSearchAccess{capabilities: b.capabilities()})
+		owner.ProvideHost(b.host)
+	})
+	return owner, nil
+}
+
+// MountPreviewWindow 在一次调用内构造稳定搜索 UI、精确 Host 和受限正文。
+// window scope 持有 Search/Input，正文 HMR 不重建输入；函数只接受唯一预览 content。
+func MountPreviewWindow(
+	window *core.Scope,
+	placeholder string,
+	content func(*core.Scope) core.Node,
+	compose func(titleSearch, body core.Node) core.Node,
+) (core.Node, error) {
+	if window == nil || window.Disposed() || !window.HasTree() || content == nil || compose == nil {
+		return nil, ErrInvalidTitleSearch
+	}
+
+	var searchOwner, bodyOwner *core.Scope
+	window.Run(func() {
+		searchOwner = window.Child()
+		bodyOwner = window.Child()
+	})
+	search := titlesearch.New(searchOwner)
+	if search == nil {
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+		return nil, ErrInvalidTitleSearch
+	}
+	if err := search.Configure(placeholder, true); err != nil {
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+		return nil, err
+	}
+	bridge, err := newPreviewTitleSearchBridge(search, func() bool { return window.Disposed() })
+	if err != nil {
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+		return nil, err
+	}
+	window.Cleanup(func() {
+		bridge.Close()
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+	})
+
+	var searchNode, bodyNode core.Node
+	searchOwner.Run(func() {
+		searchNode = search.Node(searchOwner, titlesearch.NodeOptions{
+			TestID: "preview-title-search", Label: "搜索预览内容",
+		})
+	})
+	if searchNode == nil {
+		bridge.Close()
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+		return nil, ErrInvalidTitleSearch
+	}
+	if _, err := bridge.provide(bodyOwner); err != nil {
+		bridge.Close()
+		searchOwner.Dispose()
+		bodyOwner.Dispose()
+		return nil, err
+	}
+	bodyOwner.Run(func() { bodyNode = content(bodyOwner) })
+	return compose(searchNode, bodyNode), nil
+}
+
+// Close 可从任意 goroutine 调用，不触碰 Search 的图状态。
+func (b *titleSearchBridge) Close() { b.close() }
+
+type titleSearchAccess struct {
+	capabilities *pkg.Capabilities
+}
+
+func (a titleSearchAccess) Allows(request core.AccessRequest) bool {
+	return a.capabilities.Allows(request.Permission, request.Resource, request.Method)
+}
+
+func (a titleSearchAccess) WebHosts() []string { return a.capabilities.WebHosts() }
 
 // acceptsOwner 在 Mount 图线程校验宿主作用域，防止把另一图的信号交给本 Host。
 func (b *titleSearchBridge) acceptsOwner(cx *core.Scope) bool {

@@ -17,11 +17,12 @@ import (
 
 // 市场固定提示不包含下载地址、缓存路径或底层错误文本。
 const (
-	marketMessageDownloadFailed = "无法下载插件包，请检查网络后重试"
-	marketMessageInvalidCatalog = "插件目录内容无效，请稍后重试"
-	marketMessageOffline        = "无法连接插件目录，请检查网络后重试"
-	marketMessageInvalidCached  = "插件目录内容无效，已显示上次缓存"
-	marketMessageOfflineCached  = "无法连接插件目录，已显示上次缓存"
+	marketMessageDownloadFailed  = "无法下载插件包，请检查网络后重试"
+	marketMessageInvalidCatalog  = "插件目录内容无效，请稍后重试"
+	marketMessageOffline         = "无法连接插件目录，请检查网络后重试"
+	marketMessageInvalidCached   = "插件目录内容无效，已显示上次缓存"
+	marketMessageOfflineCached   = "无法连接插件目录，已显示上次缓存"
+	marketMessageDiscoveryFailed = "无法获取第三方插件发现结果"
 
 	marketIconCacheBytes = 8 << 20
 )
@@ -31,13 +32,14 @@ const (
 // 它只保存缓存路径和临时下载目录，不持有安装会话或插件运行资源；所有
 // goroutine 都受应用根 context 与会话取消约束，退出时清理本次下载目录。
 type marketSession struct {
-	ctx     context.Context
-	cancel  context.CancelFunc
-	cx      *core.Scope
-	client  *market.Client
-	prepare func(filename, expectedID, expectedVersion string) error
-	notice  *core.Signal[string]
-	state   *core.Signal[*settingsview.MarketState]
+	ctx             context.Context
+	cancel          context.CancelFunc
+	cx              *core.Scope
+	client          *market.Client
+	thirdPartyCache *market.Cache
+	prepare         func(filename, expectedID, expectedVersion string) error
+	notice          *core.Signal[string]
+	state           *core.Signal[*settingsview.MarketState]
 
 	refreshing atomic.Bool
 	installing atomic.Bool
@@ -81,14 +83,31 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 		iconSlots: make(chan struct{}, 2),
 	}
 	var cache *market.Cache
+	var thirdPartyCache *market.Cache
 	if dir := cx.CacheDir(); dir != "" {
-		cache = &market.Cache{Path: filepath.Join(dir, "market", "catalog.json")}
+		marketDir := filepath.Join(dir, "market")
+		cache = &market.Cache{Path: filepath.Join(marketDir, "catalog.json")}
+		thirdPartyCache = &market.Cache{Path: filepath.Join(marketDir, "third-party.json")}
 	}
-	session.client = &market.Client{CatalogURL: catalogURL, ReleaseBaseURL: releaseBaseURL, Cache: cache}
+	session.thirdPartyCache = thirdPartyCache
+	session.client = &market.Client{CatalogURL: catalogURL, ReleaseBaseURL: releaseBaseURL, Cache: cache, ThirdPartyCache: thirdPartyCache}
 	session.state = core.NewSignal(cx, &settingsview.MarketState{})
 	if cache != nil {
 		if snapshot, ok, err := session.client.LastCache(); err == nil && ok {
 			state := marketSnapshotState(snapshot, nil)
+			session.state.Set(&state)
+		}
+	}
+	if thirdPartyCache != nil {
+		if snapshot, err := thirdPartyCache.Load(); err == nil {
+			state := session.state.Get().Clone()
+			merged := market.MergeSnapshots(market.Snapshot{
+				Catalog: market.Catalog{FormatVersion: market.CatalogFormatVersion, Plugins: state.Entries},
+				Source:  market.SourceOfficial,
+			}, snapshot)
+			state.Entries = merged.Plugins
+			state.ThirdPartyFetchedAt = snapshot.FetchedAt
+			state.ThirdPartyCached = true
 			session.state.Set(&state)
 		}
 	}
@@ -138,16 +157,45 @@ func (session *marketSession) refresh() {
 	}
 	session.updateState(func(state *settingsview.MarketState) {
 		state.Loading = true
+		state.ThirdPartyLoading = true
 		state.Error = ""
+		state.ThirdPartyError = ""
 	})
 	go func() {
-		snapshot, err := session.client.Refresh(session.ctx)
+		official, refreshErr := session.client.Refresh(session.ctx)
+		var thirdParty market.Snapshot
+		var discoveryErr error
+		if refreshErr == nil {
+			thirdParty, discoveryErr = session.client.DiscoverThirdParty(session.ctx)
+		} else if session.thirdPartyCache != nil {
+			discoveryErr = refreshErr
+			thirdParty, _ = session.thirdPartyCache.Load()
+		}
+		snapshot := official
+		thirdPartyFetchedAt := ""
+		thirdPartyCached := false
+		if discoveryErr == nil {
+			snapshot = market.MergeSnapshots(official, thirdParty)
+			thirdPartyFetchedAt = thirdParty.FetchedAt
+		} else if session.thirdPartyCache != nil {
+			if cached, cacheErr := session.thirdPartyCache.Load(); cacheErr == nil {
+				snapshot = market.MergeSnapshots(official, cached)
+				thirdPartyFetchedAt = cached.FetchedAt
+				thirdPartyCached = true
+			}
+		}
 		session.cx.Post(func() {
 			session.refreshing.Store(false)
 			if session.cx.Disposed() {
 				return
 			}
-			next := marketSnapshotState(snapshot, err)
+			next := marketSnapshotState(snapshot, refreshErr)
+			next.ThirdPartyLoading = false
+			if discoveryErr != nil {
+				next.ThirdPartyError = marketMessageDiscoveryFailed
+			}
+			next.ThirdPartyFetchedAt = thirdPartyFetchedAt
+			next.ThirdPartyCached = thirdPartyCached
 			next.Installing = session.state.Get().Installing
 			session.state.Set(&next)
 		})

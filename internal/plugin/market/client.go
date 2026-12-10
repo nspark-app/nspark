@@ -35,10 +35,17 @@ type Client struct {
 	ReleaseBaseURL  string
 	HTTPClient      HTTPClient
 	Cache           *Cache
+	ThirdPartyCache *Cache
 	MaxCatalogBytes int64
 	MaxAssetBytes   int64
 	RequestTimeout  time.Duration
 	Now             func() time.Time
+
+	// 第三方发现地址可由测试注入；生产使用 GitHub 官方地址。
+	ThirdPartySearchURL       string
+	ThirdPartyRawBaseURL      string
+	GitHubAPIBaseURL          string
+	MaxThirdPartyRepositories int
 }
 
 // Refresh 拉取并校验官方目录，成功后写入本地缓存。

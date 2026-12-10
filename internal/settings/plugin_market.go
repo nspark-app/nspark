@@ -67,8 +67,17 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	if snapshot.Loading {
 		parts = append(parts, pluginMarketStatusView(colors, "正在获取插件目录…", false))
 	}
+	if snapshot.ThirdPartyLoading {
+		parts = append(parts, pluginMarketStatusView(colors, "正在发现 GitHub 社区插件…", false))
+	}
 	if snapshot.Error != "" {
 		parts = append(parts, pluginMarketStatusView(colors, snapshot.Error, true))
+	}
+	if snapshot.ThirdPartyError != "" {
+		parts = append(parts, pluginMarketStatusView(colors, snapshot.ThirdPartyError, true))
+	}
+	if snapshot.ThirdPartyCached && snapshot.ThirdPartyFetchedAt != "" {
+		parts = append(parts, pluginMarketStatusView(colors, "第三方发现缓存于 "+marketFetchedLabel(snapshot.ThirdPartyFetchedAt)+"（可能不是最新）", false))
 	}
 	if len(snapshot.Entries) == 0 {
 		if !snapshot.Loading && snapshot.Error == "" {
@@ -134,8 +143,17 @@ func pluginMarketRoot(children ...core.Node) core.Node {
 // 目录时间与刷新集中在一行，不在正文重复增加标题栏、返回条或另一份搜索框。
 func pluginMarketHeader(settings Options, colors settingsTheme, snapshot MarketState) core.Node {
 	timestamp := ""
+	if snapshot.ThirdPartyFetchedAt != "" {
+		timestamp = "第三方发现于 " + marketFetchedLabel(snapshot.ThirdPartyFetchedAt)
+		if snapshot.ThirdPartyCached {
+			timestamp += "（可能不是最新）"
+		}
+	}
 	if snapshot.FetchedAt != "" {
-		timestamp = "目录更新于 " + marketFetchedLabel(snapshot.FetchedAt)
+		if timestamp != "" {
+			timestamp += " · "
+		}
+		timestamp += "目录更新于 " + marketFetchedLabel(snapshot.FetchedAt)
 		if snapshot.Cached {
 			timestamp += "（来自缓存，可能不是最新）"
 		}
@@ -143,7 +161,7 @@ func pluginMarketHeader(settings Options, colors settingsTheme, snapshot MarketS
 	return core.View{TestID: "plugin-market-status", Style: core.Style{
 		Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
 	}, Children: []core.Node{
-		core.Text{Content: timestamp, MaxLines: 2, Style: core.Style{Color: colors.subtle, FontSize: 11, FlexGrow: 1}},
+		core.Text{TestID: "plugin-market-timestamp", Content: timestamp, MaxLines: 2, Style: core.Style{Color: colors.subtle, FontSize: 11, FlexGrow: 1}},
 		base.Button{TestID: "plugin-market-refresh", Label: "刷新插件市场",
 			Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
 			Disabled: func() bool { return snapshot.Loading || settings.Market.Refresh == nil },
@@ -287,6 +305,10 @@ func pluginMarketCard(settings Options, state installflow.State, colors settings
 ) core.Node {
 	label, enabled := pluginMarketInstallLabel(settings, state, snapshot, entry)
 	style := pluginMarketCategoryStyle(pluginMarketCategory(entry))
+	sourceLabel := "官方"
+	if entry.Source == market.SourceThirdParty {
+		sourceLabel = "第三方 · 未验证"
+	}
 	return core.View{TestID: "plugin-market-entry-" + section + "-" + entry.ID,
 		Style: core.Style{Height: core.Pt(74), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
 			Padding: core.Symmetric(10, 12), BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8},
@@ -296,7 +318,7 @@ func pluginMarketCard(settings Options, state installflow.State, colors settings
 			core.View{Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1}, Children: []core.Node{
 				core.Text{Content: entry.Name, MaxLines: 1, Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightMedium}},
 				core.Text{Content: entry.Description, MaxLines: 1, Style: core.Style{Color: colors.subtle, FontSize: 12}},
-				core.Text{Content: "v" + entry.Version + "  官方", MaxLines: 1, Style: core.Style{Color: colors.subtle, FontSize: 10}},
+				core.Text{TestID: "plugin-market-source-" + section + "-" + entry.ID, Content: "v" + entry.Version + "  " + sourceLabel, MaxLines: 1, Style: core.Style{Color: colors.subtle, FontSize: 10}},
 			}},
 			pluginMarketActionButton(settings, colors, section, entry, label, enabled),
 		},

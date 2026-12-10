@@ -66,6 +66,28 @@ func TestCacheOverwritesAtomically(t *testing.T) {
 	}
 }
 
+func TestThirdPartyCacheRestoresEntrySource(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "third-party.json")}
+	snapshot := Snapshot{
+		Catalog: Catalog{FormatVersion: CatalogFormatVersion, Plugins: []Entry{{
+			ID: "dev.community.example", Name: "Community", Repository: "community/example",
+			Release: Release{Tag: "v1.0.0", Asset: "community.nspp"},
+			Version: "1.0.0", UpdatedAt: "2026-12-10T00:00:00Z", Source: SourceThirdParty,
+		}}},
+		Source: SourceThirdParty, FetchedAt: "2026-12-10T00:00:00Z",
+	}
+	if err := cache.Save(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	loaded, err := cache.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(loaded.Plugins) != 1 || loaded.Plugins[0].Source != SourceThirdParty {
+		t.Fatalf("third-party cache source = %+v", loaded.Plugins)
+	}
+}
+
 func TestCacheMissing(t *testing.T) {
 	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
 	if _, err := cache.Load(); !errors.Is(err, os.ErrNotExist) {
@@ -80,7 +102,7 @@ func TestCacheRejectsInvalidContent(t *testing.T) {
 	}{
 		{name: "损坏 JSON", data: `{`},
 		{name: "未知字段", data: `{"formatVersion":1,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]},"extra":1}`},
-		{name: "来源不符", data: `{"formatVersion":1,"source":"third-party","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]}}`},
+		{name: "来源不符", data: `{"formatVersion":1,"source":"unknown-source","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]}}`},
 		{name: "时间非法", data: `{"formatVersion":1,"source":"official","fetchedAt":"yesterday","catalog":{"formatVersion":1,"plugins":[]}}`},
 		{name: "目录版本不符", data: `{"formatVersion":2,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[]}}`},
 		{name: "目录内容非法", data: `{"formatVersion":1,"source":"official","fetchedAt":"2026-12-09T12:00:00Z","catalog":{"formatVersion":1,"plugins":[{"id":"BAD"}]}}`},
@@ -100,7 +122,7 @@ func TestCacheRejectsInvalidContent(t *testing.T) {
 func TestCacheSaveRejectsInvalidSnapshot(t *testing.T) {
 	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
 	snapshot := testSnapshot(t)
-	snapshot.Source = "third-party"
+	snapshot.Source = "unknown-source"
 	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
 		t.Fatalf("Save() error = %v, want ErrInvalidCache", err)
 	}

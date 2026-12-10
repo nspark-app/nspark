@@ -21,6 +21,8 @@ const (
 	CatalogFormatVersion uint32 = 1
 	// SourceOfficial 表示条目来自官方目录仓库。
 	SourceOfficial = "official"
+	// SourceThirdParty 表示条目来自 GitHub topic 第三方发现。
+	SourceThirdParty = "third-party"
 	// DefaultCatalogURL 是官方插件目录的发布地址。
 	DefaultCatalogURL = "https://raw.githubusercontent.com/nspark-app/plugins/master/catalog.json"
 )
@@ -88,6 +90,7 @@ type Entry struct {
 	Platforms   []string `json:"platforms,omitempty"`
 	Permissions []string `json:"permissions,omitempty"`
 	UpdatedAt   string   `json:"updatedAt"`
+	Source      string   `json:"-"`
 }
 
 // Clone 返回条目的深复制。
@@ -112,6 +115,26 @@ type Snapshot struct {
 	Catalog
 	Source    string
 	FetchedAt string
+}
+
+// MergeSnapshots 合并官方目录与第三方发现结果，并按插件 ID 去重；官方目录优先。
+func MergeSnapshots(official, thirdParty Snapshot) Snapshot {
+	entries := make([]Entry, 0, len(official.Plugins)+len(thirdParty.Plugins))
+	seen := make(map[string]struct{}, len(official.Plugins)+len(thirdParty.Plugins))
+	for _, entry := range official.Plugins {
+		entries = append(entries, entry.Clone())
+		seen[entry.ID] = struct{}{}
+	}
+	for _, entry := range thirdParty.Plugins {
+		if _, ok := seen[entry.ID]; ok {
+			continue
+		}
+		entries = append(entries, entry.Clone())
+		seen[entry.ID] = struct{}{}
+	}
+	result := official.Clone()
+	result.Plugins = entries
+	return result
 }
 
 // Clone 返回快照的深复制。

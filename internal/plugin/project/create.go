@@ -107,6 +107,24 @@ read 返回文本、完成编辑的 query、composing 和配置；setText 允许
 nspark/title-search 仅提供 types 生成的 DTO，用 import type 引入，没有对应的运行时模块。
 这项 UI 桥不申请文件/网络权限；热预览未提供 Host，先用 host.available() 判断。
 
+## GitHub 第三方发现
+
+符合以下条件的仓库可由 NSpark 插件市场发现：添加 GitHub topic nspark-plugin、在仓库根 README.md 添加唯一的 nspark-plugin 元数据 fence，并发布包含 .nspp 资产的正式 GitHub Release。
+
+` + "```nspark-plugin\n" + `{
+  "format": "nspark-plugin",
+  "formatVersion": 1,
+  "id": "dev.example.my-plugin",
+  "name": "我的插件",
+  "description": "可选简介",
+  "category": "效率工具",
+  "releaseAsset": "my-plugin.nspp",
+  "platforms": ["windows"],
+  "permissions": []
+}
+` + "```\n" + `
+id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定精确资产名，省略时选最新正式 Release 中首个 .nspp 资产。发现结果标为“第三方 · 未验证”；安装仍由 NSpark 本地校验包内容和清单，不代表代码通过安全审查。
+
 ## 当前边界
 
 - 本模板不申请任何能力，也不包含敏感 API 示例。

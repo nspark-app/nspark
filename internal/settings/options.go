@@ -101,12 +101,16 @@ type InstallViewOptions struct {
 //
 // 它不包含下载路径、缓存文件或安装资源；Installing 是被下载条目的插件 ID。
 type MarketState struct {
-	Entries    []market.Entry
-	FetchedAt  string
-	Loading    bool
-	Cached     bool
-	Error      string
-	Installing string
+	Entries             []market.Entry
+	FetchedAt           string
+	Loading             bool
+	Cached              bool
+	ThirdPartyLoading   bool
+	ThirdPartyCached    bool
+	ThirdPartyFetchedAt string
+	ThirdPartyError     string
+	Error               string
+	Installing          string
 }
 
 // Clone 深复制条目切片，页面不会持有后台快照的共享底层数组。

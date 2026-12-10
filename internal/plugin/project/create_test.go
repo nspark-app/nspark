@@ -72,7 +72,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(README.md) error = %v", err)
 	}
-	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符", "titleSearch.configure", "nspark/title-search"} {
+	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符", "titleSearch.configure", "nspark/title-search", "```nspark-plugin", "releaseAsset"} {
 		if !strings.Contains(string(readme), want) {
 			t.Fatalf("README.md missing %q:\n%s", want, readme)
 		}

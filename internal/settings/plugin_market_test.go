@@ -82,6 +82,30 @@ func marketTestEntry() market.Entry {
 }
 
 // TestPluginMarketListAndInstall 验证市场页展示来源、缓存时间、能力摘要并提交所选条目。
+func TestPluginMarketShowsThirdPartyCacheFreshness(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	entry := marketTestEntry()
+	entry.Source = market.SourceThirdParty
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, ThirdPartyFetchedAt: "2026-12-09T12:00:00Z", ThirdPartyCached: true})
+	if timestamp := h.surface.Find("id:plugin-market-timestamp").Text; !strings.Contains(timestamp, "第三方发现于") || !strings.Contains(timestamp, "可能不是最新") {
+		t.Fatalf("third-party timestamp = %q", timestamp)
+	}
+}
+
+func TestPluginMarketListDistinguishesThirdPartySource(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	entry := marketTestEntry()
+	entry.ID = "dev.example.third-party"
+	entry.Repository = "community/example"
+	entry.Source = market.SourceThirdParty
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	if got := h.surface.Find("id:plugin-market-source-latest-" + entry.ID).Text; !strings.Contains(got, "第三方") || !strings.Contains(got, "未验证") {
+		t.Fatalf("third-party source label = %q", got)
+	}
+}
+
 func TestPluginMarketListAndInstall(t *testing.T) {
 	h := startMarketTest(t)
 	h.openMarket(t)

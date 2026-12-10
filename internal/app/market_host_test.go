@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -40,10 +41,12 @@ func startMarketSessionTest(t *testing.T, catalog, asset []byte,
 ) (*nsgotest.App, *marketSession, *core.Signal[string]) {
 	t.Helper()
 	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
-		switch request.URL.Path {
-		case "/catalog.json":
+		switch {
+		case request.URL.Path == "/catalog.json":
 			writer.Write(catalog)
-		case marketTestAssetPath:
+		case strings.HasPrefix(request.URL.Path, "/search/repositories"):
+			writer.Write([]byte(`{"items":[]}`))
+		case request.URL.Path == marketTestAssetPath:
 			writer.Write(asset)
 		default:
 			http.NotFound(writer, request)

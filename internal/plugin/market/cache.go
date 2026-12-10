@@ -20,7 +20,7 @@ type cacheWire struct {
 	Catalog       jsontext.Value `json:"catalog"`
 }
 
-// Cache 是官方目录快照的本地文件缓存。
+// Cache 是官方目录或第三方发现快照的本地文件缓存。
 //
 // Path 是缓存文件的绝对或相对路径，由调用方按应用缓存目录提供；本类型不
 // 创建根目录以外的内容，也不缓存 Release 资产或安装包。
@@ -35,7 +35,7 @@ func (cache Cache) Save(snapshot Snapshot) error {
 	if cache.Path == "" {
 		return fmt.Errorf("%w: cache path is empty", ErrInvalidCache)
 	}
-	if snapshot.Source != SourceOfficial {
+	if snapshot.Source != SourceOfficial && snapshot.Source != SourceThirdParty {
 		return fmt.Errorf("%w: source %q", ErrInvalidCache, snapshot.Source)
 	}
 	if _, err := parseTimestamp(snapshot.FetchedAt); err != nil {
@@ -115,7 +115,7 @@ func (cache Cache) Load() (Snapshot, error) {
 	if wire.FormatVersion != CatalogFormatVersion {
 		return Snapshot{}, fmt.Errorf("%w: format version %d", ErrInvalidCache, wire.FormatVersion)
 	}
-	if wire.Source != SourceOfficial {
+	if wire.Source != SourceOfficial && wire.Source != SourceThirdParty {
 		return Snapshot{}, fmt.Errorf("%w: source %q", ErrInvalidCache, wire.Source)
 	}
 	if _, err := parseTimestamp(wire.FetchedAt); err != nil {
@@ -126,5 +126,10 @@ func (cache Cache) Load() (Snapshot, error) {
 		return Snapshot{}, fmt.Errorf("%w: %w", ErrInvalidCache, err)
 	}
 
+	if wire.Source == SourceThirdParty {
+		for index := range catalog.Plugins {
+			catalog.Plugins[index].Source = SourceThirdParty
+		}
+	}
 	return Snapshot{Catalog: catalog, Source: wire.Source, FetchedAt: wire.FetchedAt}, nil
 }

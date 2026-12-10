@@ -291,7 +291,7 @@ func (s *state) results(cx *core.Scope) core.Node {
 		Style: core.Style{Direction: core.Column},
 		Children: []core.Node{
 			s.sectionHeader(title, len(items), expanded, colors),
-			s.scroll(label, len(visible), s.grid(visible, colors, selection, refs)),
+			s.scroll(label, len(visible), s.grid(visible, colors, selection, refs, s.queryToken.Get())),
 		},
 	}
 }
@@ -418,7 +418,7 @@ func (s *state) maxScrollHeight() core.Points {
 }
 
 // grid 把可见项排成固定行高的行，再交给滚动区域。
-func (s *state) grid(visible []search.Entry, colors palette, selection *core.Memo[int], refs []core.Ref) core.Node {
+func (s *state) grid(visible []search.Entry, colors palette, selection *core.Memo[int], refs []core.Ref, query string) core.Node {
 	rowWidth := s.width - 2*gridPadX
 	tileWidth := rowWidth / core.Points(s.columns)
 	rows := s.rowCount(len(visible))
@@ -434,6 +434,7 @@ func (s *state) grid(visible []search.Entry, colors palette, selection *core.Mem
 				colors,
 				&refs[index],
 				func() bool { return selection.Get() == index },
+				s.queryToken.Get(),
 			))
 		}
 		rowNodes = append(rowNodes, core.View{
@@ -460,7 +461,7 @@ func (s *state) grid(visible []search.Entry, colors palette, selection *core.Mem
 
 // tile 构建单个入口块；Props.Selected 绑定选中语义，选中背景改用 AriaSelected，
 // 使其在原生悬停色之上，且样式更新不触发结果树重建。
-func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref *core.Ref, selected func() bool) core.Node {
+func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref *core.Ref, selected func() bool, query string) core.Node {
 	return core.View{
 		Ref:      ref,
 		Role:     core.RoleOption,
@@ -482,7 +483,26 @@ func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref 
 		Children: []core.Node{
 			entryIcon(entry),
 			core.Text{
-				Content:  entry.Title,
+				Content: entry.Title,
+				SpansFunc: func() []core.Span {
+					if strings.TrimSpace(query) == "" {
+						return nil
+					}
+					ranges := search.MatchRanges(entry, query)
+					if len(ranges) == 0 {
+						return nil
+					}
+					range_ := ranges[0]
+					spans := make([]core.Span, 0, 3)
+					if range_.Start > 0 {
+						spans = append(spans, core.Span{Content: entry.Title[:range_.Start]})
+					}
+					spans = append(spans, core.Span{Content: entry.Title[range_.Start:range_.End], Style: core.Style{Background: colors.selected, CornerRadius: 2}})
+					if range_.End < len(entry.Title) {
+						spans = append(spans, core.Span{Content: entry.Title[range_.End:]})
+					}
+					return spans
+				},
 				MaxLines: 2,
 				Style: core.Style{
 					Width:      core.Pt(max(0, width-8)),

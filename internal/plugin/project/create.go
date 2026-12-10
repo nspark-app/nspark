@@ -56,7 +56,7 @@ const tsconfigTemplate = `{
 
 // readmeFormat 说明本地命令与当前未实现边界。
 //
-// 按参数顺序：显示名称、Host API、check/test-install 两个命令的版本。
+// 按参数顺序：显示名称、Host API、第三方元数据 fence 和两个命令的版本。
 const readmeFormat = `# %s
 
 NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。

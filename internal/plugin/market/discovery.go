@@ -22,7 +22,7 @@ const (
 	// DefaultGitHubAPIBaseURL 是 GitHub Release API 地址前缀。
 	DefaultGitHubAPIBaseURL = "https://api.github.com"
 
-	maxThirdPartyRepositories = 50
+	maxThirdPartyRepositories = 10
 	maxThirdPartyManifestSize = 64 << 10
 	maxThirdPartyDescription  = 2048
 	maxThirdPartyName         = 128
@@ -107,7 +107,7 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 	limit := client.maxThirdPartyRepositories()
 	entries := make([]Entry, 0, min(len(search.Items), limit))
 	for _, repository := range search.Items[:min(len(search.Items), limit)] {
-		entry, ok := client.discoverRepository(ctx, repository)
+		entry, ok, _ := client.discoverRepository(ctx, repository)
 		if ok {
 			entries = append(entries, entry)
 		}
@@ -123,21 +123,21 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 	return snapshot, nil
 }
 
-func (client *Client) discoverRepository(ctx context.Context, repository repositorySearchItem) (Entry, bool) {
+func (client *Client) discoverRepository(ctx context.Context, repository repositorySearchItem) (Entry, bool, error) {
 	if !repositoryRegexp.MatchString(repository.FullName) {
-		return Entry{}, false
+		return Entry{}, false, fmt.Errorf("invalid repository name %q", repository.FullName)
 	}
 	readme, err := client.fetchThirdPartyManifest(ctx, repository.FullName)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, false, fmt.Errorf("%s: read README: %w", repository.FullName, err)
 	}
 	metadata, err := parseThirdPartyManifest(readme)
 	if err != nil {
-		return Entry{}, false
+		return Entry{}, false, fmt.Errorf("%s: parse metadata: %w", repository.FullName, err)
 	}
 	release, asset, ok := client.fetchThirdPartyRelease(ctx, repository.FullName, metadata.ReleaseAsset)
 	if !ok {
-		return Entry{}, false
+		return Entry{}, false, nil
 	}
 	version := strings.TrimPrefix(release.TagName, "v")
 	entry := Entry{
@@ -149,9 +149,9 @@ func (client *Client) discoverRepository(ctx context.Context, repository reposit
 		UpdatedAt: release.PublishedAt, Source: SourceThirdParty,
 	}
 	if err := validateEntry(entry); err != nil {
-		return Entry{}, false
+		return Entry{}, false, fmt.Errorf("%s: release metadata: %w", repository.FullName, err)
 	}
-	return entry, true
+	return entry, true, nil
 }
 
 func (client *Client) fetchThirdPartyManifest(ctx context.Context, repository string) ([]byte, error) {

@@ -45,6 +45,19 @@ const (
 // TestMain 将原生目标的测试交给 NSGo 测试宿主；普通 go test 仍使用无头模式。
 func TestMain(m *testing.M) { nsgotest.Main(m) }
 
+func TestViewHighlightsLiteralSearchMatch(t *testing.T) {
+	app := startView(t, launcher.Options{Index: staticIndex([]search.Entry{{ID: "display", Title: "显示设置"}})})
+	app.Type(queryField, "设置")
+	app.WaitFor(resultOptions, time.Second)
+	span := app.Span(resultOptions + " >> text:设置")
+	if span.Start != len("显示") || span.End != len("显示设置") || span.Background.Color != core.RGB(lightSelectedRGB) {
+		t.Fatalf("literal match span = %+v", span)
+	}
+	if strings.Join(app.Texts(), "") == "" {
+		t.Fatal("highlight spans lost visible title content")
+	}
+}
+
 func TestViewFiltersAndResetsSelection(t *testing.T) {
 	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	requireCompactView(t, app)

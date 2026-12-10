@@ -7,6 +7,17 @@ import (
 	"github.com/nspark-dev/nspark/internal/search"
 )
 
+func TestIndexMatchRanges(t *testing.T) {
+	t.Parallel()
+	ranges := search.MatchRanges(search.Entry{Title: "显示设置"}, "设置")
+	if len(ranges) != 1 || ranges[0].Start != len("显示") || ranges[0].End != len("显示设置") {
+		t.Fatalf("MatchRanges = %+v", ranges)
+	}
+	if got := search.MatchRanges(search.Entry{Title: "显示设置"}, "shezhi"); got != nil {
+		t.Fatalf("pinyin MatchRanges = %+v, want nil", got)
+	}
+}
+
 func TestIndexPinyinMatches(t *testing.T) {
 	t.Parallel()
 

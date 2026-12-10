@@ -82,6 +82,45 @@ func marketTestEntry() market.Entry {
 }
 
 // TestPluginMarketListAndInstall 验证市场页展示来源、缓存时间、能力摘要并提交所选条目。
+func TestPluginMarketBannerShowsEntryAndCanRotate(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	first := marketTestEntry()
+	second := marketTestEntry()
+	second.ID = "dev.example.second"
+	second.Name = "第二款插件"
+	h.publish(t, MarketState{Entries: []market.Entry{first, second}})
+	initial := h.surface.Find("id:plugin-market-banner").Props.Label
+	h.surface.Press("id:plugin-market-banner-next")
+	rotated := h.surface.Find("id:plugin-market-banner").Props.Label
+	if initial == rotated || !strings.Contains(rotated, "第二款插件") {
+		t.Fatalf("banner rotation: before=%q after=%q", initial, rotated)
+	}
+	h.surface.Press("id:plugin-market-banner")
+	h.surface.WaitFor("id:plugin-market-detail", time.Second)
+}
+
+func TestPluginMarketBannerRotatesAutomatically(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	first := marketTestEntry()
+	second := marketTestEntry()
+	second.ID = "dev.example.automatic-banner"
+	second.Name = "自动轮播插件"
+	h.publish(t, MarketState{Entries: []market.Entry{first, second}})
+	if !strings.Contains(h.surface.Find("id:plugin-market-banner").Props.Label, first.Name) {
+		t.Fatalf("initial banner = %+v", h.surface.Find("id:plugin-market-banner").Props)
+	}
+	h.app.Advance(6 * time.Second)
+	h.surface.WaitUntil(time.Second, func() bool {
+		return strings.Contains(h.surface.Find("id:plugin-market-banner").Props.Label, second.Name)
+	})
+	h.surface.Press("id:app-settings-nav-plugins")
+	h.surface.WaitFor("id:plugin-list", time.Second)
+	h.app.Advance(12 * time.Second)
+	h.surface.Find("id:plugin-list")
+}
+
 func TestPluginMarketShowsThirdPartyCacheFreshness(t *testing.T) {
 	h := startMarketTest(t)
 	h.openMarket(t)
@@ -91,6 +130,25 @@ func TestPluginMarketShowsThirdPartyCacheFreshness(t *testing.T) {
 	if timestamp := h.surface.Find("id:plugin-market-timestamp").Text; !strings.Contains(timestamp, "第三方发现于") || !strings.Contains(timestamp, "可能不是最新") {
 		t.Fatalf("third-party timestamp = %q", timestamp)
 	}
+}
+
+func TestPluginMarketEntryOpensDetailAndReturnsToList(t *testing.T) {
+	h := startMarketTest(t)
+	h.openMarket(t)
+	entry := marketTestEntry()
+	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	h.surface.Press("id:plugin-market-entry-latest-" + entry.ID)
+	h.surface.WaitFor("id:plugin-market-detail", time.Second)
+	visible := strings.Join(h.surface.Texts(), "\n")
+	for _, want := range []string{entry.Name, "官方目录", entry.Release.Asset, "插件 ID", "声明能力"} {
+		if !strings.Contains(visible, want) {
+			t.Fatalf("market detail missing %q: %q", want, visible)
+		}
+	}
+	h.surface.Press("id:plugin-market-detail-tab-updates")
+	h.surface.Find("id:plugin-market-detail-updates")
+	h.surface.Press("id:plugin-market-detail-back")
+	h.surface.WaitFor("id:plugin-market-grid-latest", time.Second)
 }
 
 func TestPluginMarketListDistinguishesThirdPartySource(t *testing.T) {
@@ -285,10 +343,25 @@ func TestPluginMarketCategoryFilter(t *testing.T) {
 	h := startMarketTest(t)
 	h.openMarket(t)
 	entry := marketTestEntry()
-	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	uncategorized := market.Entry{ID: "dev.example.uncategorized", Name: "未分类插件", Repository: "community/uncategorized", Release: market.Release{Tag: "v1.0.0", Asset: "uncategorized.nspp"}, Version: "1.0.0", UpdatedAt: "2026-12-09T12:00:00Z"}
+	h.publish(t, MarketState{Entries: []market.Entry{entry, uncategorized}, FetchedAt: "2026-12-09T12:00:00Z"})
 	if !h.surface.Exists("id:plugin-market-entry-latest-" + entry.ID) {
 		t.Fatal("全部分类下缺少最新发布条目")
 	}
+	if h.surface.Exists("id:plugin-market-category-未分类") {
+		t.Fatal("分类首页不应单列未分类")
+	}
+	if !h.surface.Exists("id:plugin-market-category-其他工具") {
+		t.Fatal("未分类条目应合并到其他工具分类")
+	}
+	h.surface.Press("id:plugin-market-category-其他工具")
+	h.surface.WaitFor("id:plugin-market-entry-category-"+uncategorized.ID, time.Second)
+	if h.surface.Exists("id:plugin-market-entry-category-" + entry.ID) {
+		t.Fatal("其他工具筛选不应包含已分类的效率工具")
+	}
+	// 其他工具也保留已有本类条目与未分类条目。
+	h.surface.Press("id:plugin-market-category-clear")
+	h.surface.WaitFor("id:plugin-market-grid-latest", time.Second)
 	h.surface.Press("id:plugin-market-category-效率工具")
 	h.surface.WaitFor("id:plugin-market-entry-category-"+entry.ID, time.Second)
 	if h.surface.Exists("id:plugin-market-entry-latest-" + entry.ID) {
@@ -309,7 +382,7 @@ func TestPluginMarketRefreshDisabledWhileLoading(t *testing.T) {
 	if h.surface.Enabled("id:plugin-market-refresh") {
 		t.Fatal("加载中仍可重复刷新")
 	}
-	if !h.surface.Exists("text:/正在获取插件目录/") {
+	if !h.surface.Exists("text:/正在加载插件市场/") {
 		t.Fatal("加载中缺少进度提示")
 	}
 }

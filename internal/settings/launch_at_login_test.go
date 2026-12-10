@@ -36,6 +36,7 @@ func TestLaunchAtLoginSetting(t *testing.T) {
 	if node := app.Find("id:app-settings-launch-at-login"); node.Props.Checked || node.Props.Disabled {
 		t.Fatalf("未知状态开关属性 = %+v", node.Props)
 	}
+	offThumb := app.Find("id:app-settings-launch-at-login").Children[0].Children[0].Bounds()
 
 	// 宿主确认开启后，开关与说明才反映系统状态。
 	app.Post(func() {
@@ -48,6 +49,10 @@ func TestLaunchAtLoginSetting(t *testing.T) {
 	}
 	if !app.Find("id:app-settings-launch-at-login").Props.Checked {
 		t.Fatal("系统开启后开关未选中")
+	}
+	onThumb := app.Find("id:app-settings-launch-at-login").Children[0].Children[0].Bounds()
+	if onThumb.Origin.X <= offThumb.Origin.X {
+		t.Fatalf("开关开启后 thumb 未向右移动：off=%v on=%v", offThumb, onThumb)
 	}
 
 	// 切换后等待系统查询，不能按请求值提前翻转。

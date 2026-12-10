@@ -113,6 +113,36 @@ func MergeIndexes(indexes ...*Index) *Index {
 	return &Index{items: items}
 }
 
+// Range 描述一段文本中与查询匹配的 UTF-8 字节范围。
+type Range struct {
+	Start int
+	End   int
+}
+
+// MatchRanges 返回标题中的字面命中范围；拼音查询没有可靠的一对一字符映射时返回 nil。
+func MatchRanges(entry Entry, query string) []Range {
+	query = strings.TrimSpace(query)
+	if query == "" {
+		return nil
+	}
+	q := strings.ToLower(query)
+	lower := strings.ToLower(entry.Title)
+	// Unicode lowercase mappings may change UTF-8 byte length; such a range cannot
+	// be applied to the original text safely, so omit highlighting for that case.
+	if len(q) != len(query) || len(lower) != len(entry.Title) {
+		return nil
+	}
+	for from := 0; from < len(lower); {
+		at := strings.Index(lower[from:], q)
+		if at < 0 {
+			break
+		}
+		start := from + at
+		return []Range{{Start: start, End: start + len(q)}}
+	}
+	return nil
+}
+
 // Match 返回索引中匹配 query 的条目。
 //
 // query 为空或仅含空白时返回 nil。匹配不区分大小写，结果按匹配质量稳定排序：

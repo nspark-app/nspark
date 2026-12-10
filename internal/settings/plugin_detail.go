@@ -381,10 +381,13 @@ func pluginDetailSettings(
 							if record.Enabled {
 								background = colors.text
 							}
-							return core.Style{Background: background}
+							if record.Enabled {
+								return core.Style{Background: background, BorderColor: colors.text, JustifyContent: core.JustifyEnd}
+							}
+							return core.Style{Background: background, BorderColor: colors.border}
 						},
 						ThumbStyle: core.Style{
-							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: colors.card,
+							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: colors.card, Checked: &core.Style{Background: colors.card},
 						},
 						OnChange: func(enabled bool) {
 							if !allowed {

@@ -175,11 +175,13 @@ func runWindow(
 			return windowContent
 		}
 		if window := desktop.OpenWindow(cx, desktop.WindowOptions{
-			Title:    previewTitle(compiled.Manifest),
-			Width:    options.Width,
-			Height:   options.Height,
-			Key:      "nspark-dev-preview",
-			Material: bootstrapMaterial(material),
+			Title:          previewTitle(compiled.Manifest),
+			Width:          options.Width,
+			Height:         options.Height,
+			Key:            "nspark-dev-preview",
+			Material:       bootstrapMaterial(material),
+			TitleBar:       desktop.TitleBarHidden,
+			TitleBarHeight: 38,
 		}, content); window == nil {
 			// 非桌面目标没有独立窗口时退回主视图，仍保留同一热更新会话。
 			nsgo.SetMainView(cx, content)
@@ -256,7 +258,8 @@ func previewRootWithTitleSearch(
 	titleSearch core.Node,
 ) core.Node {
 	return core.View{
-		TestID: "preview-root",
+		TestID:  "preview-root",
+		Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOn},
 		StyleFunc: func() core.Style {
 			return core.Style{
 				Width: core.Pct(100), Height: core.Pct(100), Direction: core.Column,

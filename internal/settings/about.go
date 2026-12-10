@@ -21,7 +21,7 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 		icon = lucide.Zap()
 	}
 	return core.View{TestID: "app-settings-about", Style: core.Style{
-		Direction: core.Column, Gap: 22, Padding: core.All(32), AlignItems: core.AlignCenter,
+		Direction: core.Column, Gap: 18, Width: core.Pct(100), Padding: core.Edges{Top: 16, Right: 32, Bottom: 16, Left: 32}, AlignItems: core.AlignCenter,
 	}, Children: []core.Node{
 		aboutAutomaticChecks(scope, colors),
 		core.View{Style: core.Style{Direction: core.Column, AlignItems: core.AlignCenter, Gap: 10,
@@ -89,7 +89,7 @@ func aboutAutomaticChecks(scope *core.Scope, colors settingsTheme) core.Node {
 			},
 			Style: core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
 			TrackStyle: core.Style{Width: core.Pt(36), Height: core.Pt(20), CornerRadius: 10,
-				Background: colors.border, Checked: &core.Style{Background: settingsAccent(colors)}},
+				Background: colors.border, BorderWidth: 1, BorderColor: colors.border, Checked: &core.Style{Background: settingsAccent(colors), BorderColor: settingsAccent(colors), JustifyContent: core.JustifyEnd}},
 			ThumbStyle: core.Style{Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8, Background: core.RGB(0xFFFFFF)},
 		},
 	}}

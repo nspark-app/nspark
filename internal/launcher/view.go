@@ -107,7 +107,8 @@ type state struct {
 	// recent 只记录成功打开的入口，按最近打开顺序去重保存。
 	recent *core.Signal[[]search.Entry]
 	// items 缓存当前查询的匹配结果或最近使用，避免事件处理重复搜索。
-	items *core.Memo[[]search.Entry]
+	items      *core.Memo[[]search.Entry]
+	queryToken *core.Signal[string]
 	// expanded 控制结果网格是否展开，查询变化时收起。
 	expanded *core.Signal[bool]
 	// pinned 记录独立窗口是否置顶；只在分离模式下显示对应按钮。
@@ -150,6 +151,7 @@ func View(cx *core.Scope, opts Options) core.Node {
 	}
 	s.metrics = core.NewMemo(cx, s.calculateMetrics)
 	s.items = core.NewMemoFunc(cx, s.matchItems, nil)
+	s.queryToken = core.NewSignal(cx, "")
 	s.watchVisibility()
 	s.bindContentKeys(cx)
 
@@ -399,6 +401,7 @@ func (s *state) resetForHide() {
 
 	s.cx.Batch(func() {
 		s.query.Set("")
+		s.queryToken.Set("")
 		s.editing.Set("")
 		s.composition.Set(core.Composition{})
 		s.selected.Set(firstItemID(s.recent.GetUntracked()))
@@ -450,6 +453,7 @@ func (s *state) cancelQueryUpdate() {
 func (s *state) changeQuery(text string) {
 	s.cx.Batch(func() {
 		s.query.Set(text)
+		s.queryToken.Set(text)
 		s.selected.Set(firstItemID(s.items.GetUntracked()))
 		s.errMsg.Set("")
 		s.expanded.Set(false)

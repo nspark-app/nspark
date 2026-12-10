@@ -33,8 +33,7 @@ var marketCategoryStyles = [...]marketCategoryStyle{
 	{name: "文本处理", summary: "文本编辑与格式化工具", icon: lucide.TextCursor(), color: core.RGB(0x35B46D)},
 	{name: "游戏娱乐", summary: "休闲娱乐小游戏", icon: lucide.Gamepad_2(), color: core.RGB(0xEC4870)},
 	{name: "网络工具", summary: "网络相关实用工具", icon: lucide.Globe(), color: core.RGB(0x19B5C4)},
-	{name: "其他工具", summary: "各类实用小工具集合", icon: lucide.Box(), color: core.RGB(0xF59A1C)},
-	{name: "未分类", summary: "暂未归类的插件", icon: lucide.Package(), color: core.RGB(0x9A8A79)},
+	{name: "其他工具", summary: "各类实用小工具集合，包含暂未归类的插件", icon: lucide.Box(), color: core.RGB(0xF59A1C)},
 }
 
 // pluginMarketView 是独立设置分组。Esc 只退回当前分类/列表的首页，
@@ -56,6 +55,12 @@ func pluginMarketView(settings Options, colors settingsTheme, page *marketPageSt
 		if settings.Market.State != nil {
 			snapshot = settings.Market.State().Clone()
 		}
+		if id := page.detailID.Get(); id != "" {
+			if entry, ok := marketEntryByID(snapshot.Entries, id); ok {
+				return pluginMarketDetailView(settings, state, colors, snapshot, entry, page)
+			}
+			page.closeDetail()
+		}
 		return pluginMarketBody(settings, state, colors, snapshot, page)
 	})
 }
@@ -64,11 +69,16 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	snapshot MarketState, page *marketPageState,
 ) core.Node {
 	parts := []core.Node{pluginMarketHeader(settings, colors, snapshot)}
-	if snapshot.Loading {
-		parts = append(parts, pluginMarketStatusView(colors, "正在获取插件目录…", false))
-	}
-	if snapshot.ThirdPartyLoading {
-		parts = append(parts, pluginMarketStatusView(colors, "正在发现 GitHub 社区插件…", false))
+	parts = append(parts, pluginMarketBanner(snapshot, page, colors))
+	if snapshot.Loading || snapshot.ThirdPartyLoading {
+		message := "正在加载插件市场…"
+		if snapshot.ThirdPartyLoading && !snapshot.Loading {
+			message = "正在发现 GitHub 社区插件…"
+		}
+		parts = append(parts, core.View{TestID: "plugin-market-loading", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10}, Children: []core.Node{
+			base.Progress{TestID: "plugin-market-loading-progress", Label: message, Indeterminate: func() bool { return true }, Style: core.Style{Width: core.Pt(120), Height: core.Pt(5)}},
+			core.Text{Content: message, Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		}})
 	}
 	if snapshot.Error != "" {
 		parts = append(parts, pluginMarketStatusView(colors, snapshot.Error, true))
@@ -116,7 +126,7 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 		if len(entries) == 0 {
 			parts = append(parts, pluginMarketStatusView(colors, "没有匹配的插件", false))
 		} else {
-			parts = append(parts, pluginMarketGrid(settings, state, colors, snapshot, "category", pluginMarketSorted(entries), 0))
+			parts = append(parts, pluginMarketGrid(settings, state, colors, snapshot, page, "category", pluginMarketSorted(entries), 0))
 		}
 		return pluginMarketRoot(parts...)
 	}
@@ -127,9 +137,9 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 		pluginMarketSectionHeader(colors, "浏览插件", nil),
 		pluginMarketBrowseSection(settings, colors, entries, page),
 		pluginMarketSectionHeader(colors, "探索发现", pluginMarketShuffleButton(colors, page, len(entries))),
-		pluginMarketGrid(settings, state, colors, snapshot, "explore", pluginMarketRotated(latest, page.seed.Get()), marketGridLimit),
+		pluginMarketGrid(settings, state, colors, snapshot, page, "explore", pluginMarketRotated(latest, page.seed.Get()), marketGridLimit),
 		pluginMarketSectionHeader(colors, "最新发布", nil),
-		pluginMarketGrid(settings, state, colors, snapshot, "latest", latest, marketGridLimit),
+		pluginMarketGrid(settings, state, colors, snapshot, page, "latest", latest, marketGridLimit),
 	)
 	return pluginMarketRoot(parts...)
 }
@@ -219,9 +229,19 @@ func pluginMarketCategorySection(settings Options, colors settingsTheme, entries
 	for _, entry := range entries {
 		counts[pluginMarketCategory(entry)]++
 	}
+	counts["其他工具"] += counts["未分类"]
 	styles := slices.Clone(marketCategoryStyles[:])
 	custom := make([]string, 0)
-	for name := range counts {
+	for name, count := range counts {
+		if name == "未分类" && count > 0 {
+			for index := range styles {
+				if styles[index].name == "其他工具" {
+					styles[index].summary = fmt.Sprintf("%s · %d 个未分类", styles[index].summary, count)
+					break
+				}
+			}
+			continue
+		}
 		if !slices.ContainsFunc(styles, func(style marketCategoryStyle) bool { return style.name == name }) {
 			custom = append(custom, name)
 		}
@@ -285,14 +305,14 @@ func pluginMarketBrowseSection(settings Options, colors settingsTheme, entries [
 }
 
 func pluginMarketGrid(settings Options, state installflow.State, colors settingsTheme,
-	snapshot MarketState, section string, entries []market.Entry, limit int,
+	snapshot MarketState, page *marketPageState, section string, entries []market.Entry, limit int,
 ) core.Node {
 	if limit > 0 && len(entries) > limit {
 		entries = entries[:limit]
 	}
 	cards := make([]core.Node, 0, len(entries))
 	for _, entry := range entries {
-		cards = append(cards, pluginMarketCard(settings, state, colors, snapshot, section, entry))
+		cards = append(cards, pluginMarketCard(settings, state, colors, snapshot, page, section, entry))
 	}
 	return core.View{TestID: "plugin-market-grid-" + section,
 		StyleFunc: func() core.Style { return pluginMarketGridStyle(settings) }, Children: cards}
@@ -301,7 +321,7 @@ func pluginMarketGrid(settings Options, state installflow.State, colors settings
 // 紧凑横向卡片与参考截图保持同样的信息层级：图标、名称/简介、右侧动作。
 // 版本与权限留在可访问说明中，不把每张卡片堆成多层表单。
 func pluginMarketCard(settings Options, state installflow.State, colors settingsTheme,
-	snapshot MarketState, section string, entry market.Entry,
+	snapshot MarketState, page *marketPageState, section string, entry market.Entry,
 ) core.Node {
 	label, enabled := pluginMarketInstallLabel(settings, state, snapshot, entry)
 	style := pluginMarketCategoryStyle(pluginMarketCategory(entry))
@@ -313,6 +333,7 @@ func pluginMarketCard(settings Options, state installflow.State, colors settings
 		Style: core.Style{Height: core.Pt(74), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
 			Padding: core.Symmetric(10, 12), BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8},
 		StyleFunc: colors.cardStyle,
+		OnPress:   func(core.PressEvent) { page.openDetail(entry.ID) },
 		Children: []core.Node{
 			pluginMarketEntryIcon(settings, entry, style, "plugin-market-icon-"+section+"-"+entry.ID),
 			core.View{Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1}, Children: []core.Node{
@@ -400,7 +421,7 @@ func pluginMarketCategory(entry market.Entry) string {
 	if category := strings.TrimSpace(entry.Category); category != "" {
 		return category
 	}
-	return "未分类"
+	return "其他工具"
 }
 
 func pluginMarketCategoryStyle(name string) marketCategoryStyle {
@@ -425,7 +446,8 @@ func pluginMarketMatchEntries(entries []market.Entry, query string) []market.Ent
 func pluginMarketCategoryEntries(entries []market.Entry, category string) []market.Entry {
 	filtered := make([]market.Entry, 0, len(entries))
 	for _, entry := range entries {
-		if pluginMarketCategory(entry) == category {
+		entryCategory := pluginMarketCategory(entry)
+		if entryCategory == category || category == "其他工具" && entryCategory == "未分类" {
 			filtered = append(filtered, entry)
 		}
 	}

@@ -87,12 +87,16 @@ func pluginUpdateCheckRow(scope *core.Scope, options PluginUpdateOptions, colors
 							FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2},
 						},
 						TrackStyleFunc: func() core.Style {
-							return core.Style{Background: colors.surfaceColors().control}
+							current := colors.surfaceColors()
+							if available && options.Value() {
+								return core.Style{Background: colors.text, BorderColor: colors.text, JustifyContent: core.JustifyEnd}
+							}
+							return core.Style{Background: current.control, BorderColor: current.border}
 						},
 						TrackStyle: core.Style{
-							Width: core.Pt(36), Height: core.Pt(20), CornerRadius: 10,
+							Width: core.Pt(36), Height: core.Pt(20), Direction: core.Row, AlignItems: core.AlignCenter, CornerRadius: 10,
 							Background: colors.control, BorderWidth: 1, BorderColor: colors.border,
-							Checked: &core.Style{Background: colors.text, BorderColor: colors.text},
+							Checked: &core.Style{Background: colors.text, BorderColor: colors.text, JustifyContent: core.JustifyEnd},
 						},
 						ThumbStyle: core.Style{
 							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8,

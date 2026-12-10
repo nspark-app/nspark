@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -57,7 +58,7 @@ func TestRunTestInstallHelp(t *testing.T) {
 			if code != exitOK {
 				t.Fatalf("run() = %d, want %d; stderr = %q", code, exitOK, stderr.String())
 			}
-			for _, want := range []string{"-host-api", "-nsgo", "-capability", "-update", "隔离临时", "不运行插件", "退出码"} {
+			for _, want := range []string{"-host-api", "-nsgo", "-capability", "-update", "默认启用", "不授予能力", "不执行插件", "退出码"} {
 				if !strings.Contains(stdout.String()+stderr.String(), want) {
 					t.Errorf("help does not contain %q", want)
 				}
@@ -240,6 +241,162 @@ func TestShouldRetainInstall(t *testing.T) {
 			}
 		})
 	}
+}
+
+// TestTestInstallInReopensAndUpdatesEnabledRecords 验证首装及更新重开后的启用状态、旧版本和清理结果。
+func TestTestInstallInReopensAndUpdatesEnabledRecords(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "windows" {
+		t.Skip("安装演练所用 Store 仅在 Windows 实现")
+	}
+	firstPackage := validTestPackage(t)
+	updatedManifest := strings.Replace(testManifestJSON(), `"version":"1.0.0"`, `"version":"2.0.0"`, 1)
+	updatedPackage := writeTestPackage(t, map[string]string{
+		"manifest.json": updatedManifest,
+		"bundle.js":     "not executed",
+	})
+	parent := t.TempDir()
+	var first, updated catalog.Record
+	var oldVersionRetained bool
+	opened := 0
+	open := func(ctx context.Context, root string) (localInstallStore, error) {
+		opened++
+		store, err := install.OpenStore(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		if opened > 1 {
+			var ok bool
+			var record catalog.Record
+			record, ok = store.Lookup("dev.example.check")
+			if !ok {
+				_ = store.Close()
+				return nil, errors.New("reopened store is missing the installed fixture")
+			}
+			if opened == 2 {
+				first = record
+			} else {
+				updated = record
+				info, statErr := os.Stat(filepath.Join(root, filepath.FromSlash(first.Directory)))
+				oldVersionRetained = statErr == nil && info.IsDir()
+			}
+		}
+		return store, nil
+	}
+	var output bytes.Buffer
+	err := testInstallIn(t.Context(), localPackageOptions{
+		checkOptions: checkOptions{filename: firstPackage, hostAPIVersion: 1, nsgoVersion: "0.5.0"},
+		update:       updatedPackage,
+	}, open, &output, parent)
+	if err != nil {
+		t.Fatalf("testInstallIn() error = %v", err)
+	}
+	if !first.Enabled || !updated.Enabled || first.Manifest.Version != "1.0.0" ||
+		updated.Manifest.Version != "2.0.0" || first.TransactionID == updated.TransactionID ||
+		first.Manifest.ID != updated.Manifest.ID || !oldVersionRetained {
+		t.Fatalf("reopened install/update records: first=%+v updated=%+v old retained=%v",
+			first, updated, oldVersionRetained)
+	}
+	if opened != 3 || !strings.Contains(output.String(), "首装已启用") ||
+		!strings.Contains(output.String(), "更新保留该状态") || !strings.Contains(output.String(), "临时文件已清理") {
+		t.Fatalf("store reopen/output = %d / %q", opened, output.String())
+	}
+	assertDirEmpty(t, parent)
+}
+
+// TestTestInstallInUpdateIdentityFailureCleansTemporaryRoot 验证不同 ID 的更新被拒绝且临时根正常回收。
+func TestTestInstallInUpdateIdentityFailureCleansTemporaryRoot(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "windows" {
+		t.Skip("安装演练所用 Store 仅在 Windows 实现")
+	}
+	firstPackage := validTestPackage(t)
+	otherManifest := strings.Replace(testManifestJSON(), `"id":"dev.example.check"`, `"id":"dev.example.other"`, 1)
+	otherPackage := writeTestPackage(t, map[string]string{
+		"manifest.json": otherManifest,
+		"bundle.js":     "not executed",
+	})
+	parent := t.TempDir()
+	var committed catalog.Record
+	storeWrapper := func(ctx context.Context, root string) (localInstallStore, error) {
+		store, err := install.OpenStore(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		return &captureInstallCommit{localInstallStore: store, committed: &committed}, nil
+	}
+	var output bytes.Buffer
+	err := testInstallIn(t.Context(), localPackageOptions{
+		checkOptions: checkOptions{filename: firstPackage, hostAPIVersion: 1, nsgoVersion: "0.5.0"},
+		update:       otherPackage,
+	}, storeWrapper, &output, parent)
+	if err == nil || output.Len() != 0 || !strings.Contains(err.Error(), "同一插件 ID") {
+		t.Fatalf("mismatched update package result = %v / %q", err, output.String())
+	}
+	if !committed.Enabled || committed.Manifest.ID != "dev.example.check" {
+		t.Fatalf("initial commit was not retained as enabled metadata: %+v", committed)
+	}
+	assertDirEmpty(t, parent)
+}
+
+type captureInstallCommit struct {
+	localInstallStore
+	committed *catalog.Record
+}
+
+func (store *captureInstallCommit) Commit(ctx context.Context, prepared *install.Prepared,
+	expectedTransactionID string,
+) (install.CommitResult, error) {
+	result, err := store.localInstallStore.Commit(ctx, prepared, expectedTransactionID)
+	if err == nil && result.Committed {
+		*store.committed = result.Record.Clone()
+	}
+	return result, err
+}
+
+// TestTestInstallInRejectsUnexpectedDisabledFirstInstall 验证过时的首装禁用结果不能被报告为成功。
+func TestTestInstallInRejectsUnexpectedDisabledFirstInstall(t *testing.T) {
+	t.Parallel()
+
+	if runtime.GOOS != "windows" {
+		t.Skip("安装演练所用 Store 仅在 Windows 实现")
+	}
+	filename := validTestPackage(t)
+	base := t.TempDir()
+	open := func(ctx context.Context, root string) (localInstallStore, error) {
+		store, err := install.OpenStore(ctx, root)
+		if err != nil {
+			return nil, err
+		}
+		// 仅替换演练边界返回的确认快照，模拟一个不符合首装合同的 writer。
+		// 底层隔离 Store 保持真实、打开状态，并由外层 Closer 正常关闭。
+		return &disabledCommitInstallStore{localInstallStore: store}, nil
+	}
+	var output bytes.Buffer
+	err := testInstallIn(t.Context(), localPackageOptions{checkOptions: checkOptions{
+		filename: filename, hostAPIVersion: 1, nsgoVersion: "0.5.0",
+	}}, open, &output, base)
+	if err == nil || output.Len() != 0 || !strings.Contains(err.Error(), "首次安装演练应遵循默认启用策略") {
+		t.Fatalf("unexpected disabled first install was not rejected honestly: %v / %q", err, output.String())
+	}
+	entries, readErr := os.ReadDir(base)
+	if readErr != nil || len(entries) != 1 {
+		t.Fatalf("unverified committed record must be retained for diagnosis: %v, %v", entries, readErr)
+	}
+}
+
+type disabledCommitInstallStore struct{ localInstallStore }
+
+func (store *disabledCommitInstallStore) Commit(ctx context.Context, prepared *install.Prepared,
+	expectedTransactionID string,
+) (install.CommitResult, error) {
+	result, err := store.localInstallStore.Commit(ctx, prepared, expectedTransactionID)
+	if err == nil && result.Committed {
+		result.Record.Enabled = false
+	}
+	return result, err
 }
 
 func TestReleaseTestInstall(t *testing.T) {

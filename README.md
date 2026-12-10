@@ -133,7 +133,7 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
-`nspark-dev pack` 使用 NSGo 0.5.0 的公开 `tsx/bundler.Compile` 编译源码，生成标准 ZIP `.nspark`，再调用正式包准备流程复核。它不执行源码、bundle 或辅助程序，不运行 npm/shell，不联网，也不需要签名密钥。
+`nspark-dev pack` 使用 NSGo 0.5.0 的公开 `tsx/bundler.Compile` 编译源码，生成标准 ZIP `.nspp`，再调用正式包准备流程复核。它不执行源码、bundle 或辅助程序，不运行 npm/shell，不联网，也不需要签名密钥。
 
 `nspark-dev preview` 用 NSGo 0.5.0 的 `tsx/bundler.CompileHot` 编译项目，并在独立原生窗口中运行。保存项目内 TSX、清单或资源后，预览会重新编译并热更新；它不安装、不写正式安装目录、不改插件版本。窗口顶部可切换跟随系统/浅色/深色主题和默认/云母/亚克力/云母（Mica Alt）窗口材质，便于检查插件在不同外观下的样式。预览只支持 Host API `1`、NSGo `0.5.0` 且不声明能力的项目，窗口外壳也不是 NSpark 启动器本身。
 
@@ -143,9 +143,9 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 go run ./cmd/nspark-dev create -id dev.example.minimal -name "示例插件" -host-api 1 -nsgo 0.5.0 .\minimal
 go run ./cmd/nspark-dev preview .\minimal
 go run ./cmd/nspark-dev types .\minimal
-go run ./cmd/nspark-dev pack -output .\minimal.nspark .\minimal
-go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\minimal.nspark
-go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspark
+go run ./cmd/nspark-dev pack -output .\minimal.nspp .\minimal
+go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\minimal.nspp
+go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspp
 ```
 
 - 预览默认打开 `860×640` 的独立窗口，可用 `-width` / `-height` 调整，`-source` 指定源入口，`-theme` 和 `-material` 指定初始主题/材质；关闭窗口或按 Ctrl+C 结束。
@@ -180,10 +180,10 @@ GoLand 打开项目后会自动读取 `tsconfig.json`；若类型提示没有刷
 
 ## 本地插件包校验
 
-`nspark-dev check` 校验本地 `.nspark` ZIP 的结构、解包限额、根 `manifest.json`、清单引用和兼容性。不要求签名或逐文件哈希；只写入独立暂存目录，不安装、不执行包内代码，也不联网。校验成功后会先清理暂存，再报告结果。
+`nspark-dev check` 校验本地 `.nspp` ZIP 的结构、解包限额、根 `manifest.json`、清单引用和兼容性。不要求签名或逐文件哈希；只写入独立暂存目录，不安装、不执行包内代码，也不联网。校验成功后会先清理暂存，再报告结果。
 
 ```powershell
-go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\example.nspark
+go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\example.nspp
 ```
 
 `-host-api` 和 `-nsgo` 必填，当前与清单值精确匹配；上述值仅用于示例，不代表图形宿主已发布 Host API。能力支持集默认为空，可用重复的 `-capability <name>` 声明宿主支持哪些能力。这不授予插件权限。直接运行编译后的 `nspark-dev` 时，退出码 `0` 表示通过，`1` 表示校验、I/O 或清理失败，`2` 表示用法错误。
@@ -192,14 +192,14 @@ go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\example.nspark
 
 ## 本地安装演练
 
-`nspark-dev test-install` 在新建的临时安装根中演练首次版本提交、目录重新读取，以及可选的同一插件版本更新。它会保留旧版本、要求显式提供宿主兼容性参数，不授予能力、不执行插件或辅助程序、不联网，也不接触正式用户安装目录。只有临时 Store 关闭且文件清理成功后才报告通过。
+`nspark-dev test-install` 在新建的临时安装根中演练首次版本提交、目录重新读取，以及可选的同一插件版本更新。首装沿用正式 Store 的默认启用策略，更新保留当前启用状态和旧版本；启用只控制后续搜索/运行入口，不授予能力。命令要求显式提供宿主兼容性参数，不执行插件或辅助程序、不联网，也不接触正式用户安装目录。只有临时 Store 关闭且文件清理成功后才报告通过；关闭失败或提交状态不确定时保留现场并报错。
 
 ```powershell
-go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\example.nspark
-go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1.1.0.nspark .\example.nspark
+go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\example.nspp
+go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1.1.0.nspp .\example.nspp
 ```
 
-本命令验证的是内部安装目录、版本指针和事务恢复基础，不能替代图形宿主的安装确认测试或运行测试。能力授权、插件内容匹配和分离窗口尚未接入图形应用。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
+本命令验证的是内部安装目录、版本指针和启用状态，不创建运行会话，不能替代图形宿主的安装确认测试或运行测试。Store 使用 Windows 进程锁和文件替换原语，但不提供数据迁移、OS 沙箱、跨资源原子事务或断电一致性保证。
 
 ## 测试
 

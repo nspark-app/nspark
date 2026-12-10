@@ -170,7 +170,7 @@ func TestCLIChainCreatePackCheckTestInstall(t *testing.T) {
 		t.Fatalf("check = %d; stdout=%q stderr=%q", code, stdout, stderr)
 	}
 	code, stdout, stderr = runCLI(t, "test-install", "-host-api", "1", "-nsgo", "0.5.0", output)
-	if code != exitOK || !strings.Contains(stdout, "安装演练通过") {
+	if code != exitOK || !strings.Contains(stdout, "安装演练通过") || !strings.Contains(stdout, "首装已启用但未执行") {
 		t.Fatalf("test-install = %d; stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
@@ -250,6 +250,43 @@ func TestCLICategoryInstallRoundTrip(t *testing.T) {
 	record, ok := store.Lookup(packed.ID)
 	if !ok || record.Manifest.Category != category {
 		t.Fatalf("reopened record = %+v, found = %v, want category %q", record, ok, category)
+	}
+}
+
+// TestCLITestInstallUpdateReopensEnabledRecords 验证真实 CLI 的更新演练会重开 Store、
+// 保留旧版本/启用标志并清理临时安装根，但不运行任一包。
+func TestCLITestInstallUpdateReopensEnabledRecords(t *testing.T) {
+	probe, err := install.OpenStore(t.Context(), t.TempDir())
+	if errors.Is(err, install.ErrUnsupportedPlatform) {
+		t.Skip("安装演练所用 Store 仅在 Windows 实现")
+	}
+	if err != nil {
+		t.Fatalf("OpenStore(platform probe) error = %v", err)
+	}
+	if err := probe.Close(); err != nil {
+		t.Fatal(err)
+	}
+	base := t.TempDir()
+	packages := make([]string, 2)
+	for index, version := range []string{"1.0.0", "2.0.0"} {
+		projectDir := filepath.Join(base, "source-"+version)
+		args := []string{
+			"create", "-id", "dev.example.rehearsal", "-name", "安装演练示例",
+			"-version", version, "-host-api", "1", "-nsgo", "0.5.0", projectDir,
+		}
+		if code, stdout, stderr := runCLI(t, args...); code != exitOK {
+			t.Fatalf("create %s = %d; stdout=%q stderr=%q", version, code, stdout, stderr)
+		}
+		packages[index] = filepath.Join(base, "package-"+version+".nspp")
+		if code, stdout, stderr := runCLI(t, "pack", "-output", packages[index], projectDir); code != exitOK {
+			t.Fatalf("pack %s = %d; stdout=%q stderr=%q", version, code, stdout, stderr)
+		}
+	}
+
+	code, stdout, stderr := runCLI(t, "test-install", "-host-api", "1", "-nsgo", "0.5.0",
+		"-update", packages[1], packages[0])
+	if code != exitOK || !strings.Contains(stdout, "安装与更新演练通过") || !strings.Contains(stdout, "临时文件已清理") {
+		t.Fatalf("test-install update = %d; stdout=%q stderr=%q", code, stdout, stderr)
 	}
 }
 

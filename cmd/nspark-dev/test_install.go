@@ -101,15 +101,16 @@ func testInstallIn(ctx context.Context, opts localPackageOptions, open openInsta
 		retain = shouldRetainInstall(err)
 		return err
 	}
-	if first.Enabled {
+	// D-31：首装默认启用只控制之后的搜索/运行入口，不代表能力授权。
+	// 演练只提交并读取元数据，从不创建运行会话或执行包内代码。
+	if !first.Enabled {
 		retain = true
-		return errors.New("安装演练记录不能隐含授予执行权限")
+		return errors.New("首次安装演练应遵循默认启用策略")
 	}
 	if err := verifyTestCatalog(store, first); err != nil {
 		retain = true
 		return err
 	}
-
 	// 重新打开前必须释放写入锁；关闭失败时保留现场，不递归删除可能仍在使用的目录。
 	reopen := func() error {
 		previous := store
@@ -145,6 +146,10 @@ func testInstallIn(ctx context.Context, opts localPackageOptions, open openInsta
 			retain = true
 			return errors.New("更新演练不应改变已有启用状态")
 		}
+		if err := verifyTestCatalog(store, updated); err != nil {
+			retain = true
+			return err
+		}
 		if err := reopen(); err != nil {
 			return err
 		}
@@ -168,9 +173,9 @@ func testInstallIn(ctx context.Context, opts localPackageOptions, open openInsta
 	if cleanupErr != nil {
 		return cleanupErr
 	}
-	message := "安装演练通过: 版本提交与目录重新读取通过，临时文件已清理"
+	message := "安装演练通过: 首装已启用但未执行，版本提交与目录重新读取通过，临时文件已清理"
 	if opts.update != "" {
-		message = "安装与更新演练通过: 当前版本已更新、旧版本已保留，临时文件已清理"
+		message = "安装与更新演练通过: 首装已启用且更新保留该状态；旧版本已保留且未执行插件，临时文件已清理"
 	}
 	if _, err := fmt.Fprintln(stdout, message); err != nil {
 		return fmt.Errorf("写入安装演练结果失败: %w", err)
@@ -272,8 +277,8 @@ func releaseTestInstall(parent *os.Root, name string, store localInstallStore, r
 func printTestInstallUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev test-install [选项] <package.nspp>
 
-在新的隔离临时安装目录中演练本地包提交与目录重新读取。
-不修改正式用户安装目录、不授予权限、不运行插件、不联网。
+在新的隔离临时安装目录中演练首次安装（默认启用）、目录重新读取及可选更新。
+启用只控制后续搜索/运行入口，不授予能力；不修改正式用户安装目录、不执行插件、不联网。
 演练通过后清理临时文件；写入锁关闭失败时保留现场并报告错误。
 
 选项:

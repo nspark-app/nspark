@@ -368,6 +368,7 @@ func (r *hotkeyRecorder) request(key string) {
 func generalSettingsPage(scope *core.Scope, settings Options, colors settingsTheme) core.Node {
 	colors.view = scope
 	r := newHotkeyRecorder(scope, settings.Hotkey, settings.Visible)
+	backup := newBackupUI(scope)
 	return core.View{
 		TestID: "app-settings-general",
 		Style:  core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)},
@@ -416,6 +417,8 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 					Style: core.Style{Color: colors.danger, FontSize: 12},
 				}
 			}),
+			backup.section(colors),
+			backup.dialog(colors),
 		},
 	}
 }

@@ -3,9 +3,11 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -16,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/market"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 // marketTestCatalog 是一份通过市场校验的最小官方目录。
@@ -196,6 +199,78 @@ func TestMarketStartupRefreshHonorsSetting(t *testing.T) {
 	})
 	if requests.Load() == 0 {
 		t.Fatal("开启自动检查后未请求目录")
+	}
+}
+
+// TestMarketRefreshPreservesThirdPartyCacheOnDiscoveryFailure 验证限流时继续展示旧目录并提示缓存状态。
+func TestMarketRefreshPreservesThirdPartyCacheOnDiscoveryFailure(t *testing.T) {
+	metadata := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件","releaseAsset":"community.nspp"}`
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/catalog.json":
+			writer.Write([]byte(marketTestCatalog))
+		case "/search":
+			writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+		case "/community/example/HEAD/README.md":
+			fmt.Fprintf(writer, "```nspark-plugin\n%s\n```\n", metadata)
+		case "/repos/community/example/releases":
+			http.Error(writer, "rate limited", http.StatusTooManyRequests)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	oldSnapshot := market.Snapshot{
+		Catalog: market.Catalog{
+			FormatVersion: market.CatalogFormatVersion,
+			Plugins: []market.Entry{{
+				ID: "dev.community.cached", Name: "缓存插件", Repository: "community/cached",
+				Release: market.Release{Tag: "v1.0.0", Asset: "cached.nspp"},
+				Version: "1.0.0", UpdatedAt: "2026-12-09T00:00:00Z", Source: market.SourceThirdParty,
+			}},
+		},
+		Source: market.SourceThirdParty, FetchedAt: "2026-12-09T00:00:00Z",
+	}
+
+	var session *marketSession
+	var cache *market.Cache
+	var setupErr error
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		cache = &market.Cache{Path: filepath.Join(cx.CacheDir(), "market", "third-party.json")}
+		if setupErr = cache.Save(oldSnapshot); setupErr != nil {
+			return
+		}
+		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", "",
+			func(string, string, string) error { return nil }, core.NewSignal(cx, ""))
+		session.client.ThirdPartySearchURL = server.URL + "/search"
+		session.client.ThirdPartyRawBaseURL = server.URL
+		session.client.GitHubAPIBaseURL = server.URL
+	}, testDesktopEnvironment())
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+
+	app.Post(session.refresh)
+	app.WaitUntil(3*time.Second, func() bool {
+		var state settingsview.MarketState
+		app.Post(func() { state = session.state.Get().Clone() })
+		app.Settle()
+		return len(state.Entries) == 2 && !state.ThirdPartyLoading
+	})
+
+	var state settingsview.MarketState
+	app.Post(func() { state = session.state.Get().Clone() })
+	app.Settle()
+	if state.ThirdPartyError != marketMessageDiscoveryFailed || !state.ThirdPartyCached || state.ThirdPartyFetchedAt != oldSnapshot.FetchedAt {
+		t.Fatalf("第三方发现失败状态未保留缓存提示：%+v", state)
+	}
+	if len(state.Entries) != 2 || state.Entries[1].ID != "dev.community.cached" {
+		t.Fatalf("第三方缓存条目未合并：%+v", state.Entries)
+	}
+	got, err := cache.Load()
+	if err != nil || got.FetchedAt != oldSnapshot.FetchedAt || len(got.Plugins) != 1 || got.Plugins[0].ID != "dev.community.cached" {
+		t.Fatalf("第三方发现失败替换了磁盘缓存：snapshot=%+v err=%v", got, err)
 	}
 }
 

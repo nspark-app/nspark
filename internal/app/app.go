@@ -26,10 +26,13 @@ import (
 const (
 	appName = "NSpark"
 	// Version 是宿主版本，与 cmd/nspark/nsgo.yaml 的 version 保持一致。
-	Version       = "0.1.0"
-	appSettingsID = "nspark:settings"
-	appPluginsID  = "nspark:plugins"
-	appMarketID   = "nspark:market"
+	Version         = "0.1.0"
+	appSettingsID   = "nspark:settings"
+	appGeneralID    = "nspark:settings-general"
+	appAppearanceID = "nspark:settings-appearance"
+	appPluginsID    = "nspark:plugins"
+	appMarketID     = "nspark:market"
+	appAboutID      = "nspark:about"
 
 	panelModeLauncher = "launcher"
 	panelModeSettings = "settings"
@@ -85,7 +88,15 @@ func New(settings []search.Entry, loadApplications func(context.Context) ([]sear
 		settings: mergeEntries([]search.Entry{
 			{
 				ID: appSettingsID, Title: settingsview.Title, Kind: search.HostSetting,
-				Keywords: []string{"应用设置", "通用设置", "主题", "外观", "preferences"},
+				Keywords: []string{"应用设置", "preferences"},
+			},
+			{
+				ID: appGeneralID, Title: "通用设置", Kind: search.HostSetting,
+				Keywords: []string{"快捷键", "开机启动", "插件恢复"},
+			},
+			{
+				ID: appAppearanceID, Title: "外观设置", Kind: search.HostSetting,
+				Keywords: []string{"主题", "外观", "窗口材质"},
 			},
 			{
 				ID: appPluginsID, Title: "插件管理", Kind: search.HostSetting,
@@ -94,6 +105,10 @@ func New(settings []search.Entry, loadApplications func(context.Context) ([]sear
 			{
 				ID: appMarketID, Title: "插件市场", Kind: search.HostSetting,
 				Keywords: []string{"插件目录", "发现插件", "github"},
+			},
+			{
+				ID: appAboutID, Title: "关于 NSpark", Kind: search.HostSetting,
+				Keywords: []string{"版本", "更新", "诊断"},
 			},
 		}, settings),
 		loadApplications: loadApplications,
@@ -263,15 +278,18 @@ func (a *Application) launcherContent(
 							return errors.New("app: settings panel is unavailable")
 						}
 						openSettings()
-					case appPluginsID, appMarketID:
+					case appGeneralID, appAppearanceID, appPluginsID, appMarketID, appAboutID:
 						if a.openSettingsSection == nil {
 							return errors.New("app: settings sections are unavailable")
 						}
-						section := settingsview.SectionPlugins
-						if entry.ID == appMarketID {
-							section = settingsview.SectionMarket
+						sections := map[string]string{
+							appGeneralID:    settingsview.SectionGeneral,
+							appAppearanceID: settingsview.SectionAppearance,
+							appPluginsID:    settingsview.SectionPlugins,
+							appMarketID:     settingsview.SectionMarket,
+							appAboutID:      settingsview.SectionAbout,
 						}
-						a.openSettingsSection(section)
+						a.openSettingsSection(sections[entry.ID])
 					default:
 						return errors.New("app: unknown host setting")
 					}

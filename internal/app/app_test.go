@@ -527,8 +527,11 @@ func TestLauncherOpensHostSettingsSections(t *testing.T) {
 	for _, stage := range []struct {
 		term, result, want string
 	}{
+		{term: "通用设置", result: `role:option "通用设置"`, want: "id:app-settings-general"},
+		{term: "外观设置", result: `role:option "外观设置"`, want: "id:app-settings-theme"},
 		{term: "插件管理", result: `role:option "插件管理"`, want: "id:plugin-unavailable"},
 		{term: "插件市场", result: `role:option "插件市场"`, want: "id:plugin-market"},
+		{term: "关于 NSpark", result: `role:option "关于 NSpark"`, want: "id:app-settings-about"},
 	} {
 		panel.Clear(query)
 		panel.Type(query, stage.term)

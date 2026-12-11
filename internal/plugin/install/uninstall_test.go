@@ -399,6 +399,32 @@ func TestStoreRemovePluginDataOnlyRemovesTarget(t *testing.T) {
 	}
 }
 
+// TestStoreRemovePluginTempOnlyRemovesTemp 验证临时数据清理不误删持久化数据。
+func TestStoreRemovePluginTempOnlyRemovesTemp(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	id := record.Manifest.ID
+
+	tempFile := filepath.Join(root, pluginTempDirname, id, "scratch.tmp")
+	dataFile := filepath.Join(root, pluginDataDirname, id, "keep.txt")
+	for _, path := range []string{tempFile, dataFile} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	if err := store.RemovePluginTemp(t.Context(), id); err != nil {
+		t.Fatalf("RemovePluginTemp() error = %v", err)
+	}
+	requirePathMissing(t, filepath.Join(root, pluginTempDirname, id))
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "x" {
+		t.Fatalf("临时数据清理误删持久化数据：%q, %v", data, err)
+	}
+}
+
 // TestStoreRemovePluginDataRejectsUnsafeID 验证非法或可逃逸的插件 ID 不会删除任何内容。
 func TestStoreRemovePluginDataRejectsUnsafeID(t *testing.T) {
 	t.Parallel()

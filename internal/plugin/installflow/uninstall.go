@@ -133,12 +133,16 @@ func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record
 	// 接收时已立即标记忙碌；worker 登记 active context 后再发布操作开始快照。
 	p.publishState()
 	result, err := p.store.Uninstall(ctx, expected)
-	var dataErr error
-	// 数据删除只在卸载已提交后执行：卸载失败绝不动数据，避免“数据丢了、插件还在”。
-	if err == nil && result.Committed && deleteData {
-		dataErr = p.store.RemovePluginData(ctx, expected.Manifest.ID)
+	var dataErr, tempErr error
+	if err == nil && result.Committed {
+		// 临时数据与持久化数据分开：卸载始终清理临时目录，持久化数据仅在显式
+		// 选择时删除，且两者都在卸载提交后执行，避免“数据丢了、插件还在”。
+		tempErr = p.store.RemovePluginTemp(ctx, expected.Manifest.ID)
+		if deleteData {
+			dataErr = p.store.RemovePluginData(ctx, expected.Manifest.ID)
+		}
 	}
-	p.finishUninstalled(expected, result, err, deleteData, dataErr)
+	p.finishUninstalled(expected, result, err, deleteData, dataErr, tempErr)
 }
 
 // finishUninstalled 按真实提交点合并结果；已提交时记录必须从展示快照移除。
@@ -147,7 +151,7 @@ func (p *Installer) finishUninstalled(
 	result install.UninstallResult,
 	err error,
 	deleteData bool,
-	dataErr error,
+	dataErr, tempErr error,
 ) {
 	p.mu.Lock()
 	p.state.Phase = Idle
@@ -177,6 +181,10 @@ func (p *Installer) finishUninstalled(
 	} else if dataErr != nil {
 		// 插件文件已移除但数据目录未删干净：不阻塞后续安装，仅如实提示可重试。
 		p.state.Message = MessageUninstallDataFailed
+		p.state.Error = true
+	} else if tempErr != nil {
+		// 临时数据清理失败不影响持久化数据与后续安装，如实提示即可。
+		p.state.Message = MessageUninstallTempFailed
 		p.state.Error = true
 	}
 	// 完成结果和 Revision 必须在释放接收锁前一起捕获，不能让后续请求清空确认。

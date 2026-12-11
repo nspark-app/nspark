@@ -19,11 +19,14 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	installer, dataDir, record := newEnabledInstaller(t)
 
 	dataFile := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID, "kept.txt")
-	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(dataFile, []byte("保留"), 0o600); err != nil {
-		t.Fatal(err)
+	tempFile := filepath.Join(dataDir, storeDirname, "plugin-temp", record.Manifest.ID, "scratch.tmp")
+	for _, path := range []string{dataFile, tempFile} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("保留"), 0o600); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	revision := installer.Snapshot().Revision
@@ -46,6 +49,9 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	}
 	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "保留" {
 		t.Fatalf("插件数据被修改：%q, %v", data, err)
+	}
+	if _, err := os.Lstat(filepath.Dir(tempFile)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("卸载未清理临时数据：%v", err)
 	}
 }
 

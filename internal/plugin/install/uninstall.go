@@ -21,6 +21,8 @@ const (
 	uninstallStagingPrefix = "nspark-uninstall-"
 	// pluginDataDirname 是按插件 ID 隔离的持久化数据目录；与安装文件和暂存分开。
 	pluginDataDirname = "plugin-data"
+	// pluginTempDirname 是按插件 ID 隔离的临时数据目录；卸载可无条件清理。
+	pluginTempDirname = "plugin-temp"
 )
 
 // UninstallResult 是一次卸载提交的结果。
@@ -148,6 +150,22 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 //
 // 本方法不读取或执行清单、入口或辅助程序，也不提供 OS 级隔离或跨资源事务保证。
 func (s *Store) RemovePluginData(ctx context.Context, id string) error {
+	return s.removePluginSubdir(ctx, pluginDataDirname, id)
+}
+
+// RemovePluginTemp 按插件 ID 删除安装根下的临时数据目录。
+//
+// 临时数据与持久化数据分属不同目录：卸载始终可以清理临时数据，而持久化
+// 数据只在用户显式选择时删除。目录不存在视为成功。
+func (s *Store) RemovePluginTemp(ctx context.Context, id string) error {
+	return s.removePluginSubdir(ctx, pluginTempDirname, id)
+}
+
+// removePluginSubdir 删除安装根下 <dirname>/<id> 直属目录。
+//
+// 只接受合法插件 ID；父目录必须是真实目录，不能是链接或重解析点。不存在
+// 视为成功，不按模式匹配删除其他内容。
+func (s *Store) removePluginSubdir(ctx context.Context, dirname, id string) error {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return ErrStoreClosed
 	}
@@ -174,20 +192,18 @@ func (s *Store) RemovePluginData(ctx context.Context, id string) error {
 		return err
 	}
 
-	// plugin-data 父目录必须仍是普通目录，不能被替换成链接或重解析点；
-	// 不存在即说明没有数据可删。
-	info, err := s.root.Lstat(pluginDataDirname)
+	info, err := s.root.Lstat(dirname)
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil
 	}
 	if err != nil {
-		return fmt.Errorf("install: inspect plugin data: %w", err)
+		return fmt.Errorf("install: inspect %q: %w", dirname, err)
 	}
 	if info.Mode()&os.ModeSymlink != 0 || iconPathUnsafe(info) || !info.IsDir() {
-		return fmt.Errorf("%w: %q is not a real directory", ErrUnsafeMetadata, pluginDataDirname)
+		return fmt.Errorf("%w: %q is not a real directory", ErrUnsafeMetadata, dirname)
 	}
 
-	return s.ops.removeAll(s.root, pluginDataDirname+"/"+id)
+	return s.ops.removeAll(s.root, dirname+"/"+id)
 }
 
 // verifyUninstallPaths 只确认待删除目录身份，不读取清单或入口内容。

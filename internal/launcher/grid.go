@@ -232,7 +232,7 @@ func (s *state) searchBar(colors palette) core.Node {
 	}
 }
 
-// clipboardChip 在搜索栏左侧展示剪贴板图片缩略图或首个文件名。
+// clipboardChip 在搜索栏左侧展示剪贴板图片缩略图、文字片段或首个文件名。
 func clipboardChip(preview *search.Input, colors palette) core.Node {
 	if preview == nil {
 		return nil

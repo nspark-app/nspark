@@ -62,7 +62,8 @@ type launcherHost struct {
 	settingsSession *settingsSession
 }
 
-// launcherClipboard 是启动器用于内容匹配的剪贴板快照；不包含文本正文。
+// launcherClipboard 是启动器用于内容匹配的剪贴板快照。
+// 图片或文件存在时优先于文本；Text 只用于 over 入口匹配和搜索栏文字预览。
 type launcherClipboard struct {
 	Text     string
 	ImagePNG []byte

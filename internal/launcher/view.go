@@ -61,10 +61,10 @@ type Options struct {
 	// ContextEntries 返回剪贴板内容匹配的入口；空查询且非空时优先展示。
 	// 读取其中的信号可在内容变化时让结果区更新。
 	ContextEntries func() []search.Entry
-	// ClipboardPreview 返回当前剪贴板图片或文件，用于搜索栏内容缩略图。
+	// ClipboardPreview 返回当前剪贴板文字、图片或文件，用于搜索栏内容缩略图。
 	ClipboardPreview func() *search.Input
-	// ClipboardActive 报告剪贴板是否持有可匹配的图片或文件；为真时即使没有
-	// 匹配插件也不回落到最近使用。
+	// ClipboardActive 报告剪贴板是否持有可匹配的文字、图片或文件；为真时即使
+	// 没有匹配插件也不回落到最近使用。
 	ClipboardActive func() bool
 	// DismissClipboard 清除当前剪贴板粘贴态，回到普通搜索/最近使用。
 	DismissClipboard func()

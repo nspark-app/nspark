@@ -30,6 +30,7 @@ func buildManifestSchema() *jsonschema.Schema {
 			"runtime":        runtimeSchema(),
 			// 能力名格式尚未定稿，只限制非空、长度、数量和唯一性，不冻结字符集。
 			"capabilities": stringArray(1, maxCapabilityLength, maxCapabilities),
+			"singleton":    {Type: "boolean"},
 		},
 		Required:             []string{"format", "formatVersion", "target", "id", "name", "version", "entry", "hostApiVersion", "runtime"},
 		AdditionalProperties: falseSchema(),

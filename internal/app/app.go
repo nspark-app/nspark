@@ -63,6 +63,9 @@ type Application struct {
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
+	// openPluginEntry 由宿主设置，负责按清单单例标记复用或新建插件实例；
+	// nil 时直接交给当前启动器运行器。
+	openPluginEntry func(search.Entry) error
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -265,6 +268,10 @@ func (a *Application) launcherContent(
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {
 				if entry.Kind == search.Plugin {
+					// 宿主入口负责显式单例复用；未接线时退回当前启动器运行器。
+					if a.openPluginEntry != nil {
+						return a.openPluginEntry(entry)
+					}
 					// 未接入运行器（测试或旧组合）时保持静态发现语义，不进入平台打开器。
 					if runner == nil {
 						return errPluginNotRunnable

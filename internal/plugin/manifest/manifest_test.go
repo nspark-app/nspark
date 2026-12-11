@@ -538,3 +538,28 @@ func TestParseErrorText(t *testing.T) {
 		t.Fatalf("Parse() error = %q, want field and expected target", err)
 	}
 }
+
+// TestParseSingleton 验证 singleton 为可选布尔值，缺省保持多实例。
+func TestParseSingleton(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		want bool
+	}{
+		{name: "缺省", data: []byte(minimalManifestJSON)},
+		{name: "显式开启", data: []byte(strings.Replace(minimalManifestJSON,
+			`"format": "nspark-plugin",`, `"format": "nspark-plugin", "singleton": true,`, 1)), want: true},
+		{name: "显式关闭", data: []byte(strings.Replace(minimalManifestJSON,
+			`"format": "nspark-plugin",`, `"format": "nspark-plugin", "singleton": false,`, 1))},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			parsed, err := Parse(tc.data)
+			if err != nil {
+				t.Fatalf("Parse() error = %v", err)
+			}
+			if parsed.Singleton != tc.want {
+				t.Fatalf("Singleton = %v，期望 %v", parsed.Singleton, tc.want)
+			}
+		})
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -68,6 +69,8 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		InstallUpdate: h.installPluginUpdate, UpdateAllowed: h.pluginUpdateAllowed,
 		OnError: func(message string) { h.lastPluginError.Set(message) },
 	})
+	// 搜索结果与设置打开都经同一入口判断显式单例。
+	h.app.openPluginEntry = h.openPluginEntry
 	content := h.app.panelContent(
 		h.index, h.brand, inst.mode, h.settings, inst.runner,
 		h.showSettings, h.showLauncher,
@@ -250,8 +253,49 @@ func (h *launcherHost) showSettings() {
 
 // openPlugin 在当前启动器内打开已安装插件；没有启动器时先创建一个。
 func (h *launcherHost) openPlugin(id string) error {
+	// 先确保当前启动器存在：查记录的回调可能依赖当前窗口，而且单例判断
+	// 需要把它排除在“已有实例”之外。
 	inst := h.ensure()
-	if err := inst.runner.Open(search.Entry{ID: "plugin:" + id, Kind: search.Plugin}); err != nil {
+	if record, ok := h.lookup(id); ok && record.Manifest.Singleton {
+		if h.focusRunning(id, inst) {
+			return nil
+		}
+	}
+	return h.openInto(inst, search.Entry{ID: "plugin:" + id, Kind: search.Plugin})
+}
+
+// openPluginEntry 打开插件入口；清单声明 singleton 时优先聚焦已有加载/运行实例。
+// 默认多实例不变：只有显式单例插件才复用，且当前仅聚焦，不重建会话。
+func (h *launcherHost) openPluginEntry(entry search.Entry) error {
+	id := strings.TrimPrefix(entry.ID, "plugin:")
+	if entry.Singleton && id != "" && id != entry.ID {
+		inst := h.ensure()
+		if h.focusRunning(id, inst) {
+			return nil
+		}
+		return h.openInto(inst, entry)
+	}
+	return h.openInto(h.ensure(), entry)
+}
+
+// focusRunning 聚焦除 exclude 外正在加载/运行指定插件的实例。
+// 返回 false 表示没有可复用实例，调用方继续正常打开。
+func (h *launcherHost) focusRunning(id string, exclude *launcherInstance) bool {
+	for _, inst := range h.live {
+		if inst == exclude || inst.runner == nil || !inst.runner.RunsPlugin(id) {
+			continue
+		}
+		if inst.panel != nil {
+			inst.panel.Focus()
+		}
+		return true
+	}
+	return false
+}
+
+// openInto 在指定启动器内打开入口，并在窗口隐藏时聚焦。
+func (h *launcherHost) openInto(inst *launcherInstance, entry search.Entry) error {
+	if err := inst.runner.Open(entry); err != nil {
 		return err
 	}
 	if !inst.panel.Visible() {

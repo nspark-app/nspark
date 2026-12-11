@@ -30,11 +30,12 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 		keywords := slices.Clone(record.Manifest.Keywords)
 		keywords = append(keywords, record.Manifest.Description, record.Manifest.ID)
 		entries = append(entries, search.Entry{
-			ID:       "plugin:" + record.Manifest.ID,
-			Title:    record.Manifest.Name,
-			Kind:     search.Plugin,
-			Icon:     "apps",
-			Keywords: keywords,
+			ID:        "plugin:" + record.Manifest.ID,
+			Title:     record.Manifest.Name,
+			Kind:      search.Plugin,
+			Icon:      "apps",
+			Keywords:  keywords,
+			Singleton: record.Manifest.Singleton,
 		})
 	}
 

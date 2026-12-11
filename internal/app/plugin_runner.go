@@ -240,6 +240,20 @@ func (r *pluginRunner) exitOrClose() {
 	r.Exit()
 }
 
+// RunsPlugin 报告当前是否正在加载或运行指定插件；供显式单例复用判断。
+// 失败或已结束的会话不算可复用实例。
+func (r *pluginRunner) RunsPlugin(id string) bool {
+	if r == nil || id == "" || r.currentID != id {
+		return false
+	}
+	switch r.phase.GetUntracked() {
+	case pluginPhaseLoading, pluginPhaseRunning:
+		return true
+	default:
+		return false
+	}
+}
+
 // Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
 func (r *pluginRunner) Open(entry search.Entry) error {
 	if r == nil || r.open == nil || r.view == nil || r.view.Disposed() {

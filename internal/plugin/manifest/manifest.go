@@ -77,6 +77,9 @@ type Manifest struct {
 	HostAPIVersion uint32   `json:"hostApiVersion"`
 	Runtime        Runtime  `json:"runtime"`
 	Capabilities   []string `json:"capabilities,omitempty"`
+	// Singleton 声明插件为单例：再次打开时聚焦已有实例，而不是创建新实例。
+	// 默认 false 保持多实例；真正的实例复用由宿主按插件 ID 实现。
+	Singleton bool `json:"singleton,omitempty"`
 }
 
 // Runtime 描述插件对 NSGo 运行时的兼容要求。

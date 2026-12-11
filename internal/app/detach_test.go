@@ -659,3 +659,47 @@ func TestLauncherDetachKeepsDefaultMultiInstance(t *testing.T) {
 		t.Fatal("结束一个独立实例影响了另一个实例，或额外创建了启动器")
 	}
 }
+
+// TestSingletonPluginFocusesExistingInstance 验证清单声明 singleton 后，再次打开
+// 聚焦已有独立实例，而不是在当前启动器创建新会话。
+func TestSingletonPluginFocusesExistingInstance(t *testing.T) {
+	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(id string) (catalog.Record, bool) {
+			if id != runnerTestID {
+				return catalog.Record{}, false
+			}
+			record := pluginSearchRecord(t, id, true)
+			record.Manifest.Singleton = true
+			return record, true
+		}
+	})
+	_, detached := h.openPlugin(t, core.View{TestID: "fake-plugin", Children: []core.Node{
+		core.Text{TestID: "singleton-body", Content: "单例正文"},
+	}})
+	detached.Key("ctrl+d")
+	detached.WaitFor("id:plugin-detached-header", time.Second)
+
+	h.app.Post(h.host.focus)
+	h.app.Settle()
+	if len(windowSurfaces(h.app)) != 2 {
+		t.Fatalf("分离后窗口数 = %d，期望 2", len(windowSurfaces(h.app)))
+	}
+
+	var err error
+	h.app.Post(func() { err = h.host.openPlugin(runnerTestID) })
+	h.app.Settle()
+	if err != nil {
+		t.Fatalf("openPlugin(singleton) error = %v", err)
+	}
+	detached.Find("id:singleton-body")
+	select {
+	case <-h.sessions:
+		t.Fatal("单例插件创建了新的运行会话")
+	default:
+	}
+	for _, surface := range windowSurfaces(h.app) {
+		if surface.Exists("id:plugin-runtime-loading") {
+			t.Fatal("单例插件在另一窗口重新加载")
+		}
+	}
+}

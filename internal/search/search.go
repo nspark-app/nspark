@@ -30,6 +30,9 @@ type Entry struct {
 	Icon        string   // Icon 是内置图标名，空值使用来源类型的默认图标。
 	IconDataURI string   // IconDataURI 是 Windows 适配器生成的不可变 data:image/png URL；为空时回退到 Icon。
 	Keywords    []string // Keywords 是除 Title 外参与匹配的别名。
+	// Singleton 表示插件清单显式声明的单例入口；宿主据此复用已有实例。
+	// 其他来源的条目保持 false，默认多实例。
+	Singleton bool
 }
 
 // Match 返回标题、关键词或拼音匹配 query 的条目。

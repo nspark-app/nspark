@@ -107,6 +107,9 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 可填写“效率工具”“开发工具”或自定义分类；缺失或空值保持未分类，供宿主归入
 “未分类”。nspark-dev create 默认填写“其他工具”，可用 -category 指定或留空。
 
+可选字段 singleton: true 表示同一插件只保留一个运行实例；再次打开时聚焦已有
+实例，而不是创建新窗口。缺省为 false，保持默认多实例。
+
 ## 编辑器类型提示
 
 项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui

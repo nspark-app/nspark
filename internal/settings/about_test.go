@@ -1,12 +1,17 @@
 package settings
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/updater"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 )
 
 // 关于页检查的是 NSpark 应用，不请求插件目录，也不把“没有更新源”说成最新。
@@ -49,5 +54,61 @@ func TestAboutWithoutUpdateSourceIsHonest(t *testing.T) {
 	}
 	if text := strings.Join(surface.Texts(), "\n"); !strings.Contains(text, "未配置 NSpark 更新源") || strings.Contains(text, "都是最新") {
 		t.Fatalf("关于页无更新源提示不正确：%q", text)
+	}
+}
+
+// TestAboutDiagnosticsExport 验证诊断导出包含版本与插件公开元数据，
+// 且不包含搜索词、插件输入或用户路径。
+func TestAboutDiagnosticsExport(t *testing.T) {
+	record := detailTestRecord(t, true)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		openSettingsTestContent(t, cx, Content(cx, Options{
+			Section: core.NewSignal(cx, SectionAbout),
+			About:   AboutOptions{Version: func() string { return "9.9.9" }},
+			Plugins: InstallViewOptions{State: func() installflow.State {
+				return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
+			}},
+		}))
+	}, testDesktopEnvironment(), nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterUnavailable}))
+	app.SaveFile = func(nsgotest.FileSave) string {
+		return filepath.Join(t.TempDir(), "nspark-diagnostics.txt")
+	}
+	surface := settingsTestSurface(t, app)
+	surface.Press("id:app-settings-about-diagnostics")
+	surface.WaitFor("id:app-settings-about-diagnostics-status", time.Second)
+	if got := surface.Find("id:app-settings-about-diagnostics-status").Text; got != "诊断信息已保存" {
+		t.Fatalf("诊断导出状态 = %q", got)
+	}
+	if len(app.Saves) != 1 {
+		t.Fatalf("诊断导出请求数 = %d", len(app.Saves))
+	}
+	save := app.Saves[0]
+	if save.Name != "nspark-diagnostics.txt" || save.MIME != "text/plain" {
+		t.Fatalf("诊断导出文件信息 = %+v", save)
+	}
+	text := string(save.Data)
+	for _, want := range []string{"v9.9.9", "NSGo: 0.5.0", record.Manifest.ID, "能力: clipboard.read"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("诊断内容缺少 %q：%q", want, text)
+		}
+	}
+	if strings.Contains(text, "clipboard 正文") || strings.Contains(text, "/Users/") {
+		t.Fatalf("诊断内容包含不应导出的信息：%q", text)
+	}
+}
+
+// TestAboutDiagnosticsDefaultsToNoSave 验证用户取消保存时不显示成功状态。
+func TestAboutDiagnosticsDefaultsToNoSave(t *testing.T) {
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		openSettingsTestContent(t, cx, Content(cx, Options{
+			Section: core.NewSignal(cx, SectionAbout),
+			About:   AboutOptions{Version: func() string { return "9.9.9" }},
+		}))
+	}, testDesktopEnvironment(), nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterUnavailable}))
+	app.SaveFile = func(nsgotest.FileSave) string { return "" }
+	surface := settingsTestSurface(t, app)
+	surface.Press("id:app-settings-about-diagnostics")
+	if surface.Exists("id:app-settings-about-diagnostics-status") {
+		t.Fatal("取消保存不应显示诊断状态")
 	}
 }

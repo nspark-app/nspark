@@ -33,23 +33,15 @@ func pluginMarketDetailView(settings Options, pluginState installflow.State, col
 		asset = "NSpark Release 资产"
 	}
 	label, enabled := pluginMarketInstallLabel(settings, pluginState, snapshot, entry)
-	return core.View{TestID: "plugin-market-detail", Style: core.Style{Direction: core.Column, Width: core.Pct(100), Height: core.Pct(100)}, Children: []core.Node{
-		core.View{TestID: "plugin-market-detail-header", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8, Height: core.Pt(44), Padding: core.Symmetric(0, 10), Borders: core.Edges{Bottom: 1}, BorderColor: colors.border}, Children: []core.Node{
-			base.Button{TestID: "plugin-market-detail-back", Label: "返回插件市场", Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle, OnPress: func(core.PressEvent) { page.closeDetail() }, Children: []core.Node{core.Icon{SVG: lucide.ArrowLeft(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}}},
-			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
-			core.View{Style: core.Style{FlexGrow: 1}},
-			pluginMarketDetailInstallButton(settings, colors, entry, label, enabled),
-		}},
-		core.Scroll{TestID: "plugin-market-detail-scroll", Style: core.Style{FlexGrow: 1, Width: core.Pct(100)}, Children: []core.Node{
-			core.View{Style: core.Style{Direction: core.Column, Padding: core.Edges{Top: 16, Right: 20, Bottom: 32, Left: 20}}, Children: []core.Node{
-				marketDetailHero(entry, source, asset, colors),
-				marketDetailTabs(page, colors),
-				core.Show{When: func() bool { return page.detailTab.Get() == "details" }, Then: func(*core.Scope) core.Node { return marketDetailDescription(entry, source, colors) }},
-				core.Show{When: func() bool { return page.detailTab.Get() == "updates" }, Then: func(*core.Scope) core.Node { return marketDetailUpdates(entry, colors) }},
-				core.Show{When: func() bool { return page.detailTab.Get() == "comments" }, Then: func(*core.Scope) core.Node { return pluginMarketStatusView(colors, "评论功能尚未开放", false) }},
-			}},
-		}},
+	body := core.View{Style: core.Style{Direction: core.Column, Padding: core.Edges{Top: 16, Right: 20, Bottom: 32, Left: 20}}, Children: []core.Node{
+		marketDetailHero(entry, source, asset, colors),
+		marketDetailTabs(page, colors),
+		core.Show{When: func() bool { return page.detailTab.Get() == "details" }, Then: func(*core.Scope) core.Node { return marketDetailDescription(entry, source, colors) }},
+		core.Show{When: func() bool { return page.detailTab.Get() == "updates" }, Then: func(*core.Scope) core.Node { return marketDetailUpdates(entry, colors) }},
+		core.Show{When: func() bool { return page.detailTab.Get() == "comments" }, Then: func(*core.Scope) core.Node { return pluginMarketStatusView(colors, "评论功能尚未开放", false) }},
 	}}
+	return detailFrame(colors, detailFrameOptions{TestID: "plugin-market-detail", Title: "插件详情", Back: page.closeDetail,
+		Actions: []core.Node{pluginMarketDetailInstallButton(settings, colors, entry, label, enabled)}, Body: body})
 }
 
 func marketDetailHero(entry market.Entry, source, asset string, colors settingsTheme) core.Node {

@@ -92,28 +92,7 @@ func pluginDetailBody(
 	record catalog.Record,
 	detail *pluginDetailState,
 ) core.Node {
-	header := core.View{
-		Style: core.Style{
-			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
-			Height: core.Pt(44), Padding: core.Symmetric(0, 10),
-			Borders: core.Edges{Bottom: 1}, BorderColor: colors.border,
-		},
-		Children: []core.Node{
-			base.Button{
-				TestID: "plugin-detail-back", Label: "返回插件列表",
-				Style:     pluginSettingsSecondaryButtonStyle(colors),
-				StyleFunc: colors.controlStyle,
-				OnPress:   func(core.PressEvent) { detail.close() },
-				Children:  []core.Node{core.Text{Content: "‹"}},
-			},
-			core.Text{Content: "插件详情", Style: core.Style{Color: colors.subtle, FontSize: 14}},
-			core.View{Style: core.Style{FlexGrow: 1}},
-			pluginDetailOpenButton(plugins, state, colors, record),
-			pluginDetailUninstallButton(plugins, state, colors, detail),
-			pluginDetailSettings(plugins, state, colors, record, detail),
-		},
-	}
-	parts := []core.Node{header}
+	parts := make([]core.Node, 0, 4)
 	if plugins.Notice != nil {
 		if notice := plugins.Notice(); notice != "" {
 			parts = append(parts, pluginSettingsNoticeView(colors, notice))
@@ -166,11 +145,15 @@ func pluginDetailBody(
 
 	parts = append(parts, pluginUninstallDialog(colors, plugins, record, detail))
 
-	return core.View{
-		TestID:   "plugin-detail",
-		Style:    core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12},
-		Children: parts,
-	}
+	body := core.View{Style: core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12}, Children: parts}
+	return detailFrame(colors, detailFrameOptions{
+		TestID: "plugin-detail", Title: "插件详情", Back: detail.close,
+		Actions: []core.Node{
+			pluginDetailOpenButton(plugins, state, colors, record),
+			pluginDetailUninstallButton(plugins, state, colors, detail),
+			pluginDetailSettings(plugins, state, colors, record, detail),
+		}, Body: body,
+	})
 }
 
 // pluginDetailActionsAllowed 只允许稳定快照上的记录动作；预览、忙碌或恢复时拒绝。

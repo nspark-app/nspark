@@ -330,6 +330,9 @@ func pluginMarketCard(settings Options, state installflow.State, colors settings
 		sourceLabel = "第三方 · 未验证"
 	}
 	return core.View{TestID: "plugin-market-entry-" + section + "-" + entry.ID,
+		Role:  core.RoleButton,
+		Label: "查看插件详情：" + entry.Name,
+		Hint:  "v" + entry.Version + "；" + sourceLabel,
 		Style: core.Style{Height: core.Pt(74), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
 			Padding: core.Symmetric(10, 12), BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8},
 		StyleFunc: colors.cardStyle,

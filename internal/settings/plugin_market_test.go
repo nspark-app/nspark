@@ -137,6 +137,10 @@ func TestPluginMarketEntryOpensDetailAndReturnsToList(t *testing.T) {
 	h.openMarket(t)
 	entry := marketTestEntry()
 	h.publish(t, MarketState{Entries: []market.Entry{entry}, FetchedAt: "2026-12-09T12:00:00Z"})
+	card := h.surface.Find("id:plugin-market-entry-latest-" + entry.ID)
+	if !strings.Contains(card.Props.Label, entry.Name) || !strings.Contains(card.Props.Hint, entry.Version) {
+		t.Fatalf("市场卡片缺少可访问名称或版本说明：%+v", card.Props)
+	}
 	h.surface.Press("id:plugin-market-entry-latest-" + entry.ID)
 	h.surface.WaitFor("id:plugin-market-detail", time.Second)
 	visible := strings.Join(h.surface.Texts(), "\n")

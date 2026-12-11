@@ -1326,6 +1326,10 @@ func pluginCapabilityLabel(name string) string {
 		return "访问网络"
 	case capability.OpenURL:
 		return "打开系统链接"
+	case capability.FilesystemRead:
+		return "读取文件"
+	case capability.FilesystemWrite:
+		return "写入文件"
 	default:
 		return name
 	}

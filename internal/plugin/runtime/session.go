@@ -1,7 +1,8 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
 // 只接收已启用、固定事务的版本；支持清单声明并经用户授予的 plugin.storage、
-// network 和 system.openURL，其余能力仍拒绝。仅可显式绑定标题栏搜索 UI 桥，
+// network、system.openURL、filesystem.read 和 filesystem.write，其余能力仍拒绝。
+// 标题栏搜索 UI 桥按需绑定，不允许继承宿主的其它 Host 方法。
 // 不提供启用、敏感授权或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
 // 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
@@ -159,13 +160,15 @@ type Session struct {
 	entryInput        *EntryInput
 	entryHost         *core.Host
 	entryCapabilities *pkg.Capabilities
+	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
+	filesystem *filesystemBridge
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
 // ctx 同时约束读取及随后会话的整个存活期，调用方不可在读取后立即取消它。
 //
-// 只允许内部安装兼容标记 1、NSGo 0.5.0 和已接线的能力声明（plugin.storage、
-// network、system.openURL）；标记 1 不是公开 Host API。
+// 只允许内部安装兼容标记 1、NSGo 0.5.0 和已接线的能力声明；标记 1 不是
+// 公开 Host API。
 // 所有输入均经 BundleReader.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
 func New(
 	ctx context.Context,
@@ -213,6 +216,10 @@ func New(
 		storageEnabled: slices.Contains(granted, capability.Storage),
 		capabilities:   granted,
 		life:           life, cancel: cancel, done: make(chan struct{}),
+	}
+	if !options.DynamicSearch && (slices.Contains(granted, capability.FilesystemRead) ||
+		slices.Contains(granted, capability.FilesystemWrite)) {
+		s.filesystem = newFilesystemBridge(life, granted)
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
@@ -392,11 +399,22 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = s.entryCapabilities
 	}
 	if dynamic == nil {
+		if s.filesystem != nil {
+			if sandbox.Host == nil {
+				sandbox.Host = core.NewHost()
+			}
+			s.filesystem.attach(sandbox.Host)
+		}
 		// Host 桥只列出自身方法；合并服务能力时各复制一份，避免改写桥或入口
 		// 快照，也保留 Capabilities 与 Grant 互不共享可变值的既有约束。
 		capabilities, grant := *sandbox.Capabilities, *sandbox.Capabilities
 		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
+		if s.filesystem != nil {
+			methods := s.filesystem.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
 		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
 	}
 	return sandbox
@@ -459,12 +477,14 @@ func (s *Session) requestClose(reason error) {
 	owner, view, bound, cancel := s.owner, s.view, s.isBound, s.cancel
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
+	filesystem := s.filesystem
 	s.mu.Unlock()
 
 	bridge.close()
 	if dynamic != nil {
 		dynamic.close()
 	}
+	filesystem.close()
 	cause := diagnostic
 	if cause == nil {
 		cause = ErrClosed
@@ -515,13 +535,15 @@ func (s *Session) finish() {
 	s.owner, s.view, s.source = nil, nil, ""
 	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
 	dynamic := s.dynamicSearch
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch = nil, nil, nil, nil, nil
+	filesystem := s.filesystem
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem = nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
 	if dynamic != nil {
 		dynamic.close()
 	}
+	filesystem.close()
 	if stop != nil {
 		stop()
 	}

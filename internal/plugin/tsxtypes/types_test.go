@@ -27,6 +27,7 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nsgo", "ui.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "title-search.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "dynamic-search.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "filesystem.d.ts"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
@@ -53,6 +54,32 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 	} {
 		if !strings.Contains(string(ui), want) {
 			t.Fatalf("ui.d.ts missing %q", want)
+		}
+	}
+}
+
+// TestSyncWritesFilesystemDTO 验证文件 Host 类型描述和边界与实现合同一致。
+func TestSyncWritesFilesystemDTO(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Sync(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".nsgo", "types", "nspark", "filesystem.d.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"filesystem.read"`, `"filesystem.write"`, "version: 1", "maxBytes?: number",
+		"base64", "32 MiB", "逐路径 ACL", "bytes: number",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("declarations missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"export declare", "declare module", "host.call("} {
+		if strings.Contains(string(data), forbidden) {
+			t.Errorf("declarations promise runtime code: %q", forbidden)
 		}
 	}
 }

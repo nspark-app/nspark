@@ -1,0 +1,18 @@
+package capability
+
+import (
+	"slices"
+	"testing"
+)
+
+func TestSupportedIncludesImplementedCapabilities(t *testing.T) {
+	t.Parallel()
+	want := []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite}
+	got := Supported()
+	if !slices.Equal(got, want) {
+		t.Fatalf("Supported() = %v, want %v", got, want)
+	}
+	if len(slices.Compact(slices.Clone(got))) != len(got) {
+		t.Fatalf("Supported() contains duplicates: %v", got)
+	}
+}

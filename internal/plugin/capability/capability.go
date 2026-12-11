@@ -14,6 +14,10 @@ const (
 	// OpenURL 允许插件用系统默认处理程序打开 http、https 和 mailto 链接。
 	// 其它 scheme 由运行时拒绝，避免插件借系统处理程序执行本地文件或危险协议。
 	OpenURL = "system.openURL"
+	// FilesystemRead 允许插件读取用户指定的普通文件；不建立选择器路径 ACL。
+	FilesystemRead = "filesystem.read"
+	// FilesystemWrite 允许插件写入用户指定的普通文件；写入采用原子替换。
+	FilesystemWrite = "filesystem.write"
 )
 
 // Supported 返回当前宿主实现并可在安装时接受声明的能力集合。
@@ -21,5 +25,5 @@ const (
 // 它不表示用户已授权：安装预览仍需展示声明并要求确认，运行时只在能力被
 // 声明且对应模块启用时放行。
 func Supported() []string {
-	return []string{Storage, Network, OpenURL}
+	return []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite}
 }

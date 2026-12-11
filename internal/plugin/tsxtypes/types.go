@@ -107,6 +107,37 @@ export interface EntryDynamicSelection {
 }
 `
 
+// FilesystemDeclarations 只描述通用文件 Host API 的 raw DTO，不提供 JS 文件操作函数。
+const FilesystemDeclarations = `// NSpark 通用文件访问 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
+export type FilesystemMethod = "filesystem.read" | "filesystem.write";
+export type FilesystemEncoding = "utf8" | "base64";
+export interface FilesystemReadRequest {
+  version: 1;
+  path: string;
+  /** 缺省为 32 MiB；0 表示使用默认上限。 */
+  maxBytes?: number;
+}
+export interface FilesystemReadResponse {
+  version: 1;
+  /** 文件原始字节的标准 Base64。 */
+  data: string;
+  bytes: number;
+}
+export interface FilesystemWriteRequest {
+  version: 1;
+  path: string;
+  data: string;
+  /** 缺省 utf8；base64 用于二进制数据。单次原始数据最多 32 MiB。 */
+  encoding?: FilesystemEncoding;
+}
+export interface FilesystemWriteResponse { version: 1; bytes: number }
+export interface FilesystemRequests {
+  "filesystem.read": FilesystemReadRequest;
+  "filesystem.write": FilesystemWriteRequest;
+}
+// path 是用户文件系统绝对路径；该能力不构成逐路径 ACL 或 OS 沙箱。
+`
+
 // Sync writes .nsgo/types and .nsgo/tsconfig.json, and creates the project
 // tsconfig.json when absent. It returns whether the project config was created.
 func Sync(directory string) (created bool, err error) {
@@ -126,6 +157,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "dynamic-search.d.ts"), []byte(DynamicSearchDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write dynamic search types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "filesystem.d.ts"), []byte(FilesystemDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write filesystem types: %w", err)
 	}
 
 	config := filepath.Join(root, "tsconfig.json")

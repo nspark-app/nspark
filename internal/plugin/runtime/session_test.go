@@ -124,7 +124,7 @@ func assertSessionReleased(t *testing.T, s *Session) {
 	t.Helper()
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.source != "" || s.owner != nil || s.view != nil || s.life != nil || s.cancel != nil || s.stop != nil {
+	if s.source != "" || s.owner != nil || s.view != nil || s.life != nil || s.cancel != nil || s.stop != nil || s.filesystem != nil {
 		t.Fatal("closed session retained source, graph, runtime or lifecycle references")
 	}
 }

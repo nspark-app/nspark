@@ -1598,3 +1598,72 @@ func TestPluginWorkerKeepsIndependentPolicyCapabilities(t *testing.T) {
 		return state.Phase == Idle
 	})
 }
+
+// TestPluginWorkerFailedUpdateKeepsExistingVersion 验证更新包在预览前被拒绝时，
+// 已安装版本、记录与文件保持不变，符合“替换失败保留旧版”的验收要求。
+func TestPluginWorkerFailedUpdateKeepsExistingVersion(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+	oldVersion := record.Manifest.Version
+
+	// 同 ID、更高版本但 Host API 不兼容：Prepare 必须在预览前失败。
+	manifestJSON := fmt.Sprintf(`{
+  "format": "nspark-plugin",
+  "formatVersion": 1,
+  "target": "nspark",
+  "id": %q,
+  "name": "Worker Demo",
+  "version": "2.0.0",
+  "entry": "bundle.js",
+  "hostApiVersion": 2,
+  "runtime": {"nsgo": "0.5.0"}
+}`, testID)
+	incompatible := testPackageWithManifest(t, t.TempDir(), "update.nspp", manifestJSON)
+
+	revision := installer.Snapshot().Revision
+	if err := installer.Prepare(incompatible); err != nil {
+		t.Fatalf("Prepare(incompatible) error = %v", err)
+	}
+	state := waitForState(t, installer, "不兼容更新被拒绝", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if !state.Error || state.Preview != nil || len(state.Records) != 1 ||
+		state.Records[0].Manifest.Version != oldVersion {
+		t.Fatalf("失败更新改变了安装记录：%+v", state)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, storeDirname, record.Directory)); err != nil {
+		t.Fatalf("失败更新移除了旧版本文件：%v", err)
+	}
+}
+
+// testPackageWithManifest 使用指定清单生成 .nspp，供兼容性失败用例复用。
+func testPackageWithManifest(t *testing.T, dir, name, manifestJSON string) string {
+	t.Helper()
+	entries := []struct {
+		name string
+		data []byte
+	}{
+		{name: "manifest.json", data: []byte(manifestJSON)},
+		{name: "bundle.js", data: []byte("console.log('update');")},
+	}
+	var buffer bytes.Buffer
+	writer := stdzip.NewWriter(&buffer)
+	for _, entry := range entries {
+		header := &stdzip.FileHeader{Name: entry.name, Method: stdzip.Deflate}
+		file, err := writer.CreateHeader(header)
+		if err != nil {
+			t.Fatalf("CreateHeader(%q) error = %v", entry.name, err)
+		}
+		if _, err := file.Write(entry.data); err != nil {
+			t.Fatalf("write %q error = %v", entry.name, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close ZIP writer error = %v", err)
+	}
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, buffer.Bytes(), 0o644); err != nil {
+		t.Fatalf("WriteFile(%q) error = %v", name, err)
+	}
+	return path
+}

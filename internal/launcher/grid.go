@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"strings"
 
+	"github.com/ayangweb/nsgo-iconify/icons/lucide"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -103,7 +104,14 @@ func (s *state) layout() {
 
 // searchBar 构建紧凑搜索栏：左侧受控输入框，右侧可选的 NSpark 品牌标识。
 func (s *state) searchBar(colors palette) core.Node {
-	children := []core.Node{
+	children := make([]core.Node, 0, 4)
+	// 与 ZTools 一样，在搜索框左侧显示当前剪贴板内容（图片缩略图或文件名）。
+	if s.opts.ClipboardPreview != nil {
+		children = append(children, core.Dynamic(func(*core.Scope) core.Node {
+			return clipboardChip(s.opts.ClipboardPreview(), colors)
+		}))
+	}
+	children = append(children,
 		core.View{
 			TestID:  "launcher-query-region",
 			Desktop: core.DesktopViewProps{WindowDrag: core.WindowDragOff},
@@ -126,6 +134,11 @@ func (s *state) searchBar(colors palette) core.Node {
 				maximum := s.metrics.Get().width - 16
 				if s.opts.Brand != nil {
 					maximum -= brandSize + 8
+				}
+				if s.opts.ClipboardPreview != nil {
+					if preview := s.opts.ClipboardPreview(); preview != nil {
+						maximum -= clipboardChipWidth(preview)
+					}
 				}
 				return core.Style{Width: core.Pt(min(maximum, max(24, textWidth+16))), Height: core.Pt(searchBarHeight)}
 			},
@@ -176,7 +189,7 @@ func (s *state) searchBar(colors palette) core.Node {
 			})},
 		},
 		core.View{TestID: "launcher-drag-space", Style: core.Style{FlexGrow: 1, Height: core.Pct(100)}},
-	}
+	)
 
 	// 品牌位于搜索栏右侧；组合根提供回调时，它同时作为设置入口。
 	if s.opts.Brand != nil {
@@ -215,6 +228,63 @@ func (s *state) searchBar(colors palette) core.Node {
 		},
 		Children: children,
 	}
+}
+
+// clipboardChip 在搜索栏左侧展示剪贴板图片缩略图或首个文件名。
+func clipboardChip(preview *search.Input, colors palette) core.Node {
+	if preview == nil {
+		return nil
+	}
+	if len(preview.ImagePNG) > 0 {
+		return core.View{
+			TestID: "launcher-clipboard-image",
+			Style: core.Style{
+				Width: core.Pt(34), Height: core.Pt(34), CornerRadius: 6,
+				Overflow: core.Hidden, FlexShrink: core.NoShrink,
+			},
+			Children: []core.Node{core.Image{
+				Source: core.ImageSource{Data: preview.ImagePNG}, ResizeMode: core.Cover,
+				Style: core.Style{Width: core.Pt(34), Height: core.Pt(34)},
+			}},
+		}
+	}
+	if len(preview.Files) == 0 {
+		return nil
+	}
+	children := []core.Node{
+		core.Icon{SVG: lucide.File(), Style: core.Style{Width: core.Pt(15), Height: core.Pt(15), Color: colors.text, FlexShrink: core.NoShrink}},
+		core.Text{TestID: "launcher-clipboard-file-name", Content: preview.Files[0].Name, MaxLines: 1,
+			Style: core.Style{Color: colors.text, FontSize: 12, MaxWidth: core.Pt(150)}},
+	}
+	if len(preview.Files) > 1 {
+		children = append(children, core.Text{
+			TestID: "launcher-clipboard-file-count", Content: fmt.Sprintf("等 %d 个", len(preview.Files)),
+			Style: core.Style{Color: colors.subtle, FontSize: 11, FlexShrink: core.NoShrink},
+		})
+	}
+	return core.View{
+		TestID: "launcher-clipboard-file",
+		Style: core.Style{
+			Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+			Height: core.Pt(32), Padding: core.Symmetric(0, 8), CornerRadius: 6,
+			BorderWidth: 1, BorderColor: colors.border, FlexShrink: core.NoShrink,
+		},
+		Children: children,
+	}
+}
+
+// clipboardChipWidth 返回内容缩略图在搜索栏中预留的宽度。
+func clipboardChipWidth(preview *search.Input) core.Points {
+	if preview == nil {
+		return 0
+	}
+	if len(preview.ImagePNG) > 0 {
+		return 42
+	}
+	if len(preview.Files) > 0 {
+		return 210
+	}
+	return 0
 }
 
 // errorLine 展示打开失败提示；没有错误时不占布局空间。
@@ -286,7 +356,7 @@ func (s *state) results(cx *core.Scope) core.Node {
 	if idle {
 		title, label = "最近使用", "最近使用"
 		if s.opts.ContextEntries != nil && len(s.opts.ContextEntries()) > 0 {
-			title, label = "可用插件", "匹配剪贴板内容"
+			title, label = "最佳匹配", "匹配剪贴板内容"
 		}
 	}
 

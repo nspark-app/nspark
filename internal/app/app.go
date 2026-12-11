@@ -67,8 +67,9 @@ type Application struct {
 	// nil 时直接交给当前启动器运行器。
 	openPluginEntry func(search.Entry) error
 	// contextEntries 返回剪贴板内容匹配的入口；launcherShown 在窗口显示时刷新内容。
-	contextEntries func() []search.Entry
-	launcherShown  func()
+	contextEntries   func() []search.Entry
+	launcherShown    func()
+	clipboardPreview func() *search.Input
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -272,7 +273,13 @@ func (a *Application) launcherContent(
 				}
 				return a.contextEntries()
 			},
-			OnShown:       a.launcherShown,
+			OnShown: a.launcherShown,
+			ClipboardPreview: func() *search.Input {
+				if a.clipboardPreview == nil {
+					return nil
+				}
+				return a.clipboardPreview()
+			},
 			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,

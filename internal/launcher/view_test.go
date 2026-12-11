@@ -1374,7 +1374,7 @@ func TestViewShowsClipboardContextEntries(t *testing.T) {
 		Open:           func(entry search.Entry) error { opened <- entry; return nil },
 	})
 	app.WaitUntil(time.Second, func() bool { return shown > 0 })
-	requireSection(t, app, "可用插件")
+	requireSection(t, app, "最佳匹配")
 	app.Press(resultOptions + " " + `"识别截图"`)
 	select {
 	case entry := <-opened:
@@ -1383,5 +1383,28 @@ func TestViewShowsClipboardContextEntries(t *testing.T) {
 		}
 	case <-time.After(time.Second):
 		t.Fatal("剪贴板匹配入口没有打开")
+	}
+}
+
+// TestViewShowsClipboardPreviewChip 验证搜索栏左侧显示剪贴板图片缩略图与文件名。
+func TestViewShowsClipboardPreviewChip(t *testing.T) {
+	var preview *core.Signal[*search.Input]
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		preview = core.NewSignal(cx, &search.Input{ImagePNG: []byte{0x89, 0x50, 0x4E, 0x47}})
+		return launcher.View(cx, launcher.Options{Index: staticIndex(nil), ClipboardPreview: preview.Get})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, WindowTransparent: true,
+	}))
+	app.Find("id:launcher-clipboard-image")
+	if app.Find("id:launcher-query").Bounds().Origin.X == 0 {
+		t.Fatal("图片缩略图没有占据搜索栏左侧")
+	}
+
+	app.Post(func() {
+		preview.Set(&search.Input{Files: []search.InputFile{{Name: "report.pdf", Path: "C:/report.pdf"}}})
+	})
+	app.Settle()
+	if got := app.Find("id:launcher-clipboard-file-name").Text; got != "report.pdf" {
+		t.Fatalf("文件名 = %q", got)
 	}
 }

@@ -61,6 +61,8 @@ type Options struct {
 	// ContextEntries 返回剪贴板内容匹配的入口；空查询且非空时优先展示。
 	// 读取其中的信号可在内容变化时让结果区更新。
 	ContextEntries func() []search.Entry
+	// ClipboardPreview 返回当前剪贴板图片或文件，用于搜索栏内容缩略图。
+	ClipboardPreview func() *search.Input
 	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
 	OnShown func()
 }

@@ -86,6 +86,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		return nil
 	}
 	h.app.launcherShown = h.refreshClipboard
+	h.app.clipboardPreview = h.clipboardPreview
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,
@@ -490,4 +491,16 @@ func fileInfos(files []search.InputFile) []manifest.FileInfo {
 		infos[i] = manifest.FileInfo{Name: file.Name, IsDirectory: file.Directory}
 	}
 	return infos
+}
+
+// clipboardPreview 返回搜索栏展示所需的剪贴板图片或文件；无内容时为 nil。
+func (h *launcherHost) clipboardPreview() *search.Input {
+	if h == nil || h.clipboard == nil {
+		return nil
+	}
+	snapshot := h.clipboard.Get()
+	if snapshot == nil || (len(snapshot.ImagePNG) == 0 && len(snapshot.Files) == 0) {
+		return nil
+	}
+	return &search.Input{ImagePNG: snapshot.ImagePNG, Files: snapshot.Files}
 }

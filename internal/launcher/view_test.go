@@ -1408,3 +1408,25 @@ func TestViewShowsClipboardPreviewChip(t *testing.T) {
 		t.Fatalf("文件名 = %q", got)
 	}
 }
+
+// TestViewClipboardWithoutPluginsShowsEmptyHint 验证剪贴板有内容但没有匹配插件时
+// 显示明确提示，而不是回落到最近使用。
+func TestViewClipboardWithoutPluginsShowsEmptyHint(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		recent := core.NewSignalFunc(cx, []search.Entry{{ID: "recent-entry", Title: "最近使用项", Kind: search.Application}}, nil)
+		return launcher.View(cx, launcher.Options{
+			Index:           staticIndex(nil),
+			Recent:          recent,
+			ContextEntries:  func() []search.Entry { return nil },
+			ClipboardActive: func() bool { return true },
+		})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, WindowTransparent: true,
+	}))
+	if !app.Exists("id:launcher-clipboard-empty") {
+		t.Fatal("缺少剪贴板无匹配插件提示")
+	}
+	if app.Exists(`role:option "最近使用项"`) {
+		t.Fatal("剪贴板内容存在时仍回落到最近使用")
+	}
+}

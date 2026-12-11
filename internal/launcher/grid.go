@@ -339,6 +339,15 @@ func (s *state) results(cx *core.Scope) core.Node {
 	if len(visible) == 0 {
 		// 无历史时只显示搜索栏，不伪造最近记录。
 		if idle {
+			if s.opts.ClipboardActive != nil && s.opts.ClipboardActive() {
+				return core.View{
+					TestID: "launcher-clipboard-empty",
+					Style:  core.Style{Padding: core.Symmetric(16, 20)},
+					Children: []core.Node{
+						core.Text{Class: "text-sm text-zinc-500", Content: "没有可处理当前剪贴板内容的插件"},
+					},
+				}
+			}
 			return nil
 		}
 		return s.emptyState()

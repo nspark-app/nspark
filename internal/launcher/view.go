@@ -63,6 +63,9 @@ type Options struct {
 	ContextEntries func() []search.Entry
 	// ClipboardPreview 返回当前剪贴板图片或文件，用于搜索栏内容缩略图。
 	ClipboardPreview func() *search.Input
+	// ClipboardActive 报告剪贴板是否持有可匹配的图片或文件；为真时即使没有
+	// 匹配插件也不回落到最近使用。
+	ClipboardActive func() bool
 	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
 	OnShown func()
 }
@@ -515,6 +518,10 @@ func (s *state) matchItems() []search.Entry {
 				return entries
 			}
 			return search.NewIndex(entries).Match(query)
+		}
+		// 有内容但没有声明该类型的插件：保持粘贴态，不退回最近使用。
+		if strings.TrimSpace(query) == "" && s.opts.ClipboardActive != nil && s.opts.ClipboardActive() {
+			return nil
 		}
 	}
 	if strings.TrimSpace(query) == "" {

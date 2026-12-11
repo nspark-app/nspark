@@ -87,6 +87,13 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 	}
 	h.app.launcherShown = h.refreshClipboard
 	h.app.clipboardPreview = h.clipboardPreview
+	h.app.clipboardActive = func() bool {
+		if h.clipboard == nil {
+			return false
+		}
+		snapshot := h.clipboard.Get()
+		return snapshot != nil && (len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0)
+	}
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,

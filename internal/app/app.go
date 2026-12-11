@@ -70,6 +70,7 @@ type Application struct {
 	contextEntries   func() []search.Entry
 	launcherShown    func()
 	clipboardPreview func() *search.Input
+	clipboardActive  func() bool
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -279,6 +280,12 @@ func (a *Application) launcherContent(
 					return nil
 				}
 				return a.clipboardPreview()
+			},
+			ClipboardActive: func() bool {
+				if a.clipboardActive == nil {
+					return false
+				}
+				return a.clipboardActive()
 			},
 			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
 			Hide:          window.Hide,

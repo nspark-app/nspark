@@ -226,6 +226,73 @@ func TestPrepareValidUnsignedPackage(t *testing.T) {
 	}
 }
 
+func TestPrepareValidatesDeclaredProcessResources(t *testing.T) {
+	for _, test := range []struct {
+		name    string
+		entries []zipEntry
+		wantErr bool
+	}{
+		{
+			name: "valid executable and directory",
+			entries: []zipEntry{
+				{name: "tools/helper.exe", data: []byte("not executed")},
+				{name: "data/", mode: fs.ModeDir | 0o755},
+			},
+		},
+		{
+			name:    "missing executable",
+			entries: []zipEntry{{name: "data/", mode: fs.ModeDir | 0o755}},
+			wantErr: true,
+		},
+		{
+			name:    "missing working directory",
+			entries: []zipEntry{{name: "tools/helper.exe", data: []byte("not executed")}},
+			wantErr: true,
+		},
+		{
+			name: "executable is a directory",
+			entries: []zipEntry{
+				{name: "tools/helper.exe/", mode: fs.ModeDir | 0o755},
+				{name: "data/", mode: fs.ModeDir | 0o755},
+			},
+			wantErr: true,
+		},
+		{
+			name: "working directory is a file",
+			entries: []zipEntry{
+				{name: "tools/helper.exe", data: []byte("not executed")},
+				{name: "data", data: []byte("not a directory")},
+			},
+			wantErr: true,
+		},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			manifestData := strings.Replace(validManifest(), `"capabilities": ["clipboard.read"]`,
+				`"capabilities": ["clipboard.read"], "processes": [{"id":"helper","path":"tools/helper.exe","workingDirectory":"data"}]`, 1)
+			entries := []zipEntry{
+				{name: "manifest.json", data: []byte(manifestData)},
+				{name: "bundle.js", data: []byte("throw new Error('never run')")},
+				{name: "assets/icon.png", data: []byte("PNG")},
+			}
+			entries = append(entries, test.entries...)
+			filename := writePackage(t, t.TempDir(), "process.nspp", entries...)
+			prepared, err := Prepare(t.Context(), filename, t.TempDir(), testPolicy())
+			if test.wantErr {
+				if !errors.Is(err, ErrInvalidProcess) {
+					t.Fatalf("Prepare() error = %v, want ErrInvalidProcess", err)
+				}
+				return
+			}
+			if err != nil {
+				t.Fatalf("Prepare() error = %v", err)
+			}
+			if err := prepared.Close(); err != nil {
+				t.Errorf("Prepared.Close() error = %v", err)
+			}
+		})
+	}
+}
+
 func TestPrepareAcceptsUppercaseExtension(t *testing.T) {
 	t.Parallel()
 

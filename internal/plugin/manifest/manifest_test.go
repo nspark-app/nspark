@@ -506,23 +506,26 @@ func TestClone(t *testing.T) {
 	original := Manifest{
 		Keywords:     []string{"k1", "k2"},
 		Capabilities: []string{"c1", "c2"},
+		Processes:    []Process{{ID: "helper", Path: "tools/helper.exe"}},
 	}
 
 	clone := original.Clone()
 	clone.Keywords[0] = "changed"
 	clone.Capabilities[0] = "changed"
-	if original.Keywords[0] != "k1" || original.Capabilities[0] != "c1" {
+	clone.Processes[0].Path = "changed.exe"
+	if original.Keywords[0] != "k1" || original.Capabilities[0] != "c1" || original.Processes[0].Path != "tools/helper.exe" {
 		t.Fatalf("clone shares slices with original: %+v", original)
 	}
 
 	original.Keywords[1] = "changed-original"
 	original.Capabilities[1] = "changed-original"
-	if clone.Keywords[1] != "k2" || clone.Capabilities[1] != "c2" {
+	original.Processes[0].Path = "changed-original.exe"
+	if clone.Keywords[1] != "k2" || clone.Capabilities[1] != "c2" || clone.Processes[0].Path != "changed.exe" {
 		t.Fatalf("original shares slices with clone: %+v", clone)
 	}
 
 	empty := (Manifest{}).Clone()
-	if empty.Keywords != nil || empty.Capabilities != nil {
+	if empty.Keywords != nil || empty.Capabilities != nil || empty.Processes != nil {
 		t.Fatalf("zero value clone should keep nil slices: %+v", empty)
 	}
 }
@@ -561,6 +564,42 @@ func TestParseSingleton(t *testing.T) {
 				t.Fatalf("Singleton = %v，期望 %v", parsed.Singleton, tc.want)
 			}
 		})
+	}
+}
+
+func TestParseProcesses(t *testing.T) {
+	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "processes": [{"id":"indexer","path":"tools/indexer.exe","workingDirectory":"data"}],`, 1)
+	parsed, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse(processes) error = %v", err)
+	}
+	want := []Process{{ID: "indexer", Path: "tools/indexer.exe", WorkingDirectory: "data"}}
+	if !reflect.DeepEqual(parsed.Processes, want) {
+		t.Fatalf("processes = %+v, want %+v", parsed.Processes, want)
+	}
+
+	for _, process := range []Process{
+		{ID: "../indexer", Path: "tools/indexer.exe"},
+		{ID: "indexer", Path: "../indexer.exe"},
+		{ID: "indexer", Path: `C:\\indexer.exe`},
+		{ID: "indexer", Path: "tools/indexer.js"},
+		{ID: "indexer", Path: "tools/indexer.exe", WorkingDirectory: "../data"},
+	} {
+		manifestValue := parseValid(t, minimalManifestJSON)
+		manifestValue.Processes = []Process{process}
+		if err := parseManifest(t, manifestValue); err == nil {
+			t.Errorf("invalid process declaration accepted: %+v", process)
+		}
+	}
+
+	duplicate := parseValid(t, minimalManifestJSON)
+	duplicate.Processes = []Process{
+		{ID: "indexer", Path: "tools/one.exe"},
+		{ID: "indexer", Path: "tools/two.exe"},
+	}
+	if err := parseManifest(t, duplicate); err == nil {
+		t.Fatal("duplicate process IDs accepted")
 	}
 }
 

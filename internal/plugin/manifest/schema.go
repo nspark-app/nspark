@@ -58,6 +58,20 @@ func buildManifestSchema() *jsonschema.Schema {
 					AdditionalProperties: falseSchema(),
 				},
 			},
+			"processes": {
+				Type:     "array",
+				MaxItems: jsonschema.Ptr(maxProcesses),
+				Items: &jsonschema.Schema{
+					Type: "object",
+					Properties: map[string]*jsonschema.Schema{
+						"id":               boundedString(1, maxProcessIDLength),
+						"path":             boundedString(1, maxPathLength),
+						"workingDirectory": boundedString(0, maxPathLength),
+					},
+					Required:             []string{"id", "path"},
+					AdditionalProperties: falseSchema(),
+				},
+			},
 		},
 		Required:             []string{"format", "formatVersion", "target", "id", "name", "version", "entry", "hostApiVersion", "runtime"},
 		AdditionalProperties: falseSchema(),

@@ -81,6 +81,8 @@ var (
 	ErrInvalidEntry = errors.New("install: plugin entry is not a non-empty regular file")
 	// ErrMissingIcon 表示清单声明的图标不存在或不是普通文件。
 	ErrMissingIcon = errors.New("install: plugin icon is missing or not a regular file")
+	// ErrInvalidProcess 表示清单登记的辅助程序或工作目录不存在或不安全。
+	ErrInvalidProcess = errors.New("install: declared process is invalid")
 	// ErrCleanup 表示删除暂存子目录失败或拒绝删除非本事务目录。
 	ErrCleanup = errors.New("install: staging cleanup failed")
 )
@@ -357,6 +359,11 @@ func Prepare(ctx context.Context, filename, stagingParent string, policy Policy)
 	if err := verifyIcon(root, parsed.Icon); err != nil {
 		return nil, err
 	}
+	for _, process := range parsed.Processes {
+		if err := verifyProcess(root, process); err != nil {
+			return nil, stageError(StageValidation, err)
+		}
+	}
 	if err := checkContext(ctx, StageValidation); err != nil {
 		return nil, err
 	}
@@ -516,6 +523,93 @@ func verifyIcon(root *os.Root, icon string) error {
 	}
 	if !info.Mode().IsRegular() {
 		return stageError(StageValidation, fmt.Errorf("%w: %q", ErrMissingIcon, icon))
+	}
+
+	return nil
+}
+
+// verifyProcess 确认清单登记的辅助程序及工作目录均为暂存根内的普通对象。
+func verifyProcess(root *os.Root, process manifest.Process) error {
+	if err := verifyProcessPath(root, process.Path, false); err != nil {
+		return fmt.Errorf("install: process %q: %w", process.ID, err)
+	}
+	if process.WorkingDirectory != "" {
+		if err := verifyProcessPath(root, process.WorkingDirectory, true); err != nil {
+			return fmt.Errorf("install: process %q working directory: %w", process.ID, err)
+		}
+	}
+
+	return nil
+}
+
+// verifyProcessPath 检查路径的每一级父目录与最终对象，避免链接或重解析点
+// 把辅助程序路径带出插件版本目录。
+func verifyProcessPath(root *os.Root, logical string, directory bool) error {
+	local, err := localizeResource(logical)
+	if err != nil {
+		return fmt.Errorf("%w: invalid path: %w", ErrInvalidProcess, err)
+	}
+	parts := strings.Split(local, string(filepath.Separator))
+	accumulated := ""
+	for index, part := range parts {
+		if part == "" {
+			return fmt.Errorf("%w: invalid path", ErrInvalidProcess)
+		}
+		accumulated = filepath.Join(accumulated, part)
+		info, err := root.Lstat(accumulated)
+		if err != nil {
+			if errors.Is(err, fs.ErrNotExist) {
+				return fmt.Errorf("%w: path is missing", ErrInvalidProcess)
+			}
+			return fmt.Errorf("%w: inspect path: %w", ErrInvalidProcess, err)
+		}
+		if iconPathUnsafe(info) {
+			return fmt.Errorf("%w: path contains an unsafe entry", ErrInvalidProcess)
+		}
+		if index < len(parts)-1 && !info.IsDir() {
+			return fmt.Errorf("%w: path parent is not a directory", ErrInvalidProcess)
+		}
+		if index == len(parts)-1 {
+			if directory && !info.IsDir() {
+				return fmt.Errorf("%w: working directory is not a directory", ErrInvalidProcess)
+			}
+			if !directory && (!info.Mode().IsRegular() || info.Size() <= 0) {
+				return fmt.Errorf("%w: executable is not a non-empty regular file", ErrInvalidProcess)
+			}
+		}
+	}
+
+	return nil
+}
+
+// VerifyProcess 在启动辅助程序前复核版本根内的清单路径。
+//
+// 安装准备阶段已经执行同样检查；启动前再次复核用于覆盖运行期间文件被
+// 替换或链接化的情况，失败时不执行目标程序。
+func VerifyProcess(ctx context.Context, rootPath string, process manifest.Process) (retErr error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := checkContext(ctx, StageValidation); err != nil {
+		return err
+	}
+	if err := checkBundleRoot(ctx, rootPath); err != nil {
+		return err
+	}
+	root, err := os.OpenRoot(rootPath)
+	if err != nil {
+		return fmt.Errorf("install: open process root: %w", err)
+	}
+	defer func() {
+		if err := root.Close(); err != nil {
+			retErr = errors.Join(retErr, fmt.Errorf("install: close process root: %w", err))
+		}
+	}()
+	if err := verifyProcess(root, process); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 
 	return nil

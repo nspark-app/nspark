@@ -1332,6 +1332,8 @@ func pluginCapabilityLabel(name string) string {
 		return "写入文件"
 	case capability.WindowCreateManage:
 		return "创建和管理子窗口"
+	case capability.ProcessLaunch:
+		return "启动插件辅助程序"
 	default:
 		return name
 	}

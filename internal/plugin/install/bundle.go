@@ -51,6 +51,7 @@ type BundlePolicy struct {
 type Bundle struct {
 	Record catalog.Record
 	Source string
+	Root   string
 }
 
 // ReadBundle 从当前 Store 读取调用方明确选定的已启用版本，不执行任何内容。
@@ -94,7 +95,10 @@ func (s *Store) readBundle(ctx context.Context, id, expectedTransactionID string
 		if !utf8.Valid(data) {
 			return fmt.Errorf("%w: bundle is not valid utf-8", ErrInvalidEntry)
 		}
-		bundle = Bundle{Record: record.Clone(), Source: string(data)}
+		bundle = Bundle{
+			Record: record.Clone(), Source: string(data),
+			Root: filepath.Join(s.rootPath, filepath.FromSlash(record.Directory)),
+		}
 
 		return nil
 	})
@@ -219,6 +223,11 @@ func (s *Store) inspectInstalledVersion(ctx context.Context, record catalog.Reco
 		}
 		if err := file.Close(); err != nil {
 			return fmt.Errorf("install: close bundle icon: %w", err)
+		}
+	}
+	for _, process := range parsed.Processes {
+		if err := verifyProcess(versionRoot, process); err != nil {
+			return err
 		}
 	}
 	if err := inspect(versionRoot, record); err != nil {

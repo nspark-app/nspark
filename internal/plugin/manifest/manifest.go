@@ -58,6 +58,8 @@ const (
 	maxRegexLength      = 1024
 	maxExtensionLength  = 16
 	maxFilesCount       = 10000
+	maxProcesses        = 16
+	maxProcessIDLength  = 64
 )
 
 // extensionPattern 约定文件入口的扩展名：小写、无点，允许数字与少数连接符。
@@ -104,6 +106,18 @@ type Manifest struct {
 	// Entries 声明同一包内的多个功能入口；为空时整个插件作为一个入口。
 	// code 在包内唯一，宿主用它生成独立搜索结果。
 	Entries []Entry `json:"entries,omitempty"`
+	// Processes 声明允许宿主启动的包内辅助程序；未声明的程序不可启动。
+	Processes []Process `json:"processes,omitempty"`
+}
+
+// Process 描述一个可由 process.launch 请求启动的包内辅助程序。
+//
+// Path 和 WorkingDirectory 都是包内规范相对路径；WorkingDirectory 为空时
+// 使用当前插件版本目录。参数由运行时请求传入，不写入清单。
+type Process struct {
+	ID               string `json:"id"`
+	Path             string `json:"path"`
+	WorkingDirectory string `json:"workingDirectory,omitzero"`
 }
 
 // Entry 是插件包内的一个功能入口。
@@ -256,6 +270,9 @@ func Parse(data []byte) (Manifest, error) {
 	if len(m.Entries) == 0 {
 		m.Entries = nil
 	}
+	if len(m.Processes) == 0 {
+		m.Processes = nil
+	}
 
 	return m, nil
 }
@@ -268,6 +285,7 @@ func (m Manifest) Clone() Manifest {
 	m.Keywords = slices.Clone(m.Keywords)
 	m.Capabilities = slices.Clone(m.Capabilities)
 	m.Entries = slices.Clone(m.Entries)
+	m.Processes = slices.Clone(m.Processes)
 	for i := range m.Entries {
 		m.Entries[i].Keywords = slices.Clone(m.Entries[i].Keywords)
 		m.Entries[i].Extensions = slices.Clone(m.Entries[i].Extensions)
@@ -350,6 +368,53 @@ func validateSemantics(m Manifest) error {
 	}
 	if err := validateEntries(m.Entries); err != nil {
 		return err
+	}
+	if err := validateProcesses(m.Processes); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// validateProcesses 检查辅助程序登记项的唯一标识与包内路径。
+func validateProcesses(processes []Process) error {
+	if len(processes) > maxProcesses {
+		return &ParseError{Field: "processes", Err: fmt.Errorf("%w: more than %d processes", ErrInvalidManifest, maxProcesses)}
+	}
+	seen := make(map[string]struct{}, len(processes))
+	for index, process := range processes {
+		field := fmt.Sprintf("processes[%d]", index)
+		if !entryCodeRegexp.MatchString(process.ID) || utf8.RuneCountInString(process.ID) > maxProcessIDLength {
+			return &ParseError{Field: field + ".id", Err: fmt.Errorf("%w: invalid process id %q", ErrInvalidManifest, process.ID)}
+		}
+		if _, ok := seen[process.ID]; ok {
+			return &ParseError{Field: field + ".id", Err: fmt.Errorf("%w: duplicate process id %q", ErrInvalidManifest, process.ID)}
+		}
+		seen[process.ID] = struct{}{}
+		if err := validateProcessPath(process.Path, false); err != nil {
+			return &ParseError{Field: field + ".path", Err: err}
+		}
+		if process.WorkingDirectory != "" {
+			if err := validateProcessPath(process.WorkingDirectory, true); err != nil {
+				return &ParseError{Field: field + ".workingDirectory", Err: err}
+			}
+		}
+	}
+
+	return nil
+}
+
+// validateProcessPath 检查辅助程序相关路径是包内规范相对路径。
+func validateProcessPath(path string, directory bool) error {
+	if path == "" || (!directory && !strings.HasSuffix(strings.ToLower(path), ".exe")) {
+		return fmt.Errorf("%w: process path %q is invalid", ErrInvalidPath, path)
+	}
+	normalized, err := archive.NormalizePath(path)
+	if err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalidPath, err)
+	}
+	if normalized != path || (directory && strings.HasSuffix(path, "/")) {
+		return fmt.Errorf("%w: process path %q is not a canonical package path", ErrInvalidPath, path)
 	}
 
 	return nil

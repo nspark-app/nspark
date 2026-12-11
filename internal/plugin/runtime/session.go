@@ -168,6 +168,9 @@ type Session struct {
 	// windows 仅在普通会话具有 window.create/manage 能力时创建；动态搜索
 	// 隐藏会话不能创建宿主窗口。
 	windows *windowBridge
+	// processes 仅在普通会话具有 process.launch 能力时创建；动态搜索
+	// 隐藏会话不能启动辅助程序。
+	processes *processBridge
 }
 
 func (s *Session) detachFilesystemHost(host *core.Host) {
@@ -178,6 +181,16 @@ func (s *Session) detachFilesystemHost(host *core.Host) {
 	filesystem := s.filesystem
 	s.mu.Unlock()
 	filesystem.detach(host)
+}
+
+func (s *Session) detachProcessHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	processes := s.processes
+	s.mu.Unlock()
+	processes.detach(host)
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
@@ -239,6 +252,9 @@ func New(
 	}
 	if !options.DynamicSearch && slices.Contains(granted, capability.WindowCreateManage) {
 		s.windows = newWindowBridge(s.identity.InstanceID, s)
+	}
+	if !options.DynamicSearch && slices.Contains(granted, capability.ProcessLaunch) {
+		s.processes = newProcessBridge(life, bundle.Root, bundle.Record.Manifest.Processes)
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
@@ -422,7 +438,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = s.entryCapabilities
 	}
 	if dynamic == nil {
-		if s.filesystem != nil || s.windows != nil {
+		if s.filesystem != nil || s.windows != nil || s.processes != nil {
 			if sandbox.Host == nil {
 				sandbox.Host = core.NewHost()
 			}
@@ -440,6 +456,12 @@ func (s *Session) sandbox() tsx.Sandbox {
 		}
 		if s.windows != nil {
 			methods := s.windows.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
+		if s.processes != nil {
+			s.processes.attach(sandbox.Host)
+			methods := s.processes.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
@@ -507,6 +529,7 @@ func (s *Session) requestClose(reason error) {
 	dynamic := s.dynamicSearch
 	filesystem := s.filesystem
 	windows := s.windows
+	processes := s.processes
 	s.mu.Unlock()
 
 	bridge.close()
@@ -515,6 +538,7 @@ func (s *Session) requestClose(reason error) {
 	}
 	filesystem.close()
 	windows.close()
+	processes.close()
 	cause := diagnostic
 	if cause == nil {
 		cause = ErrClosed
@@ -567,7 +591,8 @@ func (s *Session) finish() {
 	dynamic := s.dynamicSearch
 	filesystem := s.filesystem
 	windows := s.windows
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem, s.windows = nil, nil, nil, nil, nil, nil, nil
+	processes := s.processes
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem, s.windows, s.processes = nil, nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
@@ -576,6 +601,7 @@ func (s *Session) finish() {
 	}
 	filesystem.close()
 	windows.close()
+	processes.close()
 	if stop != nil {
 		stop()
 	}

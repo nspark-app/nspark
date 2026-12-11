@@ -632,6 +632,36 @@ func TestStoreCommitRevalidatesManifest(t *testing.T) {
 	}
 }
 
+func TestStoreCommitRevalidatesDeclaredProcessResources(t *testing.T) {
+	t.Parallel()
+	store := openStore(t, t.TempDir())
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	})
+	manifestData := strings.Replace(validManifest(), `"capabilities": ["clipboard.read"]`,
+		`"capabilities": ["clipboard.read"], "processes": [{"id":"helper","path":"tools/helper.exe"}]`, 1)
+	filename := writePackage(t, t.TempDir(), "process.nspp",
+		zipEntry{name: "manifest.json", data: []byte(manifestData)},
+		zipEntry{name: "bundle.js", data: []byte("throw new Error('never run')")},
+		zipEntry{name: "assets/icon.png", data: []byte("PNG")},
+		zipEntry{name: "tools/helper.exe", data: []byte("not executed")},
+	)
+	prepared := mustPrepare(t, store, filename)
+	helperPath := filepath.Join(prepared.Directory(), "tools", "helper.exe")
+	if err := os.Remove(helperPath); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Commit(context.Background(), prepared, ""); !errors.Is(err, ErrInvalidProcess) {
+		t.Fatalf("Commit(missing helper) error = %v, want ErrInvalidProcess", err)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Errorf("Prepared.Close() error = %v", err)
+	}
+	assertPathMissing(t, filepath.Join(store.rootPath, storeTestID, currentFilename))
+}
+
 func TestStoreSnapshotIsolation(t *testing.T) {
 	t.Parallel()
 

@@ -1,0 +1,180 @@
+//go:build windows && integration
+
+package runtime
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+)
+
+const processChildMarker = "--nspark-process-child"
+
+const processShellArgument = "shell; & | characters remain one argument"
+
+// TestProcessChildHelper 仅由下方集成测试启动的自制副本调用。
+func TestProcessChildHelper(*testing.T) {
+	marker := slices.Index(os.Args, processChildMarker)
+	if marker < 0 {
+		return
+	}
+	if marker+1 >= len(os.Args) || os.Args[marker+1] != processShellArgument {
+		os.Exit(24)
+	}
+	workingDirectory, err := os.Getwd()
+	if err != nil || filepath.Base(workingDirectory) != "data" {
+		os.Exit(25)
+	}
+	os.Exit(23)
+}
+
+// TestProcessCloseChildHelper 仅用于验证 Session 关闭会终止自制辅助程序。
+func TestProcessCloseChildHelper(*testing.T) {
+	if slices.Contains(os.Args, "--nspark-process-sleep") {
+		time.Sleep(10 * time.Minute)
+	}
+}
+
+func processPluginSource(arguments []string) string {
+	encoded, _ := json.Marshal(arguments)
+	return fmt.Sprintf(`import { mount, signal, Text, host } from "nsgo";
+const output = signal("waiting");
+mount(() => <Text testID="process-result">{output()}</Text>);
+(async () => {
+  try {
+    const launched = await host.call("process.launch", {version: 1, processId: "helper", args: %s});
+    output.set(JSON.stringify({launched}));
+    const finished = await host.call("process.wait", {version: 1, processId: launched.processId, timeoutMs: 10000});
+    output.set(JSON.stringify({launched, finished}));
+  } catch (error) {
+    output.set(JSON.stringify({code: error.code, message: error.message}));
+  }
+})();`, encoded)
+}
+
+func processSessionFixture(t *testing.T, source string) (*install.Store, catalog.Record, string) {
+	t.Helper()
+	store, record, root := sessionFixture(t, compileSessionSource(t, source), func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.ProcessLaunch}
+		record.Manifest.Processes = []manifest.Process{{ID: "helper", Path: "tools/helper.exe", WorkingDirectory: "data"}}
+	})
+	helperPath := filepath.Join(root, filepath.FromSlash(record.Directory), "tools", "helper.exe")
+	if err := os.MkdirAll(filepath.Dir(helperPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, filepath.FromSlash(record.Directory), "data"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	currentExecutable, err := os.Executable()
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(currentExecutable)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(helperPath, data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	return store, record, root
+}
+
+func TestProcessHostLaunchesAndWaitsWithoutShell(t *testing.T) {
+	arguments := []string{
+		"-test.run=^TestProcessChildHelper$", "--", processChildMarker, processShellArgument,
+	}
+	store, record, _ := processSessionFixture(t, processPluginSource(arguments))
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(15*time.Second, func() bool {
+		return strings.Contains(app.Find("id:process-result").Text, `"finished"`)
+	})
+	var result struct {
+		Code     string `json:"code"`
+		Launched struct {
+			ProcessID string `json:"processId"`
+			PID       int    `json:"pid"`
+		} `json:"launched"`
+		Finished struct {
+			ProcessID string `json:"processId"`
+			Exited    bool   `json:"exited"`
+			ExitCode  int    `json:"exitCode"`
+		} `json:"finished"`
+	}
+	if err := json.Unmarshal([]byte(app.Find("id:process-result").Text), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Code != "" || result.Launched.PID <= 0 || !strings.HasPrefix(result.Launched.ProcessID, "proc_") {
+		t.Fatalf("process launch result = %+v", result)
+	}
+	if result.Finished.ProcessID != result.Launched.ProcessID || !result.Finished.Exited || result.Finished.ExitCode != 23 {
+		t.Fatalf("process wait result = %+v", result.Finished)
+	}
+}
+
+func TestProcessHostStopsChildOnSessionClose(t *testing.T) {
+	arguments := []string{"-test.run=^TestProcessCloseChildHelper$", "--", "--nspark-process-sleep"}
+	store, record, _ := processSessionFixture(t, processPluginSource(arguments))
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(10*time.Second, func() bool {
+		return strings.Contains(app.Find("id:process-result").Text, `"launched"`)
+	})
+	bridge := session.processes
+	bridge.mu.Lock()
+	var child *managedProcess
+	for _, process := range bridge.processes {
+		child = process
+		break
+	}
+	bridge.mu.Unlock()
+	if child == nil {
+		t.Fatal("launched child is not registered")
+	}
+
+	closed := make(chan struct{})
+	go func() {
+		session.Close()
+		close(closed)
+	}()
+	select {
+	case <-closed:
+	case <-time.After(5 * time.Second):
+		t.Fatal("Session.Close did not stop the helper")
+	}
+	app.WaitUntil(3*time.Second, func() bool { return sessionDone(session) })
+	waitSessionClosed(t, session)
+	select {
+	case <-child.done:
+	case <-time.After(time.Second):
+		t.Fatal("helper process was not reaped")
+	}
+	if child.cmd.ProcessState == nil || child.cmd.ProcessState.Success() {
+		t.Fatalf("helper remained running after Session close: %+v", child.cmd.ProcessState)
+	}
+}

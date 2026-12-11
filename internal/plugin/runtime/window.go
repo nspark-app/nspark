@@ -193,6 +193,7 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		windowScope.Cleanup(func() {
 			if b.session != nil {
 				b.session.detachFilesystemHost(childHost)
+				b.session.detachProcessHost(childHost)
 			}
 		})
 		return core.Catch{
@@ -439,6 +440,7 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	identity := s.identity
 	filesystem := s.filesystem
 	windows := s.windows
+	processes := s.processes
 	s.mu.Unlock()
 
 	var services pkg.Capabilities
@@ -455,6 +457,10 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	}
 	if windows != nil {
 		methods = append(methods, windows.methods()...)
+	}
+	if processes != nil {
+		processes.attach(host)
+		methods = append(methods, processes.methods()...)
 	}
 	if entryCode != "" || entryInput != nil {
 		host.Handle(EntryInfoMethod, func(call *core.HostCall) {

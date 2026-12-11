@@ -21,13 +21,19 @@ const bundleTestSource = `throw new Error("bundle reading must not execute code"
 
 // bundleFixture 只在隔离目录构造自制已提交记录，不读取真实用户插件。
 // enabled 是既有记录状态的夹具，不新增生产启用或授权入口。
-func bundleFixture(t *testing.T, enabled bool) (*Store, catalog.Record) {
+func bundleFixture(t *testing.T, enabled bool, change ...func(*catalog.Record)) (*Store, catalog.Record) {
 	t.Helper()
 	requireStorePlatform(t)
 
 	root := t.TempDir()
 	record := storeRecord(t, "1.0.0", storeTestTx, enabled)
+	if len(change) != 0 {
+		change[0](&record)
+	}
 	writeVersionTree(t, root, record)
+	if len(change) != 0 {
+		writeBundleFixtureManifest(t, root, record)
+	}
 	writeCurrentFile(t, root, record)
 	writeBundleFixtureFile(t, versionDir(root, record), record.Manifest.Entry, []byte(bundleTestSource))
 	store := openStore(t, root)
@@ -38,6 +44,20 @@ func bundleFixture(t *testing.T, enabled bool) (*Store, catalog.Record) {
 	})
 
 	return store, record
+}
+
+func TestReadBundleRevalidatesDeclaredProcessResources(t *testing.T) {
+	t.Parallel()
+	store, record := bundleFixture(t, true, func(record *catalog.Record) {
+		record.Manifest.Processes = []manifest.Process{{ID: "helper", Path: "tools/helper.exe"}}
+	})
+	if _, err := store.ReadBundle(t.Context(), record.Manifest.ID, record.TransactionID, bundleTestPolicy()); !errors.Is(err, ErrInvalidProcess) {
+		t.Fatalf("ReadBundle(missing helper) error = %v, want ErrInvalidProcess", err)
+	}
+	writeBundleFixtureFile(t, store.rootPath, record.Directory+"/tools/helper.exe", []byte("not executed"))
+	if _, err := store.ReadBundle(t.Context(), record.Manifest.ID, record.TransactionID, bundleTestPolicy()); err != nil {
+		t.Fatalf("ReadBundle(valid helper) error = %v", err)
+	}
 }
 
 // bundleTestPolicy 显式沿用小型测试宿主，不把生产默认策略带入读取函数。

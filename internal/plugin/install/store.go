@@ -710,6 +710,11 @@ func (s *Store) revalidatePrepared(prepared *Prepared) (manifest.Manifest, error
 			return manifest.Manifest{}, err
 		}
 	}
+	for _, process := range parsed.Processes {
+		if err := verifyProcess(stagingRoot, process); err != nil {
+			return manifest.Manifest{}, err
+		}
+	}
 
 	return parsed, nil
 }

@@ -15,6 +15,14 @@ import (
 // 关闭同一插件的运行会话；请求被拒绝时不会调用。回调可以安全调用本安装器
 // 的公开方法，但必须接受回调期间取消会让本次卸载作废。
 func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) error {
+	return p.UninstallWithData(expected, false, beforeSubmit)
+}
+
+// UninstallWithData 与 Uninstall 相同，但在卸载提交成功后按 deleteData 决定是否
+// 同时删除该插件的持久化数据。数据删除发生在卸载提交之后：卸载失败时不删数据，
+// 卸载已提交但数据删除失败时插件已移除、数据目录保留并可重试，绝不因删数据而
+// 回滚一个已经移除的插件。
+func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, beforeSubmit func()) error {
 	p.mu.Lock()
 	if p.closed || p.state.Phase == Closed {
 		p.mu.Unlock()
@@ -50,9 +58,10 @@ func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) erro
 	}
 
 	command := pluginWorkerCommand{
-		kind:     pluginWorkerCommandUninstall,
-		expected: expected.Clone(),
-		epoch:    p.cancelEpoch,
+		kind:       pluginWorkerCommandUninstall,
+		expected:   expected.Clone(),
+		deleteData: deleteData,
+		epoch:      p.cancelEpoch,
 	}
 	// 先在锁内预留单槽并发布开始状态；命令尚未发送，worker 无法先访问文件。
 	p.pending = true
@@ -120,15 +129,26 @@ func (p *Installer) Uninstall(expected catalog.Record, beforeSubmit func()) erro
 }
 
 // handleUninstall 复用单 worker 的操作 context，不创建安装会话或执行插件。
-func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record) {
+func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record, deleteData bool) {
 	// 接收时已立即标记忙碌；worker 登记 active context 后再发布操作开始快照。
 	p.publishState()
 	result, err := p.store.Uninstall(ctx, expected)
-	p.finishUninstalled(expected, result, err)
+	var dataErr error
+	// 数据删除只在卸载已提交后执行：卸载失败绝不动数据，避免“数据丢了、插件还在”。
+	if err == nil && result.Committed && deleteData {
+		dataErr = p.store.RemovePluginData(ctx, expected.Manifest.ID)
+	}
+	p.finishUninstalled(expected, result, err, deleteData, dataErr)
 }
 
 // finishUninstalled 按真实提交点合并结果；已提交时记录必须从展示快照移除。
-func (p *Installer) finishUninstalled(expected catalog.Record, result install.UninstallResult, err error) {
+func (p *Installer) finishUninstalled(
+	expected catalog.Record,
+	result install.UninstallResult,
+	err error,
+	deleteData bool,
+	dataErr error,
+) {
 	p.mu.Lock()
 	p.state.Phase = Idle
 	p.state.EnabledResult = nil
@@ -139,6 +159,9 @@ func (p *Installer) finishUninstalled(expected catalog.Record, result install.Un
 			return record.Manifest.ID == expected.Manifest.ID
 		})
 		p.state.Message = MessageUninstalled
+		if deleteData {
+			p.state.Message = MessageUninstalledDataCleared
+		}
 		p.state.Error = false
 	}
 	if err != nil {
@@ -151,6 +174,10 @@ func (p *Installer) finishUninstalled(expected catalog.Record, result install.Un
 		p.state.Error = isError
 		p.state.RecoveryRequired = p.state.RecoveryRequired || blocked
 		p.blocked = p.blocked || blocked
+	} else if dataErr != nil {
+		// 插件文件已移除但数据目录未删干净：不阻塞后续安装，仅如实提示可重试。
+		p.state.Message = MessageUninstallDataFailed
+		p.state.Error = true
 	}
 	// 完成结果和 Revision 必须在释放接收锁前一起捕获，不能让后续请求清空确认。
 	p.state.Revision++

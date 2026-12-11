@@ -270,6 +270,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			selectedID:    page.selectedID,
 			settingsOpen:  core.NewSignal(view, false),
 			uninstallOpen: core.NewSignal(view, false),
+			deleteData:    core.NewSignal(view, false),
 		}
 		market := &page.market
 		filter := page.pluginFilter

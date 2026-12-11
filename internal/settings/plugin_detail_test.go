@@ -45,6 +45,12 @@ type detailTestRequest struct {
 	enabled  bool
 }
 
+// detailTestUninstall 记录一次卸载请求及其“同时删除数据”选择。
+type detailTestUninstall struct {
+	record     catalog.Record
+	deleteData bool
+}
+
 // detailTestHarness 将请求与结果分开，证明 UI 不自行乐观更新状态。
 type detailTestHarness struct {
 	app        *nsgotest.App
@@ -52,7 +58,7 @@ type detailTestHarness struct {
 	state      *core.Signal[*installflow.State]
 	scope      *core.Scope
 	requests   chan detailTestRequest
-	uninstalls chan catalog.Record
+	uninstalls chan detailTestUninstall
 	opens      chan catalog.Record
 }
 
@@ -60,7 +66,7 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 	t.Helper()
 	h := &detailTestHarness{
 		requests:   make(chan detailTestRequest, 4),
-		uninstalls: make(chan catalog.Record, 4),
+		uninstalls: make(chan detailTestUninstall, 4),
 		opens:      make(chan catalog.Record, 4),
 	}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
@@ -77,8 +83,8 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 				Open: func(expected catalog.Record) {
 					h.opens <- expected.Clone()
 				},
-				Uninstall: func(expected catalog.Record) {
-					h.uninstalls <- expected.Clone()
+				Uninstall: func(expected catalog.Record, deleteData bool) {
+					h.uninstalls <- detailTestUninstall{record: expected.Clone(), deleteData: deleteData}
 				},
 			},
 		}))
@@ -284,10 +290,10 @@ func TestPluginDetailUninstallRequiresConfirmation(t *testing.T) {
 	h.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
 	select {
 	case request := <-h.uninstalls:
-		if !reflect.DeepEqual(request, record) {
-			t.Fatalf("uninstall request = %+v, want %+v", request, record)
+		if !reflect.DeepEqual(request.record, record) || request.deleteData {
+			t.Fatalf("uninstall request = %+v, want record without data deletion", request)
 		}
-		request.Manifest.Capabilities[0] = "changed-by-caller"
+		request.record.Manifest.Capabilities[0] = "changed-by-caller"
 	default:
 		t.Fatal("confirm did not submit uninstall")
 	}
@@ -301,6 +307,41 @@ func TestPluginDetailUninstallRequiresConfirmation(t *testing.T) {
 	}
 	h.surface.Find("id:plugin-list")
 	h.surface.Find("id:plugin-status >> text:" + installflow.MessageUninstalled)
+}
+
+// TestPluginDetailUninstallCanDeleteData 验证“同时删除插件数据”默认不勾选，
+// 勾选后卸载请求携带该选择；关闭确认框后下一次打开恢复默认保留。
+func TestPluginDetailUninstallCanDeleteData(t *testing.T) {
+	record := detailTestRecord(t, true)
+	h := startDetailTest(t, record)
+
+	h.surface.Press("id:plugin-detail-uninstall")
+	h.surface.WaitFor("id:plugin-uninstall-dialog", time.Second)
+	if h.surface.Find("id:plugin-uninstall-delete-data").Props.Checked {
+		t.Fatal("delete-data option must default to unchecked")
+	}
+	h.surface.Press("id:plugin-uninstall-delete-data")
+	if !h.surface.Find("id:plugin-uninstall-delete-data").Props.Checked {
+		t.Fatal("delete-data option did not toggle")
+	}
+	h.surface.Press("id:plugin-uninstall-confirm")
+	h.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
+	select {
+	case request := <-h.uninstalls:
+		if !request.deleteData || !reflect.DeepEqual(request.record, record) {
+			t.Fatalf("uninstall request = %+v, want record with data deletion", request)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("confirm did not submit uninstall")
+	}
+
+	// 再次打开确认框必须回到未勾选，不能沿用上一次的删除选择。
+	h.surface.Press("id:plugin-detail-uninstall")
+	h.surface.WaitFor("id:plugin-uninstall-dialog", time.Second)
+	if h.surface.Find("id:plugin-uninstall-delete-data").Props.Checked {
+		t.Fatal("delete-data option leaked into the next uninstall")
+	}
+	h.surface.Press("id:plugin-uninstall-cancel")
 }
 
 // TestPluginDetailMaterialKeepsPopoverAndConfirmation 验证详情不再用实色整页遮住材质，
@@ -320,7 +361,7 @@ func TestPluginDetailMaterialKeepsPopoverAndConfirmation(t *testing.T) {
 					return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
 				},
 				SetEnabled: func(catalog.Record, bool) {},
-				Uninstall:  func(catalog.Record) { uninstalled++ },
+				Uninstall:  func(catalog.Record, bool) { uninstalled++ },
 				Cancel:     func() { canceled++ },
 			},
 		}))

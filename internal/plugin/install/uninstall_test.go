@@ -357,6 +357,71 @@ func TestStoreRecoverPreservesUnknownStaging(t *testing.T) {
 	}
 }
 
+// TestStoreRemovePluginDataOnlyRemovesTarget 验证按插件 ID 删除数据只影响该插件，
+// 不动其他插件数据、无关文件，也不改变已安装记录的 Catalog。
+func TestStoreRemovePluginDataOnlyRemovesTarget(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	id := record.Manifest.ID
+
+	target := filepath.Join(root, "plugin-data", id, "notes.txt")
+	other := filepath.Join(root, "plugin-data", "dev.example.other", "keep.txt")
+	for _, path := range []string{target, other} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("data"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	unrelated := filepath.Join(root, "unrelated.txt")
+	if err := os.WriteFile(unrelated, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := store.RemovePluginData(t.Context(), id); err != nil {
+		t.Fatalf("RemovePluginData() error = %v", err)
+	}
+	requirePathMissing(t, filepath.Join(root, "plugin-data", id))
+	if data, err := os.ReadFile(other); err != nil || string(data) != "data" {
+		t.Fatalf("other plugin data changed: %q, %v", data, err)
+	}
+	if data, err := os.ReadFile(unrelated); err != nil || string(data) != "keep" {
+		t.Fatalf("unrelated root file changed: %q, %v", data, err)
+	}
+	if len(store.Snapshot()) != 1 {
+		t.Fatalf("removing data changed the catalog: %+v", store.Snapshot())
+	}
+
+	// 再次删除同一插件数据应视为成功；没有数据目录也必须是成功的无操作。
+	if err := store.RemovePluginData(t.Context(), id); err != nil {
+		t.Fatalf("second RemovePluginData() error = %v", err)
+	}
+}
+
+// TestStoreRemovePluginDataRejectsUnsafeID 验证非法或可逃逸的插件 ID 不会删除任何内容。
+func TestStoreRemovePluginDataRejectsUnsafeID(t *testing.T) {
+	t.Parallel()
+	store, _, root := uninstallFixture(t)
+
+	sentinel := filepath.Join(root, "plugin-data", "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(sentinel), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(sentinel, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	for _, id := range []string{"", "Dev.Example", "../escape", "dev.example.other/../x", "a"} {
+		if err := store.RemovePluginData(t.Context(), id); !errors.Is(err, ErrInvalidMetadata) {
+			t.Fatalf("RemovePluginData(%q) error = %v, want ErrInvalidMetadata", id, err)
+		}
+	}
+	if data, err := os.ReadFile(sentinel); err != nil || string(data) != "keep" {
+		t.Fatalf("unsafe id changed plugin data: %q, %v", data, err)
+	}
+}
+
 // TestStoreUninstallCanceledBeforeCommit 验证预取消不会改动安装。
 func TestStoreUninstallCanceledBeforeCommit(t *testing.T) {
 	t.Parallel()

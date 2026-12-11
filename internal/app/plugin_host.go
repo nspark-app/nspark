@@ -88,10 +88,10 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					notice.Set(pluginMessageOpenFailed)
 				}
 			},
-			Uninstall: func(expected catalog.Record) {
+			Uninstall: func(expected catalog.Record, deleteData bool) {
 				// 只在安装器确认可受理后关闭会话，避免被拒绝的请求无故结束插件；
 				// 回调先于 worker 读取文件，保证移除已安装目录前会话已结束。
-				err := installer.Uninstall(expected.Clone(), func() {
+				err := installer.UninstallWithData(expected.Clone(), deleteData, func() {
 					if closePlugin != nil {
 						closePlugin(expected.Manifest.ID)
 					}

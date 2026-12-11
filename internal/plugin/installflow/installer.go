@@ -35,7 +35,9 @@ type pluginWorkerCommand struct {
 	filename string
 	expected catalog.Record
 	enabled  bool
-	epoch    uint64
+	// deleteData 表示卸载成功后同时删除 plugin-data/<id>；默认 false 保留数据。
+	deleteData bool
+	epoch      uint64
 	// 市场安装的期望身份；为空表示本地导入，不核对目录条目。
 	expectedID      string
 	expectedVersion string
@@ -689,7 +691,7 @@ func (p *Installer) handleCommand(command pluginWorkerCommand, timer *pluginWork
 	case pluginWorkerCommandSetEnabled:
 		p.handleSetEnabled(ctx, command.expected, command.enabled)
 	case pluginWorkerCommandUninstall:
-		p.handleUninstall(ctx, command.expected)
+		p.handleUninstall(ctx, command.expected, command.deleteData)
 	}
 }
 

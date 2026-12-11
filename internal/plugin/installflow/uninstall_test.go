@@ -18,7 +18,7 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	t.Parallel()
 	installer, dataDir, record := newEnabledInstaller(t)
 
-	dataFile := filepath.Join(dataDir, "plugin-data", record.Manifest.ID, "kept.txt")
+	dataFile := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID, "kept.txt")
 	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
 		t.Fatal(err)
 	}
@@ -46,6 +46,67 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	}
 	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "保留" {
 		t.Fatalf("插件数据被修改：%q, %v", data, err)
+	}
+}
+
+// TestPluginWorkerUninstallWithDataRemovesData 验证显式选择删除数据时，卸载提交后
+// 同时清理该插件的 plugin-data 目录并给出准确完成文案。
+func TestPluginWorkerUninstallWithDataRemovesData(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+
+	// 持久化数据位于安装根（dataDir/plugins）下的 plugin-data/<id>。
+	dataDirPath := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID)
+	dataFile := filepath.Join(dataDirPath, "gone.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("删除"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	revision := installer.Snapshot().Revision
+	if err := installer.UninstallWithData(record, true, nil); err != nil {
+		t.Fatalf("UninstallWithData() error = %v", err)
+	}
+	state := waitForState(t, installer, "卸载并删除数据", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if state.Error || state.RecoveryRequired || state.Message != MessageUninstalledDataCleared ||
+		len(state.Records) != 0 {
+		t.Fatalf("卸载并删除数据状态不符：%+v", state)
+	}
+	if _, err := os.Lstat(dataDirPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("插件数据目录仍存在或检查失败：%v", err)
+	}
+}
+
+// TestPluginWorkerUninstallWithDataKeepsDataWhenUninstallFails 验证卸载冲突时
+// 即使请求了删除数据也不能触碰数据目录。
+func TestPluginWorkerUninstallWithDataKeepsDataWhenUninstallFails(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+
+	dataDirPath := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID)
+	dataFile := filepath.Join(dataDirPath, "kept.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("保留"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	stale := record.Clone()
+	stale.Enabled = !stale.Enabled
+	revision := installer.Snapshot().Revision
+	if err := installer.UninstallWithData(stale, true, nil); err != nil {
+		t.Fatalf("UninstallWithData(stale) error = %v", err)
+	}
+	waitForState(t, installer, "卸载冲突", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "保留" {
+		t.Fatalf("卸载失败时插件数据被删除：%q, %v", data, err)
 	}
 }
 

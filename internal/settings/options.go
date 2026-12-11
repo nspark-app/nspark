@@ -93,8 +93,9 @@ type InstallViewOptions struct {
 	SetEnabled func(catalog.Record, bool)
 	// Open 只传递用户明确打开的已启用记录；宿主负责建立内嵌运行会话。
 	Open func(catalog.Record)
-	// Uninstall 只传递用户确认的完整记录；宿主先结束该插件会话，后台再移除文件。
-	Uninstall func(catalog.Record)
+	// Uninstall 只传递用户确认的完整记录与是否同时删除插件数据；宿主先结束该
+	// 插件会话，后台再移除文件，并在删除数据时于卸载提交后清理 plugin-data。
+	Uninstall func(catalog.Record, bool)
 }
 
 // MarketState 是官方插件市场页的只读展示快照。

@@ -15,17 +15,22 @@ type pluginDetailState struct {
 	selectedID    *core.Signal[string]
 	settingsOpen  *core.Signal[bool]
 	uninstallOpen *core.Signal[bool]
+	// deleteData 记录卸载确认框里“同时删除插件数据”的选择；关闭弹层即复位，
+	// 避免上一次的选择泄漏到下一次卸载。
+	deleteData *core.Signal[bool]
 }
 
 func (s *pluginDetailState) open(id string) {
 	s.settingsOpen.Set(false)
 	s.uninstallOpen.Set(false)
+	s.deleteData.Set(false)
 	s.selectedID.Set(id)
 }
 
 func (s *pluginDetailState) close() {
 	s.settingsOpen.Set(false)
 	s.uninstallOpen.Set(false)
+	s.deleteData.Set(false)
 	s.selectedID.Set("")
 }
 
@@ -226,6 +231,8 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
 				detail.uninstallOpen.Set(false)
+				// 关闭确认框即复位删除选择，下一次打开默认回到“保留数据”。
+				detail.deleteData.Set(false)
 			}
 		},
 		TestID:                   "plugin-uninstall-dialog",
@@ -261,8 +268,19 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 				Style:   core.Style{Color: colors.subtle, FontSize: 13},
 			},
 			core.Text{
-				Content: "本轮没有删除插件数据的选项；卸载后重新安装不会恢复已移除的插件文件。",
+				Content: "插件数据默认保留，便于之后重新安装；只有勾选下方选项才会连同数据一起删除，且无法恢复。",
 				Style:   core.Style{Color: colors.subtle, FontSize: 13},
+			},
+			base.Checkbox{
+				TestID: "plugin-uninstall-delete-data", Label: "同时删除插件数据",
+				Checked:   func() bool { return detail.deleteData.Get() },
+				OnChange:  func(checked bool) { detail.deleteData.Set(checked) },
+				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
+				Indicator: core.Text{Content: "✓", Style: core.Style{Color: colors.text, FontSize: 12}},
+				Children: []core.Node{core.Text{
+					Content: "同时删除插件数据（无法恢复）",
+					Style:   core.Style{Color: colors.danger, FontSize: 13},
+				}},
 			},
 			core.View{
 				Style: core.Style{
@@ -287,10 +305,13 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 						TestID: "plugin-uninstall-confirm",
 						Style:  pluginSettingsDangerButtonStyle(colors),
 						OnPress: func(core.PressEvent) {
-							// 真实确认按钮才关闭弹层并提交用户看到的完整记录。
+							// 真实确认按钮才关闭弹层并提交用户看到的完整记录与数据删除选择。
+							deleteData := detail.deleteData.Get()
+							// 读完即复位，确保下一次打开确认框默认保留数据。
+							detail.deleteData.Set(false)
 							detail.uninstallOpen.Set(false)
 							if plugins.Uninstall != nil {
-								plugins.Uninstall(record.Clone())
+								plugins.Uninstall(record.Clone(), deleteData)
 							}
 						},
 						Children: []core.Node{core.Text{Content: "确认卸载"}},

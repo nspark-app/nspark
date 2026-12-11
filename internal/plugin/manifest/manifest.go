@@ -281,6 +281,13 @@ func validateSemantics(m Manifest) error {
 	return nil
 }
 
+// ValidID 报告 id 是否满足插件 ID 形态且可安全映射为安装目录名。
+//
+// 供宿主在按插件 ID 推导数据目录等路径前复用同一校验，避免另行猜测规则。
+func ValidID(id string) bool {
+	return validateID(id) == nil
+}
+
 // validateID 检查插件 ID 形态，并确认其可安全映射为 Windows 安装目录。
 func validateID(id string) error {
 	if len(id) < minIDLength || len(id) > maxIDLength || !idRegexp.MatchString(id) {

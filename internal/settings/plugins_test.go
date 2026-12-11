@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -113,6 +114,56 @@ func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
 				t.Fatalf("pluginPreviewCapabilitiesLabel() = %q，期望 %q", got, tc.want)
 			}
 		})
+	}
+}
+
+// TestPluginAddedCapabilities 确认只在更新时列出待装版本新增的能力。
+func TestPluginAddedCapabilities(t *testing.T) {
+	cases := []struct {
+		name    string
+		current []string
+		next    []string
+		want    []string
+	}{
+		{name: "无新增", current: []string{"clipboard.read"}, next: []string{"clipboard.read"}},
+		{name: "新增一项", current: []string{"clipboard.read"}, next: []string{"clipboard.read", "network"}, want: []string{"network"}},
+		{name: "移除不算新增", current: []string{"clipboard.read", "network"}, next: []string{"clipboard.read"}},
+		{name: "忽略空白与重复", current: nil, next: []string{" network", "", "network", "network "}, want: []string{"network"}},
+		{name: "首次安装全部算新增", current: nil, next: []string{"clipboard.read"}, want: []string{"clipboard.read"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pluginAddedCapabilities(tc.current, tc.next)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("pluginAddedCapabilities() = %v，期望 %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginPreviewInfoShowsAddedCapabilities 验证更新预览同时展示当前能力与新增能力。
+func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return pluginPreviewInfoCard(settingsColorsFor(false), install.Preview{
+			Manifest: manifest.Manifest{
+				ID: "dev.example.update", Version: "2.0.0",
+				Capabilities: []string{"clipboard.read", "network"},
+			},
+			Current: &catalog.Record{Manifest: manifest.Manifest{
+				ID: "dev.example.update", Version: "1.0.0",
+				Capabilities: []string{"clipboard.read"},
+			}},
+		})
+	}, testDesktopEnvironment())
+
+	if got := app.Find("id:plugin-preview-current-version").Text; got != "1.0.0" {
+		t.Fatalf("当前版本 = %q", got)
+	}
+	if got := app.Find("id:plugin-preview-current-capabilities").Text; got != "clipboard.read" {
+		t.Fatalf("当前能力 = %q", got)
+	}
+	if got := app.Find("id:plugin-preview-added-capabilities").Text; got != "network" {
+		t.Fatalf("新增能力 = %q", got)
 	}
 }
 

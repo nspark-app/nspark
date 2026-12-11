@@ -1060,6 +1060,28 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 	if preview.Current != nil {
 		currentVersion = preview.Current.Manifest.Version
 	}
+	rows := []core.Node{
+		pluginPreviewInfoRow(colors, "插件 ID", preview.Manifest.ID, "plugin-preview-id"),
+		pluginPreviewInfoRow(colors, "当前版本", currentVersion, "plugin-preview-current-version"),
+		pluginPreviewInfoRow(colors, "待装版本", preview.Manifest.Version, "plugin-preview-version"),
+		pluginPreviewInfoRow(colors, "来源", pluginPreviewSourceLabel(preview.Source), "plugin-preview-source"),
+	}
+	if preview.Current != nil {
+		current := preview.Current.Manifest
+		rows = append(rows, pluginPreviewInfoRow(colors, "当前能力",
+			pluginPreviewCapabilitiesLabel(current.Capabilities), "plugin-preview-current-capabilities"))
+		if added := pluginAddedCapabilities(current.Capabilities, preview.Manifest.Capabilities); len(added) > 0 {
+			rows = append(rows, pluginPreviewInfoRow(colors, "新增能力",
+				pluginPreviewCapabilitiesLabel(added), "plugin-preview-added-capabilities"))
+		}
+	}
+	rows = append(rows,
+		pluginPreviewInfoRow(colors, "能力", pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"),
+		core.Text{
+			Content: "声明能力不代表已授权；本轮不会授予任何能力。",
+			Style:   core.Style{Color: colors.subtle, FontSize: 12},
+		},
+	)
 
 	return core.View{
 		TestID: "plugin-preview-info",
@@ -1079,17 +1101,7 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 			BorderColor:  colors.border,
 			CornerRadius: 6,
 		},
-		Children: []core.Node{
-			pluginPreviewInfoRow(colors, "插件 ID", preview.Manifest.ID, "plugin-preview-id"),
-			pluginPreviewInfoRow(colors, "当前版本", currentVersion, "plugin-preview-current-version"),
-			pluginPreviewInfoRow(colors, "待装版本", preview.Manifest.Version, "plugin-preview-version"),
-			pluginPreviewInfoRow(colors, "来源", pluginPreviewSourceLabel(preview.Source), "plugin-preview-source"),
-			pluginPreviewInfoRow(colors, "能力", pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"),
-			core.Text{
-				Content: "声明能力不代表已授权；本轮不会授予任何能力。",
-				Style:   core.Style{Color: colors.subtle, FontSize: 12},
-			},
-		},
+		Children: rows,
 	}
 }
 
@@ -1317,6 +1329,31 @@ func pluginPreviewCapabilitiesLabel(capabilities []string) string {
 	}
 
 	return strings.Join(cleaned, "、")
+}
+
+// pluginAddedCapabilities 返回待装版本新增、当前版本未声明的能力，
+// 保留待装清单顺序并忽略空白项；用于更新前提示需要重新确认的权限。
+func pluginAddedCapabilities(current, next []string) []string {
+	existing := make(map[string]struct{}, len(current))
+	for _, capability := range current {
+		if value := strings.TrimSpace(capability); value != "" {
+			existing[value] = struct{}{}
+		}
+	}
+	added := make([]string, 0, len(next))
+	for _, capability := range next {
+		value := strings.TrimSpace(capability)
+		if value == "" {
+			continue
+		}
+		if _, ok := existing[value]; ok {
+			continue
+		}
+		existing[value] = struct{}{}
+		added = append(added, value)
+	}
+
+	return added
 }
 
 // pluginPreviewDisplayName 返回展示名称；清单没有名称时退回技术 ID。

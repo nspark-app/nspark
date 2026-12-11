@@ -28,6 +28,8 @@ const (
 	// Version 是宿主版本，与 cmd/nspark/nsgo.yaml 的 version 保持一致。
 	Version       = "0.1.0"
 	appSettingsID = "nspark:settings"
+	appPluginsID  = "nspark:plugins"
+	appMarketID   = "nspark:market"
 
 	panelModeLauncher = "launcher"
 	panelModeSettings = "settings"
@@ -55,6 +57,9 @@ type Application struct {
 	pluginLookup   func(string) (catalog.Record, bool)
 	// automaticUpdateCheck 由正式组合根启用；测试默认关闭，避免访问真实目录网络。
 	automaticUpdateCheck bool
+	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
+	// 仅“NSpark 设置”入口可用。
+	openSettingsSection func(string)
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -77,10 +82,20 @@ func New(settings []search.Entry, loadApplications func(context.Context) ([]sear
 
 	return &Application{
 		// 宿主保留自己的稳定入口，且不共享调用方的可变切片。
-		settings: mergeEntries([]search.Entry{{
-			ID: appSettingsID, Title: settingsview.Title, Kind: search.HostSetting,
-			Keywords: []string{"应用设置", "通用设置", "主题", "外观", "preferences"},
-		}}, settings),
+		settings: mergeEntries([]search.Entry{
+			{
+				ID: appSettingsID, Title: settingsview.Title, Kind: search.HostSetting,
+				Keywords: []string{"应用设置", "通用设置", "主题", "外观", "preferences"},
+			},
+			{
+				ID: appPluginsID, Title: "插件管理", Kind: search.HostSetting,
+				Keywords: []string{"已安装插件", "插件列表"},
+			},
+			{
+				ID: appMarketID, Title: "插件市场", Kind: search.HostSetting,
+				Keywords: []string{"插件目录", "发现插件", "github"},
+			},
+		}, settings),
 		loadApplications: loadApplications,
 		loadIcons:        loadIcons,
 		open:             open,
@@ -149,6 +164,11 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			}
 			return host.lastPluginError.Get()
 		},
+	}
+	// 搜索入口按目标分组打开同一唯一设置实例，避免只落到默认页。
+	a.openSettingsSection = func(section string) {
+		settings.Section.Set(section)
+		host.showSettings()
 	}
 	// 首次启动器必须拿到已完成热键、登录项与恢复期接线的选项副本。
 	host.settings = settings
@@ -237,13 +257,24 @@ func (a *Application) launcherContent(
 					return runner.Open(entry)
 				}
 				if entry.Kind == search.HostSetting {
-					if entry.ID != appSettingsID {
+					switch entry.ID {
+					case appSettingsID:
+						if openSettings == nil {
+							return errors.New("app: settings panel is unavailable")
+						}
+						openSettings()
+					case appPluginsID, appMarketID:
+						if a.openSettingsSection == nil {
+							return errors.New("app: settings sections are unavailable")
+						}
+						section := settingsview.SectionPlugins
+						if entry.ID == appMarketID {
+							section = settingsview.SectionMarket
+						}
+						a.openSettingsSection(section)
+					default:
 						return errors.New("app: unknown host setting")
 					}
-					if openSettings == nil {
-						return errors.New("app: settings panel is unavailable")
-					}
-					openSettings()
 					return nil
 				}
 				if a.open == nil {

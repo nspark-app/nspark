@@ -514,6 +514,33 @@ func TestLauncherOpensHostSettings(t *testing.T) {
 	panel.Find(result)
 }
 
+// TestLauncherOpensHostSettingsSections 验证插件管理与插件市场可分别搜索，
+// 并直接打开对应设置分组而不是默认页。
+func TestLauncherOpensHostSettingsSections(t *testing.T) {
+	const query = "id:launcher-query"
+	host := New(nil, noApplications, nil, func(search.Entry) error { return nil }, nil)
+	a := nsgotest.StartApp(t, func(cx *core.Scope) {
+		host.start(t.Context(), cx)
+	}, testDesktopEnvironment())
+	panel := launcherPanel(t, a)
+
+	for _, stage := range []struct {
+		term, result, want string
+	}{
+		{term: "插件管理", result: `role:option "插件管理"`, want: "id:plugin-unavailable"},
+		{term: "插件市场", result: `role:option "插件市场"`, want: "id:plugin-market"},
+	} {
+		panel.Clear(query)
+		panel.Type(query, stage.term)
+		settleLauncherSearch(a)
+		panel.Find(stage.result)
+		panel.Key("Enter")
+		panel.Find(stage.want)
+		panel.Press("id:panel-content-back")
+		panel.Find("id:launcher-query")
+	}
+}
+
 func TestApplicationsSearchableBeforeIconsLoad(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("此用例在无头模式控制图标加载的完成时机")

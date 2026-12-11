@@ -63,6 +63,9 @@ func runPreviewWith(
 		return exitFailure
 	}
 
+	// 预览日志同时写入 stderr 与项目内 .nsgo/preview.log，供 `nspark-dev logs` 查看。
+	logWriter, closeLog := previewLogWriter(opts.directory, stderr)
+	defer closeLog()
 	err = run(ctx, pluginpreview.Options{
 		Directory: opts.directory,
 		Source:    opts.source,
@@ -70,7 +73,7 @@ func runPreviewWith(
 		Height:    core.Points(opts.height),
 		Theme:     opts.theme,
 		Material:  opts.material,
-		Logger:    log.New(stderr, "nspark-dev preview: ", 0),
+		Logger:    log.New(logWriter, "nspark-dev preview: ", 0),
 	})
 	if err != nil {
 		// Ctrl+C 是预览的正常结束方式。

@@ -46,6 +46,8 @@ func run(ctx context.Context, args []string, stdout, stderr io.Writer) int {
 		return runPack(ctx, args[1:], stdout, stderr)
 	case "preview":
 		return runPreview(ctx, args[1:], stdout, stderr)
+	case "logs":
+		return runLogs(ctx, args[1:], stdout, stderr)
 	case "types":
 		return runTypes(ctx, args[1:], stdout, stderr)
 	case "check":
@@ -73,6 +75,7 @@ func printRootUsage(w io.Writer) {
   create         创建最小 NSpark 插件项目，默认不申请能力
   pack           编译 TSX 项目并打包为 .nspp，不执行、不联网
   preview        编译项目并打开独立热预览窗，不安装、不改版本
+  logs           读取 preview 写入 .nsgo/preview.log 的末尾日志
   types          生成 TSX 类型声明与 tsconfig.json，供编辑器使用
   check          校验本地 .nspp 插件包，不安装、不执行、不联网
   test-install   在隔离临时目录演练安装和可选更新，不执行、不联网

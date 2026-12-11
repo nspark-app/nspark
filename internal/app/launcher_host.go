@@ -65,7 +65,7 @@ type launcherHost struct {
 }
 
 // launcherClipboard 是启动器用于内容匹配的剪贴板快照。
-// 图片或文件存在时优先于文本；Text 只用于 over 入口匹配和搜索栏文字预览。
+// 图片或文件存在时优先于文本；Text 用于 over/regex 入口匹配和搜索栏文字预览。
 type launcherClipboard struct {
 	Text     string
 	ImagePNG []byte
@@ -93,6 +93,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		}
 		return nil
 	}
+	h.app.queryEntries = h.queryEntries
 	h.app.launcherShown = h.refreshClipboard
 	h.app.clipboardPreview = h.clipboardPreview
 	h.app.clipboardActive = func() bool {
@@ -604,7 +605,8 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 			}
 			if !feature.MatchesImage(len(snapshot.ImagePNG) > 0) &&
 				!feature.MatchesFiles(fileInfos(snapshot.Files)) &&
-				!feature.MatchesText(snapshot.Text) {
+				!feature.MatchesText(snapshot.Text) &&
+				!feature.MatchesRegex(snapshot.Text) {
 				continue
 			}
 			keywords := slices.Clone(feature.Keywords)
@@ -625,6 +627,50 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 		}
 	}
 	h.contextEntries.Set(&entries)
+}
+
+// queryEntries 返回 over/regex 入口按当前查询文本匹配的结果。
+//
+// 有剪贴板文字、图片或文件时优先使用剪贴板上下文：ZTools 的规则同样以
+// 粘贴内容代替查询词，避免同一入口因两种文本来源重复出现在结果中。
+func (h *launcherHost) queryEntries(query string) []search.Entry {
+	if h == nil || strings.TrimSpace(query) == "" {
+		return nil
+	}
+	if h.clipboard != nil {
+		if snapshot := h.clipboard.Get(); snapshot != nil &&
+			(len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0 || strings.TrimSpace(snapshot.Text) != "") {
+			return nil
+		}
+	}
+	var records []catalog.Record
+	if h.settings.Plugins.State != nil {
+		records = h.settings.Plugins.State().Records
+	}
+	entries := make([]search.Entry, 0)
+	for _, record := range records {
+		if !record.Enabled {
+			continue
+		}
+		for _, feature := range record.Manifest.Entries {
+			if feature.MainPush || (!feature.MatchesText(query) && !feature.MatchesRegex(query)) {
+				continue
+			}
+			keywords := slices.Clone(feature.Keywords)
+			keywords = append(keywords, record.Manifest.Name, record.Manifest.ID)
+			entries = append(entries, search.Entry{
+				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:     feature.Title,
+				Kind:      search.Plugin,
+				Icon:      "apps",
+				Keywords:  keywords,
+				Singleton: record.Manifest.Singleton,
+				Input:     &search.Input{Text: query},
+			})
+		}
+	}
+
+	return entries
 }
 
 // fileInfos 把剪贴板文件转换为清单匹配所需的最小结构。

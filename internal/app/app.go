@@ -67,7 +67,10 @@ type Application struct {
 	// nil 时直接交给当前启动器运行器。
 	openPluginEntry func(search.Entry) error
 	// contextEntries 返回剪贴板内容匹配的入口；launcherShown 在窗口显示时刷新内容。
-	contextEntries   func() []search.Entry
+	contextEntries func() []search.Entry
+	// queryEntries 返回 over/regex 入口按当前查询文本匹配的结果；没有剪贴板
+	// 上下文时由启动器调用。
+	queryEntries     func(string) []search.Entry
 	launcherShown    func()
 	clipboardPreview func() *search.Input
 	clipboardActive  func() bool
@@ -312,6 +315,12 @@ func (a *Application) launcherContent(
 					return nil
 				}
 				return a.contextEntries()
+			},
+			QueryEntries: func(text string) []search.Entry {
+				if a.queryEntries == nil {
+					return nil
+				}
+				return a.queryEntries(text)
 			},
 			OnQuery: func(text string) {
 				if a.dynamicQuery != nil {

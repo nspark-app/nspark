@@ -51,6 +51,8 @@ func buildManifestSchema() *jsonschema.Schema {
 						"fileType":   boundedString(0, 16),
 						"minLength":  uint32Schema(0),
 						"maxLength":  uint32Schema(0),
+						"exclude":    boundedString(0, maxExcludeLength),
+						"regex":      boundedString(0, maxRegexLength),
 					},
 					Required:             []string{"code", "title"},
 					AdditionalProperties: falseSchema(),

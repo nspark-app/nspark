@@ -55,6 +55,7 @@ const (
 	maxParamValueLength = 256
 	maxExtensions       = 32
 	maxExcludeLength    = 512
+	maxRegexLength      = 1024
 	maxExtensionLength  = 16
 	maxFilesCount       = 10000
 )
@@ -107,8 +108,9 @@ type Manifest struct {
 
 // Entry 是插件包内的一个功能入口。
 //
-// 当前只支持静态文本入口（Type 为空或 text）；文件/图片匹配与进入参数随
-// 动态搜索阶段扩展。Code 稳定且包内唯一，不随显示名称变化。
+// Type 为空或 text 表示静态文本入口；img/files/over/regex 是内容匹配入口，
+// 依赖剪贴板或当前输入文本，不进入普通名称搜索。Code 稳定且包内唯一，
+// 不随显示名称变化。
 type Entry struct {
 	Code     string   `json:"code"`
 	Title    string   `json:"title"`
@@ -124,7 +126,10 @@ type Entry struct {
 	// 语义与 ZTools 一致：扩展名不带点，目录跳过扩展名过滤。
 	Extensions []string `json:"extensions,omitempty"`
 	// Exclude 只用于 over（任意文本）入口：匹配该正则的文本不进入结果。
-	Exclude   string `json:"exclude,omitempty"`
+	Exclude string `json:"exclude,omitempty"`
+	// Regex 只用于 regex 入口：文本满足该表达式时入口参与当前上下文。
+	// 支持 ZTools 风格的 /表达式/标志 或裸 RE2 表达式，详见 compilePattern。
+	Regex     string `json:"regex,omitempty"`
 	FileType  string `json:"fileType,omitempty"`
 	MinLength int    `json:"minLength,omitempty"`
 	MaxLength int    `json:"maxLength,omitempty"`
@@ -399,7 +404,7 @@ func validateEntries(entries []Entry) error {
 			return &ParseError{Field: field + ".title", Err: fmt.Errorf("%w: entry title is empty or too long", ErrInvalidManifest)}
 		}
 		switch entry.Type {
-		case "", "text", "img", "files", "over":
+		case "", "text", "img", "files", "over", "regex":
 		default:
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
 		}
@@ -415,6 +420,23 @@ func validateEntries(entries []Entry) error {
 		}
 		if entry.Type == "over" && len(entry.Exclude) > maxExcludeLength {
 			return &ParseError{Field: field + ".exclude", Err: fmt.Errorf("%w: exclude is too long", ErrInvalidManifest)}
+		}
+		if entry.Type == "over" && entry.Exclude != "" {
+			// 安装阶段即拒绝无效排除表达式，避免入口静默失去匹配能力。
+			if _, err := compilePattern(entry.Exclude); err != nil {
+				return &ParseError{Field: field + ".exclude", Err: fmt.Errorf("%w: invalid exclude: %w", ErrInvalidManifest, err)}
+			}
+		}
+		if entry.Type != "regex" && entry.Regex != "" {
+			return &ParseError{Field: field + ".regex", Err: fmt.Errorf("%w: regex requires type regex", ErrInvalidManifest)}
+		}
+		if entry.Type == "regex" {
+			if strings.TrimSpace(entry.Regex) == "" || utf8.RuneCountInString(entry.Regex) > maxRegexLength {
+				return &ParseError{Field: field + ".regex", Err: fmt.Errorf("%w: regex is empty or too long", ErrInvalidManifest)}
+			}
+			if _, err := compilePattern(entry.Regex); err != nil {
+				return &ParseError{Field: field + ".regex", Err: fmt.Errorf("%w: invalid regex: %w", ErrInvalidManifest, err)}
+			}
 		}
 		if len(entry.Params) > maxEntryParams {
 			return &ParseError{Field: field + ".params", Err: fmt.Errorf("%w: more than %d params", ErrInvalidManifest, maxEntryParams)}
@@ -601,10 +623,25 @@ func (e Entry) MatchesText(text string) bool {
 	if e.Exclude == "" {
 		return true
 	}
-	pattern, err := regexp.Compile(e.Exclude)
+	pattern, err := compilePattern(e.Exclude)
 	if err != nil {
 		return false
 	}
 
 	return !pattern.MatchString(text)
+}
+
+// MatchesRegex 报告 regex 入口是否接收当前文本上下文。
+//
+// 表达式无效、文本为空或入口声明了 mainPush 时返回 false，失败关闭。
+func (e Entry) MatchesRegex(text string) bool {
+	if e.Type != "regex" || e.MainPush || strings.TrimSpace(text) == "" {
+		return false
+	}
+	pattern, err := compilePattern(e.Regex)
+	if err != nil {
+		return false
+	}
+
+	return pattern.MatchString(text)
 }

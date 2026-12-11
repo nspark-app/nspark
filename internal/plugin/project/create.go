@@ -113,11 +113,15 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 可选数组 entries 在一个包内声明多个功能入口：每项包含包内唯一的 code、
 title，以及可选的 type、keywords 和 params。type 支持 text（默认）、img
 （接收剪贴板图片）、files（接收文件/目录，可配 extensions、fileType、
-minLength、maxLength）。宿主为每个入口生成独立搜索结果，打开的是同一插件包。
-以具体入口打开时，插件可通过 host.call("plugin.entry") 读取
-{ code, params, input }；input 在图片/文件匹配打开时包含 Base64 图片或文件
-列表。整包入口不注入 Host。入口声明 mainPush: true 时参与动态搜索：静态列表
-不展示，宿主按输入异步查询隐藏会话。
+minLength、maxLength）、over（任意文本，可用 exclude 排除）和 regex（文本
+满足 regex 表达式）。regex 和 exclude 接受 ZTools 风格的 /表达式/标志 或
+裸 RE2 表达式；i、m、s 生效，d、g、u、y 忽略，其它标志在安装时拒绝。
+内容入口按剪贴板文字或当前查询文本匹配，不进入普通名称搜索。宿主为每个入口
+生成独立搜索结果，打开的是同一插件包。以具体入口打开时，插件可通过
+host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文件
+匹配打开时包含 Base64 图片或文件列表，在 over/regex 匹配打开时包含命中的
+文本 text。整包入口不注入 Host。入口声明 mainPush: true 时参与动态搜索：
+静态列表不展示，宿主按输入异步查询隐藏会话。
 
 ## 编辑器类型提示
 

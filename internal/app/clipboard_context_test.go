@@ -66,6 +66,53 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 	}
 }
 
+// TestClipboardContextMatchesRegexAndOver 验证 regex/over 入口按剪贴板文字匹配，
+// 并在没有剪贴板上下文时按当前查询文本匹配。
+func TestClipboardContextMatchesRegexAndOver(t *testing.T) {
+	record := pluginSearchRecord(t, runnerTestID, true)
+	record.Manifest.Entries = []manifest.Entry{
+		{Code: "url", Title: "打开网址", Type: "regex", Regex: `/^https?:\/\//i`},
+		{Code: "text", Title: "处理文本", Type: "over", Exclude: `/password/i`},
+	}
+	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.settings.Plugins.State = func() installflow.State {
+			return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
+		}
+	})
+
+	var contextEntries []search.Entry
+	h.app.Post(func() {
+		h.host.setClipboardContext(launcherClipboard{Text: "HTTPS://example.com"})
+		contextEntries = h.host.app.contextEntries()
+	})
+	h.app.Settle()
+	if len(contextEntries) != 2 {
+		t.Fatalf("剪贴板文字上下文入口 = %+v", contextEntries)
+	}
+	for _, entry := range contextEntries {
+		if entry.Input == nil || entry.Input.Text != "HTTPS://example.com" {
+			t.Fatalf("上下文入口未携带剪贴板文字：%+v", entry.Input)
+		}
+	}
+
+	var queryEntries []search.Entry
+	var suppressed []search.Entry
+	h.app.Post(func() {
+		h.host.setClipboardContext(launcherClipboard{})
+		queryEntries = h.host.queryEntries("https://example.com")
+		h.host.setClipboardContext(launcherClipboard{Text: "不是网址"})
+		suppressed = h.host.queryEntries("https://example.com")
+	})
+	h.app.Settle()
+	if len(queryEntries) != 2 || queryEntries[0].Input == nil ||
+		queryEntries[0].Input.Text != "https://example.com" {
+		t.Fatalf("查询文字匹配入口 = %+v", queryEntries)
+	}
+	if len(suppressed) != 0 {
+		t.Fatalf("存在剪贴板文字时仍按查询重复匹配：%+v", suppressed)
+	}
+}
+
 // TestClipboardPreviewIncludesText 验证文字剪贴板也生成搜索栏预览。
 func TestClipboardPreviewIncludesText(t *testing.T) {
 	h := startDetachHarnessWithSettings(t, nil)

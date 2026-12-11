@@ -58,8 +58,13 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
-			if feature.MainPush || feature.Type == "img" || feature.Type == "files" {
-				// 动态与内容入口不进入静态文本列表；由隐藏会话或剪贴板上下文处理。
+			if feature.MainPush {
+				// 动态入口由隐藏会话查询，不进入静态文本列表。
+				continue
+			}
+			switch feature.Type {
+			case "img", "files", "over", "regex":
+				// 内容入口只在剪贴板或当前输入满足匹配规则时出现。
 				continue
 			}
 			keywords := slices.Clone(feature.Keywords)

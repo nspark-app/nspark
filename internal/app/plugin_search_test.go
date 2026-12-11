@@ -490,6 +490,9 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 		{Code: "clock", Title: "时钟面板", Keywords: []string{"时间"}},
 		{Code: "countdown", Title: "倒计时", Keywords: []string{"计时"}},
 		{Code: "dynamic", Title: "动态入口", MainPush: true},
+		{Code: "url", Title: "打开网址", Type: "regex", Regex: `^https?://`},
+		{Code: "text", Title: "处理文本", Type: "over"},
+		{Code: "image", Title: "识别截图", Type: "img"},
 	}
 	entries, err := pluginSearchEntries([]catalog.Record{record})
 	if err != nil {

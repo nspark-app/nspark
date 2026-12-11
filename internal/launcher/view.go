@@ -61,6 +61,9 @@ type Options struct {
 	// ContextEntries 返回剪贴板内容匹配的入口；空查询且非空时优先展示。
 	// 读取其中的信号可在内容变化时让结果区更新。
 	ContextEntries func() []search.Entry
+	// QueryEntries 返回 over/regex 入口按当前查询文本匹配的结果。
+	// 没有剪贴板上下文时才会被调用；同 ID 保留静态名称匹配结果。
+	QueryEntries func(string) []search.Entry
 	// ClipboardPreview 返回当前剪贴板文字、图片或文件，用于搜索栏内容缩略图。
 	ClipboardPreview func() *search.Input
 	// ClipboardActive 报告剪贴板是否持有可匹配的文字、图片或文件；为真时即使
@@ -535,8 +538,9 @@ func (s *state) open(entry search.Entry) {
 		}
 
 		s.errMsg.Set("")
-		// 动态结果只属于当前请求，不能进入跨查询复用的最近使用列表。
-		if entry.Dynamic == nil {
+		// 动态结果与内容匹配结果只属于当前上下文，不能进入跨查询复用的
+		// 最近使用列表；否则再次打开会带上已过期的剪贴板或查询文本。
+		if entry.Dynamic == nil && entry.Input == nil {
 			s.remember(entry)
 		}
 	})
@@ -580,7 +584,34 @@ func (s *state) matchItems() []search.Entry {
 	if s.opts.Index != nil {
 		items = s.opts.Index().Match(query)
 	}
+	items = s.withQueryEntries(items, query)
 	return s.withDynamic(items)
+}
+
+// withQueryEntries 在静态名称匹配之后追加 over/regex 文本内容匹配。
+// 同 ID 保留已有静态条目，避免重复展示同一个入口。
+func (s *state) withQueryEntries(items []search.Entry, query string) []search.Entry {
+	if s.opts.QueryEntries == nil {
+		return items
+	}
+	matched := s.opts.QueryEntries(query)
+	if len(matched) == 0 {
+		return items
+	}
+	seen := make(map[string]struct{}, len(items)+len(matched))
+	for _, item := range items {
+		seen[item.ID] = struct{}{}
+	}
+	merged := slices.Clone(items)
+	for _, item := range matched {
+		if _, ok := seen[item.ID]; ok {
+			continue
+		}
+		seen[item.ID] = struct{}{}
+		merged = append(merged, item)
+	}
+
+	return merged
 }
 
 // withDynamic 把异步返回的动态结果追加到静态匹配之后。

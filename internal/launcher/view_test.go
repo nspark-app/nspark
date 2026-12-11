@@ -92,6 +92,47 @@ func TestViewShowsDynamicResults(t *testing.T) {
 	}
 }
 
+// TestViewAppendsQueryMatchedEntries 验证 over/regex 内容入口按查询文本追加，
+// 打开时携带查询文本，且不进入最近使用列表。
+func TestViewAppendsQueryMatchedEntries(t *testing.T) {
+	const query = "https://example.com"
+	opened := make(chan search.Entry, 1)
+	app := startView(t, launcher.Options{
+		Index: staticIndex([]search.Entry{{ID: "static", Title: "Static Tool"}}),
+		QueryEntries: func(text string) []search.Entry {
+			if text != query {
+				return nil
+			}
+			return []search.Entry{{
+				ID: "plugin:dev.example.url#url", Title: "打开网址", Kind: search.Plugin,
+				Input: &search.Input{Text: text},
+			}}
+		},
+		Open: func(entry search.Entry) error {
+			opened <- entry
+			return nil
+		},
+	})
+	app.Type(queryField, query)
+	requireOptions(t, app, "打开网址")
+	app.Key("Enter")
+	select {
+	case entry := <-opened:
+		if entry.Input == nil || entry.Input.Text != query {
+			t.Fatalf("打开请求丢失查询文本：%+v", entry.Input)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("内容匹配入口没有打开")
+	}
+
+	// 内容入口依赖打开时的文本，不能作为跨查询复用的最近使用项。
+	app.Key("Escape")
+	app.WaitUntil(time.Second, func() bool { return app.Find(queryField).Text == "" })
+	if app.Exists(`role:option "打开网址"`) {
+		t.Fatal("内容匹配入口进入了最近使用列表")
+	}
+}
+
 func TestViewFiltersAndResetsSelection(t *testing.T) {
 	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	requireCompactView(t, app)

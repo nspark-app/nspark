@@ -655,12 +655,46 @@ func TestParseImageAndFilesEntries(t *testing.T) {
 		`{"code":"bad","title":"x","type":"files","fileType":"link"}`,
 		`{"code":"bad","title":"x","type":"files","minLength":5,"maxLength":2}`,
 		`{"code":"bad","title":"x","type":"img","extensions":["png"]}`,
-		`{"code":"bad","title":"x","type":"regex"}`,
+		`{"code":"bad","title":"x","type":"window"}`,
 	} {
 		data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
 			`"format": "nspark-plugin", "entries": [`+bad+`],`, 1)
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Fatalf("非法入口未被拒绝：%s", bad)
+		}
+	}
+}
+
+// TestParseRegexAndOverEntries 验证 regex/over 内容入口字段与表达式校验。
+func TestParseRegexAndOverEntries(t *testing.T) {
+	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [
+			{"code":"url","title":"打开网址","type":"regex","regex":"/^https?:\\/\\//i"},
+			{"code":"text","title":"处理文本","type":"over","exclude":"/password/i"}
+		],`, 1)
+	parsed, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse(regex/over) error = %v", err)
+	}
+	if len(parsed.Entries) != 2 || parsed.Entries[0].Type != "regex" ||
+		parsed.Entries[0].Regex != `/^https?:\/\//i` || parsed.Entries[1].Exclude != "/password/i" {
+		t.Fatalf("entries = %+v", parsed.Entries)
+	}
+
+	for _, bad := range []string{
+		`{"code":"bad","title":"x","type":"regex"}`,
+		`{"code":"bad","title":"x","type":"regex","regex":"  "}`,
+		`{"code":"bad","title":"x","type":"regex","regex":"("}`,
+		`{"code":"bad","title":"x","type":"regex","regex":"/abc/q"}`,
+		`{"code":"bad","title":"x","type":"text","regex":".+"}`,
+		`{"code":"bad","title":"x","type":"over","exclude":"("}`,
+		`{"code":"bad","title":"x","type":"text","exclude":"x"}`,
+		`{"code":"bad","title":"x","type":"regex","regex":"` + strings.Repeat("a", maxRegexLength+1) + `"}`,
+	} {
+		data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+			`"format": "nspark-plugin", "entries": [`+bad+`],`, 1)
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Fatalf("非法内容入口未被拒绝：%s", bad)
 		}
 	}
 }

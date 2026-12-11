@@ -224,7 +224,7 @@ func pluginDetailUninstallButton(plugins InstallViewOptions, state installflow.S
 // pluginUninstallDialog 是详情内的卸载二次确认。
 //
 // 不设置 OnConfirm：Return 不会默认卸载。只有危险确认按钮才提交记录；取消、
-// 遮罩和 Esc 只关闭本弹层。插件数据默认保留，不提供尚未接线的数据删除选项。
+// 遮罩和 Esc 只关闭本弹层。插件数据默认保留，用户可勾选同时删除。
 func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 	record catalog.Record, detail *pluginDetailState,
 ) core.Node {

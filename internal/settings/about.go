@@ -172,7 +172,7 @@ func aboutDiagnosticsText(settings Options) string {
 	fmt.Fprintf(&b, "应用版本: %s\n", version)
 	fmt.Fprintf(&b, "Go 运行时: %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "NSGo: %s\n", nsgoVersionLabel)
-	b.WriteString("插件错误 ID: 暂未接入\n")
+	b.WriteString("插件错误 ID: NSP-PLUGIN-001..003（见插件错误提示）\n")
 
 	if settings.Plugins.State == nil {
 		b.WriteString("插件状态: 不可用\n")

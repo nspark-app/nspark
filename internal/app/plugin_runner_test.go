@@ -253,7 +253,8 @@ func TestPluginRunnerOpenFailureStaysInContent(t *testing.T) {
 	h.open(t)
 	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
 	visible := strings.Join(h.surface.Texts(), "\n")
-	if !strings.Contains(visible, "插件启动失败") || strings.Contains(visible, "secret/path") {
+	if !strings.Contains(visible, "插件启动失败") || !strings.Contains(visible, "NSP-PLUGIN-001") ||
+		strings.Contains(visible, "secret/path") {
 		t.Fatalf("failure content = %q", visible)
 	}
 	h.surface.Key("Escape")
@@ -266,7 +267,8 @@ func TestPluginRunnerCrashShowsFixedMessage(t *testing.T) {
 	session.crash(errors.New("script boom"))
 	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
 	visible := strings.Join(h.surface.Texts(), "\n")
-	if !strings.Contains(visible, "插件运行出错") || strings.Contains(visible, "script boom") {
+	if !strings.Contains(visible, "插件运行出错") || !strings.Contains(visible, "NSP-PLUGIN-003") ||
+		strings.Contains(visible, "script boom") {
 		t.Fatalf("crash content = %q", visible)
 	}
 	// 普通脚本错误不终止宿主；用户仍可返回搜索。
@@ -280,7 +282,8 @@ func TestPluginRunnerOpenTimeout(t *testing.T) {
 	h.surface.WaitFor("id:plugin-runtime-loading", time.Second)
 	h.app.Advance(pluginOpenTimeout + time.Second)
 	h.surface.WaitFor("id:plugin-runtime-error", 3*time.Second)
-	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "插件启动超时") {
+	if visible := strings.Join(h.surface.Texts(), "\n"); !strings.Contains(visible, "插件启动超时") ||
+		!strings.Contains(visible, "NSP-PLUGIN-002") {
 		t.Fatalf("timeout content = %q", visible)
 	}
 	if !h.surface.WindowState().Visible {

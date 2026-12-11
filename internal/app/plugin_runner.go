@@ -27,11 +27,12 @@ const (
 	// 根节点推导尺寸，未限高时插件正文会收缩为零高。
 	pluginBodyHeight = launcher.PanelMaxHeight - launcher.HeaderHeight
 
-	// 以下固定文案不包含脚本错误文本、插件路径或运行时细节。
+	// 以下固定文案不包含脚本错误文本、插件路径或运行时细节；错误码用于诊断
+	// 反馈与支持定位，保持稳定且不含本地信息。
 	pluginMessageLoading    = "正在启动插件…"
-	pluginMessageOpenFailed = "插件启动失败，请返回搜索重试。"
-	pluginMessageTimeout    = "插件启动超时，已结束。"
-	pluginMessageCrashed    = "插件运行出错，已结束。"
+	pluginMessageOpenFailed = "插件启动失败，请返回搜索重试。(NSP-PLUGIN-001)"
+	pluginMessageTimeout    = "插件启动超时，已结束。(NSP-PLUGIN-002)"
+	pluginMessageCrashed    = "插件运行出错，已结束。(NSP-PLUGIN-003)"
 	pluginMessageStopped    = "插件已结束运行。"
 )
 

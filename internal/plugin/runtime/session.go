@@ -1,7 +1,7 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
-// 只接收已启用、固定事务的版本；当前仅支持清单声明 plugin.storage 时的
-// 按插件 ID 持久化分区，其余能力仍拒绝。仅可显式绑定标题栏搜索 UI 桥，
+// 只接收已启用、固定事务的版本；支持清单声明并经用户授予的 plugin.storage、
+// network 和 system.openURL，其余能力仍拒绝。仅可显式绑定标题栏搜索 UI 桥，
 // 不提供启用、敏感授权或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
 // 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
@@ -49,6 +49,10 @@ type BundleReader interface {
 }
 
 const maxErrorSnapshotBytes = 4096
+
+// openURLSchemes 是 system.openURL 可以交给系统默认处理程序的 scheme。
+// 拒绝 file、javascript 等可能执行本地内容或脚本的协议。
+var openURLSchemes = []string{"http", "https", "mailto"}
 
 // errorSnapshot 故意不提供 Unwrap，只保留文本，不引用脚本异常或其运行时。
 type errorSnapshot string
@@ -144,9 +148,11 @@ type Session struct {
 	titleSearch *titleSearchBridge
 	// dynamicSearch 只用于 mainPush 隐藏会话；与 titleSearch 互斥。
 	dynamicSearch *dynamicSearchBridge
-	// storageEnabled 表示清单声明了 plugin.storage；只有声明时沙箱才开放
-	// 按插件 ID 隔离的持久化分区，未声明时保持 Storage 模块拒绝。
+	// storageEnabled 表示清单声明且用户授予了 plugin.storage；只有同时满足时
+	// 沙箱才开放按插件 ID 隔离的持久化分区。
 	storageEnabled bool
+	// capabilities 是清单声明与本次授予的交集；动态搜索会话不据此放行任何能力。
+	capabilities []string
 	// entryCode 非空时提供只读 plugin.entry Host 方法；其余 Host 能力仍不可达。
 	entryCode         string
 	entryParams       map[string]string
@@ -158,8 +164,8 @@ type Session struct {
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
 // ctx 同时约束读取及随后会话的整个存活期，调用方不可在读取后立即取消它。
 //
-// 只允许内部安装兼容标记 1、NSGo 0.5.0 和已接线的能力声明（当前为 plugin.storage）；
-// 标记 1 不是公开 Host API。
+// 只允许内部安装兼容标记 1、NSGo 0.5.0 和已接线的能力声明（plugin.storage、
+// network、system.openURL）；标记 1 不是公开 Host API。
 // 所有输入均经 BundleReader.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
 func New(
 	ctx context.Context,
@@ -190,6 +196,13 @@ func New(
 		return nil, err
 	}
 
+	// 授予集是声明与用户授权的交集；nil 表示沿用安装确认的全部声明。
+	granted := bundle.Record.Manifest.Capabilities
+	if options.GrantedCapabilities != nil {
+		granted = slices.DeleteFunc(slices.Clone(granted), func(name string) bool {
+			return !slices.Contains(options.GrantedCapabilities, name)
+		})
+	}
 	life, cancel := context.WithCancelCause(ctx)
 	s := &Session{
 		identity: Identity{
@@ -197,10 +210,9 @@ func New(
 			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
 		},
 		state: State{Phase: PhaseReady}, source: bundle.Source,
-		// 存储分区必须同时“清单声明”且“用户已授予”；nil 授予集沿用安装确认。
-		storageEnabled: slices.Contains(bundle.Record.Manifest.Capabilities, capability.Storage) &&
-			(options.GrantedCapabilities == nil || slices.Contains(options.GrantedCapabilities, capability.Storage)),
-		life: life, cancel: cancel, done: make(chan struct{}),
+		storageEnabled: slices.Contains(granted, capability.Storage),
+		capabilities:   granted,
+		life:           life, cancel: cancel, done: make(chan struct{}),
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
@@ -331,9 +343,22 @@ func (s *Session) sandbox() tsx.Sandbox {
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	storageEnabled := s.storageEnabled
+	granted := slices.Clone(s.capabilities)
 	s.mu.Unlock()
+
+	// 普通插件会话按授权开放网络与打开链接；动态搜索隐藏会话只保留查询 Host，
+	// 即使清单声明了这些能力也不放行。
+	var services pkg.Capabilities
+	if dynamic == nil {
+		if slices.Contains(granted, capability.Network) {
+			services.Network = &pkg.Network{Hosts: []string{"*"}}
+		}
+		if slices.Contains(granted, capability.OpenURL) {
+			services.OpenURL = &pkg.OpenURL{Schemes: slices.Clone(openURLSchemes)}
+		}
+	}
 	sandbox := tsx.Sandbox{
-		Capabilities: &pkg.Capabilities{}, Grant: &pkg.Capabilities{},
+		Capabilities: &services, Grant: &services,
 		Host: nil, Storage: s.identity.PluginID, DisableStorage: !storageEnabled,
 		Limits: &tsx.Limits{
 			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
@@ -365,6 +390,14 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Host = s.entryHost
 		sandbox.Capabilities = s.entryCapabilities
 		sandbox.Grant = s.entryCapabilities
+	}
+	if dynamic == nil {
+		// Host 桥只列出自身方法；合并服务能力时各复制一份，避免改写桥或入口
+		// 快照，也保留 Capabilities 与 Grant 互不共享可变值的既有约束。
+		capabilities, grant := *sandbox.Capabilities, *sandbox.Capabilities
+		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
+		grant.Network, grant.OpenURL = services.Network, services.OpenURL
+		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
 	}
 	return sandbox
 }

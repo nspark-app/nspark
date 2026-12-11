@@ -8,6 +8,12 @@ const (
 	// Storage 允许插件使用按插件 ID 隔离的持久化 KV 分区。
 	// 数据位于宿主应用存储的独立分区，多实例共享，卸载默认保留。
 	Storage = "plugin.storage"
+	// Network 允许插件通过运行时 fetch 访问网络；宿主按声明披露，不代理请求。
+	// 未声明或已撤销时运行时拒绝 fetch，但不表示操作系统级网络隔离。
+	Network = "network"
+	// OpenURL 允许插件用系统默认处理程序打开 http、https 和 mailto 链接。
+	// 其它 scheme 由运行时拒绝，避免插件借系统处理程序执行本地文件或危险协议。
+	OpenURL = "system.openURL"
 )
 
 // Supported 返回当前宿主实现并可在安装时接受声明的能力集合。
@@ -15,5 +21,5 @@ const (
 // 它不表示用户已授权：安装预览仍需展示声明并要求确认，运行时只在能力被
 // 声明且对应模块启用时放行。
 func Supported() []string {
-	return []string{Storage}
+	return []string{Storage, Network, OpenURL}
 }

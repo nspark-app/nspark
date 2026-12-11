@@ -123,6 +123,13 @@ host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文�
 文本 text。整包入口不注入 Host。入口声明 mainPush: true 时参与动态搜索：
 静态列表不展示，宿主按输入异步查询隐藏会话。
 
+可选数组 capabilities 声明插件需要的宿主能力：plugin.storage 使用按插件 ID
+隔离的持久化分区；network 允许 fetch 访问网络；system.openURL 允许用系统默认
+处理程序打开 http、https 和 mailto 链接。当前只支持这三项，其它名称在安装时
+拒绝。安装预览会展示声明并要求确认；用户可在设置中查看、撤销或重新授权，
+重启插件后生效。未声明或已撤销时运行时拒绝对应调用，但不构成操作系统级隔离。
+动态搜索隐藏会话始终不授予这些能力。
+
 ## 编辑器类型提示
 
 项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui

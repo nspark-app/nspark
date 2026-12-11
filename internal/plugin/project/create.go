@@ -130,6 +130,10 @@ host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文�
 重启插件后生效。未声明或已撤销时运行时拒绝对应调用，但不构成操作系统级隔离。
 动态搜索隐藏会话始终不授予这些能力。
 
+nspark-dev check 与 test-install 默认不声明任何能力；清单新增能力后，需要为
+每项重复传递 -capability <名称>，例如 -capability network，否则校验会按主机
+不支持该能力拒绝。CI 工作流中的 check 步骤也要同步补充这些参数。
+
 ## 编辑器类型提示
 
 项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui

@@ -19,7 +19,6 @@ type DetachedHeaderOptions struct {
 	Extra   core.Node
 	Actions []core.Node
 	Pinned  *core.Signal[bool]
-	Window  *core.Scope
 }
 
 // DetachedHeaderForContent 从宿主正文描述构造独立窗口标题栏；设置与插件可复用同一装配路径。
@@ -39,7 +38,7 @@ func DetachedHeaderForContent(cx *core.Scope, content *Content) core.Node {
 	return DetachedHeader(cx, DetachedHeaderOptions{
 		TestID: testID, TitleTestID: titleTestID,
 		Title: content.Title, Icon: content.Icon, Extra: content.Center,
-		Actions: []core.Node{actions}, Pinned: content.Pinned, Window: cx,
+		Actions: []core.Node{actions}, Pinned: content.Pinned,
 	})
 }
 
@@ -61,7 +60,7 @@ func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {
 			}},
 	}
 	if options.Pinned != nil {
-		options.Actions = append(options.Actions, pinButton(options.Window, options.TestID+"-pin", options.Pinned))
+		options.Actions = append(options.Actions, pinButton(cx, options.TestID+"-pin", options.Pinned))
 	}
 	children = append(children,
 		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: core.Shrink(1)},

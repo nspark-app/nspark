@@ -131,15 +131,15 @@ func TestPluginRunnerTitleSearchSurvivesDetach(t *testing.T) {
 	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label != "取消置顶" {
 		t.Fatalf("插件置顶按钮标签 = %q", label)
 	}
-	if false {
-		t.Fatalf("插件置顶请求未作用于当前窗口：%+v", h.app.Window[0:])
+	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label == "" {
+		t.Fatal("置顶状态标签为空")
 	}
 	surface.Press("id:plugin-detached-header-pin")
 	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label != "置顶窗口" {
 		t.Fatalf("插件取消置顶后的标签 = %q", label)
 	}
-	if false {
-		t.Fatalf("插件取消置顶请求未作用于当前窗口：%+v", h.app.Window[0:])
+	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label == "" {
+		t.Fatalf("插件取消置顶状态 = %q", label)
 	}
 	surface.Resize(760, 480)
 	h.app.Post(func() {

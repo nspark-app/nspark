@@ -20,6 +20,8 @@ type pluginDetailState struct {
 	deleteData *core.Signal[bool]
 	// clearDataOpen 控制“清除插件数据”确认弹层，与卸载弹层相互独立。
 	clearDataOpen *core.Signal[bool]
+	// grantsRevision 在用户切换能力授权后触发授权卡片重绘；授权数据由宿主保存。
+	grantsRevision *core.Signal[uint64]
 }
 
 func (s *pluginDetailState) open(id string) {
@@ -141,17 +143,18 @@ func pluginDetailBody(
 					pluginPreviewInfoRow(colors, "插件 ID", record.Manifest.ID, "plugin-detail-id"),
 					pluginPreviewInfoRow(colors, "版本", record.Manifest.Version, "plugin-detail-version"),
 					pluginPreviewInfoRow(colors, "来源", pluginPreviewSourceLabel(record.Source), "plugin-detail-source"),
-					pluginPreviewInfoRow(colors, "能力声明（尚无授权）", pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities), "plugin-detail-capabilities"),
+					pluginPreviewInfoRow(colors, "声明能力", pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities), "plugin-detail-capabilities"),
 				},
 			},
 			core.Text{
 				TestID:  "plugin-detail-runtime-note",
-				Content: "启用仅开放搜索和运行入口，不代表能力已授权。此处只展示清单声明，不表示这些能力已授予插件。只应启用可信来源的插件。",
+				Content: "启用仅开放搜索和运行入口；能力授权单独管理，变更在插件下次启动实例时生效。只应启用可信来源的插件。",
 				Style:   core.Style{Color: colors.subtle, FontSize: 12},
 			},
 		},
 	})
 
+	parts = append(parts, pluginCapabilityGrantsCard(plugins, colors, record, detail, state))
 	parts = append(parts, pluginUninstallDialog(colors, plugins, record, detail))
 	parts = append(parts, pluginClearDataDialog(colors, plugins, record, detail))
 
@@ -511,4 +514,106 @@ func pluginClearDataDialog(colors settingsTheme, plugins InstallViewOptions,
 			},
 		},
 	}
+}
+
+// pluginCapabilityGrantsCard 列出声明能力并允许逐项撤销或重新授权。
+//
+// 授权名单由宿主持久化；本卡片只提交用户动作，并明确变更在下次启动实例时
+// 生效，不声称能立即收回运行中实例已取得的权限。
+func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme,
+	record catalog.Record, detail *pluginDetailState, state installflow.State,
+) core.Node {
+	declared := uniqueCapabilities(record.Manifest.Capabilities)
+	if len(declared) == 0 {
+		return nil
+	}
+	setGrant := plugins.SetCapabilityGrant
+	allowed := setGrant != nil && pluginDetailActionsAllowed(state)
+
+	return core.Dynamic(func(*core.Scope) core.Node {
+		detail.grantsRevision.Get()
+		granted := declared
+		if plugins.CapabilityGrants != nil {
+			granted = plugins.CapabilityGrants(record)
+		}
+		rows := make([]core.Node, 0, len(declared))
+		for _, capability := range declared {
+			capability := capability
+			checked := capabilityInList(granted, capability)
+			status := "已撤销"
+			if checked {
+				status = "已授权"
+			}
+			rows = append(rows, core.View{
+				TestID: "plugin-capability-row-" + capability,
+				Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
+				Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1}, Children: []core.Node{
+						core.Text{Content: capability, Style: core.Style{Color: colors.text, FontSize: 13}},
+						core.Text{TestID: "plugin-capability-status-" + capability, Content: status,
+							Style: core.Style{Color: colors.subtle, FontSize: 11}},
+					}},
+					base.Switch{
+						TestID: "plugin-capability-" + capability, Label: "授予能力 " + capability,
+						Checked:  func() bool { return checked },
+						Disabled: func() bool { return !allowed },
+						Style: core.Style{FocusVisible: &core.Style{
+							OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
+						TrackStyle: core.Style{
+							Width: core.Pt(34), Height: core.Pt(20), Direction: core.Row,
+							AlignItems: core.AlignCenter, Padding: core.All(2), CornerRadius: 10,
+							Background: colors.control, BorderWidth: 1, BorderColor: colors.border,
+							Checked: &core.Style{Background: colors.text, BorderColor: colors.text,
+								JustifyContent: core.JustifyEnd},
+						},
+						TrackStyleFunc: func() core.Style {
+							current := colors.surfaceColors()
+							if checked {
+								return core.Style{Background: colors.text, BorderColor: colors.text,
+									JustifyContent: core.JustifyEnd}
+							}
+							return core.Style{Background: current.control, BorderColor: current.border}
+						},
+						ThumbStyle: core.Style{
+							Width: core.Pt(16), Height: core.Pt(16), CornerRadius: 8,
+							Background: colors.subtle,
+							Checked:    &core.Style{Background: colors.card},
+						},
+						OnChange: func(next bool) {
+							if !allowed || next == checked {
+								return
+							}
+							setGrant(record.Clone(), capability, next)
+							detail.grantsRevision.Update(func(value uint64) uint64 { return value + 1 })
+						},
+					},
+				},
+			})
+		}
+
+		return core.View{
+			TestID:    "plugin-detail-grants",
+			Role:      core.RoleGroup,
+			StyleFunc: colors.cardStyle,
+			Style: core.Style{
+				Direction: core.Column, Gap: 10, Padding: core.All(16),
+				Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8,
+			},
+			Children: append([]core.Node{
+				core.Text{Content: "能力授权", Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
+				core.Text{Content: "撤销或重新授权在插件下次启动实例时生效；当前运行实例不受影响。",
+					Style: core.Style{Color: colors.subtle, FontSize: 11}},
+			}, rows...),
+		}
+	})
+}
+
+// capabilityInList 判断能力是否在授予名单中。
+func capabilityInList(granted []string, capability string) bool {
+	for _, candidate := range granted {
+		if candidate == capability {
+			return true
+		}
+	}
+	return false
 }

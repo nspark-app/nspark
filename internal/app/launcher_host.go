@@ -68,6 +68,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		Update: h.latestUpdate, OpenUpdate: h.showPluginUpdates,
 		InstallUpdate: h.installPluginUpdate, UpdateAllowed: h.pluginUpdateAllowed,
 		OnError: func(message string) { h.lastPluginError.Set(message) },
+		Grants:  func(id string, declared []string) []string { return settingsview.ReadPluginGrants(h.cx, id, declared) },
 	})
 	// 搜索结果与设置打开都经同一入口判断显式单例。
 	h.app.openPluginEntry = h.openPluginEntry
@@ -114,9 +115,12 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 	if h.installer == nil {
 		return nil, errors.New("app: plugin installer unavailable")
 	}
+	// 授予集由图线程在打开时解析；测试直接调用时为空，按安装确认的全部声明处理。
+	granted, _ := ctx.Value(grantedCapabilitiesContextKey{}).([]string)
 	return pluginruntime.New(ctx, h.installer, id, transactionID, pluginruntime.Options{
-		ManifestBytes: h.app.pluginInstall.Policy.ManifestBytes,
-		BundleBytes:   h.app.pluginInstall.Policy.Limits.FileBytes,
+		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
+		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
+		GrantedCapabilities: granted,
 	})
 }
 

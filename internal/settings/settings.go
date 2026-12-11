@@ -271,7 +271,8 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			settingsOpen:  core.NewSignal(view, false),
 			uninstallOpen: core.NewSignal(view, false),
 			deleteData:    core.NewSignal(view, false),
-			clearDataOpen: core.NewSignal(view, false),
+			clearDataOpen:  core.NewSignal(view, false),
+			grantsRevision: core.NewSignal(view, uint64(0)),
 		}
 		market := &page.market
 		filter := page.pluginFilter

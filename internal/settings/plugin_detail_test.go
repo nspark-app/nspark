@@ -2,6 +2,7 @@ package settings
 
 import (
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -157,8 +158,8 @@ func testPluginDetailRequestsExactState(t *testing.T, enabled bool) {
 	h.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{target}})
 	if h.surface.Find("id:plugin-detail-status").Text != pluginEnabledLabel(target.Enabled) ||
 		h.surface.Find("id:plugin-detail-capabilities").Text != "clipboard.read" ||
-		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "能力声明（尚无授权）") ||
-		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "不代表能力已授权") {
+		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "声明能力") ||
+		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "下次启动实例时生效") {
 		t.Fatal("confirmed result did not update detail, or request aliased the source record")
 	}
 	h.surface.Press("id:plugin-detail-back")
@@ -516,5 +517,59 @@ func TestPluginDetailEscapeAndThemePreserveSelection(t *testing.T) {
 	case <-h.requests:
 		t.Fatal("navigation or theme change submitted an enabled-state write")
 	default:
+	}
+}
+
+// TestPluginDetailCapabilityGrantToggle 验证能力开关提交撤销请求并显示已撤销。
+func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
+	record := detailTestRecord(t, true)
+	grants := []string{"clipboard.read"}
+	requests := make(chan struct {
+		capability string
+		granted    bool
+	}, 1)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		openSettingsTestContent(t, cx, Content(cx, Options{
+			Section: core.NewSignal(cx, SectionPlugins),
+			Plugins: InstallViewOptions{
+				State: func() installflow.State {
+					return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
+				},
+				CapabilityGrants: func(catalog.Record) []string { return slices.Clone(grants) },
+				SetCapabilityGrant: func(_ catalog.Record, capability string, granted bool) {
+					requests <- struct {
+						capability string
+						granted    bool
+					}{capability: capability, granted: granted}
+					if granted {
+						grants = append(grants, capability)
+					} else {
+						grants = slices.DeleteFunc(grants, func(value string) bool { return value == capability })
+					}
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(t, app)
+	surface.Press("id:plugin-record-" + record.Manifest.ID)
+	surface.WaitFor("id:plugin-detail-grants", time.Second)
+	if !surface.Find("id:plugin-capability-clipboard.read").Props.Checked {
+		t.Fatal("安装确认后能力应默认授予")
+	}
+
+	surface.Press("id:plugin-capability-clipboard.read")
+	select {
+	case request := <-requests:
+		if request.capability != "clipboard.read" || request.granted {
+			t.Fatalf("撤销请求 = %+v", request)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("能力开关没有提交撤销请求")
+	}
+	surface.WaitUntil(time.Second, func() bool {
+		return surface.Find("id:plugin-capability-status-clipboard.read").Text == "已撤销"
+	})
+	if surface.Find("id:plugin-capability-clipboard.read").Props.Checked {
+		t.Fatal("撤销后开关仍选中")
 	}
 }

@@ -56,6 +56,10 @@ type pluginSession interface {
 	State() pluginruntime.State
 }
 
+// grantedCapabilitiesContextKey 把本次启动的授予集从图线程传给后台会话构造，
+// 不修改 opener 签名，也不把授予状态放进插件清单或搜索条目。
+type grantedCapabilitiesContextKey struct{}
+
 // pluginSessionOpener 在后台读取固定已安装版本并建立会话。
 // 实现必须在返回后继续遵守 ctx 的取消，调用方不会在成功时立即取消它。
 type pluginSessionOpener func(ctx context.Context, id, transactionID string) (pluginSession, error)
@@ -74,6 +78,8 @@ type pluginRunnerOptions struct {
 	// OnError 在插件进入失败状态时收到固定错误文案（含稳定错误码），供宿主
 	// 记录最近一次错误并在诊断信息中展示；不包含脚本原文或本地路径。
 	OnError func(string)
+	// Grants 在图线程返回该插件已授予的能力；nil 时沿用安装确认的全部声明。
+	Grants func(id string, declared []string) []string
 	// Update 返回当前插件在市场中的更高版本；nil 或 false 时不显示更新入口。
 	Update func(id string) (market.Entry, bool)
 	// OpenUpdate 打开独立设置中的市场；InstallUpdate 只开始下载/预览，仍需确认安装。
@@ -100,6 +106,7 @@ type pluginRunner struct {
 	installUpdate func(market.Entry)
 	updateAllowed func(market.Entry) bool
 	onError       func(string)
+	grants        func(string, []string) []string
 
 	phase   *core.Signal[pluginPhase]
 	title   *core.Signal[string]
@@ -132,7 +139,7 @@ func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner 
 		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
 		update: options.Update, openUpdate: options.OpenUpdate,
 		installUpdate: options.InstallUpdate, updateAllowed: options.UpdateAllowed,
-		onError: options.OnError,
+		onError: options.OnError, grants: options.Grants,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
@@ -275,6 +282,10 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 	if !ok || !record.Enabled {
 		return errPluginNotRunnable
 	}
+	granted := record.Manifest.Capabilities
+	if r.grants != nil {
+		granted = r.grants(id, record.Manifest.Capabilities)
+	}
 
 	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
 	// 使生命周期 context 和加载期限归属应用级 owner，不随结果列表重建被取消。
@@ -288,7 +299,8 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 				r.searchOwner = r.view.Child()
 				r.titleSearch = titlesearch.New(r.searchOwner)
 			})
-			ctx, cancel := context.WithCancel(r.cx.Context())
+			cancelCtx, cancel := context.WithCancel(r.cx.Context())
+			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
 			r.message.Set("")

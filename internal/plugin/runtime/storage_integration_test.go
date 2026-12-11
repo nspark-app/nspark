@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"strings"
 	"testing"
 	"time"
 
@@ -70,4 +71,35 @@ func TestPluginStorageSharedAcrossInstances(t *testing.T) {
 		phase.Set(1)
 	})
 	app.WaitUntil(5*time.Second, func() bool { return app.Find("id:storage-result").Text == "read:written" })
+}
+
+// TestPluginStorageRevokedDeniesStorage 验证声明 plugin.storage 但未授予时，
+// 运行时的 Storage 调用仍被拒绝。
+func TestPluginStorageRevokedDeniesStorage(t *testing.T) {
+	code := compileSessionSource(t, storagePluginSource)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Storage}
+	})
+	options := sessionOptions()
+	options.GrantedCapabilities = []string{}
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		text := app.Find("id:storage-result").Text
+		return strings.HasPrefix(text, "error:") && strings.Contains(text, "Storage is disabled")
+	})
+	if session.State().Phase != PhaseRunning {
+		t.Fatalf("拒绝存储请求结束了会话：%+v", session.State())
+	}
 }

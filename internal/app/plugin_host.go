@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -38,6 +39,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	// 卸载勾选“同时删除数据”时，等记录确认从快照移除后再清 NSGo 存储分区，
 	// 避免卸载失败却先丢数据。未勾选的重试会撤销之前的待清理标记。
 	pendingDataClear := map[string]struct{}{}
+	pendingGrantsReset := map[string]struct{}{}
 	cx.Run(func() {
 		cx.Effect(func() {
 			snapshot := state.Get()
@@ -50,6 +52,13 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				}
 				delete(pendingDataClear, id)
 				_ = clearPluginStorage(cx, id)
+			}
+			for id := range pendingGrantsReset {
+				if stateHasRecord(*snapshot, id) {
+					continue
+				}
+				delete(pendingGrantsReset, id)
+				_ = settingsview.ResetPluginGrants(cx, id)
 			}
 		})
 	})
@@ -122,6 +131,8 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					} else {
 						delete(pendingDataClear, expected.Manifest.ID)
 					}
+					// 卸载会移除安装记录，授权名单随之复位；重新安装回到默认确认。
+					pendingGrantsReset[expected.Manifest.ID] = struct{}{}
 				}
 				if cx.Disposed() {
 					return
@@ -146,6 +157,25 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					return
 				}
 				notice.Set(installflow.DataClearErrorMessage(err))
+			},
+			CapabilityGrants: func(expected catalog.Record) []string {
+				return settingsview.ReadPluginGrants(cx, expected.Manifest.ID, expected.Manifest.Capabilities)
+			},
+			SetCapabilityGrant: func(expected catalog.Record, capability string, granted bool) {
+				id := expected.Manifest.ID
+				current := settingsview.ReadPluginGrants(cx, id, expected.Manifest.Capabilities)
+				next := slices.DeleteFunc(current, func(value string) bool {
+					return !granted && value == capability
+				})
+				if granted && !slices.Contains(next, capability) {
+					next = append(next, capability)
+				}
+				if err := settingsview.SavePluginGrants(cx, id, expected.Manifest.Capabilities, next); err != nil {
+					notice.Set("权限设置保存失败，请稍后重试")
+					return
+				}
+				// 授权在下次启动实例时生效；当前会话保持原授权，不提示已即时撤销。
+				notice.Set("权限已更新，将在插件下次启动时生效")
 			},
 		},
 	}

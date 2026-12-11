@@ -80,6 +80,9 @@ func snapshotError(err error) error {
 type Options struct {
 	ManifestBytes int64
 	BundleBytes   int64
+	// GrantedCapabilities 是宿主已授予的能力集合；nil 表示沿用安装确认的
+	// 全部声明能力，非 nil（含空切片）则只按该集合放行。
+	GrantedCapabilities []string
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -174,8 +177,10 @@ func New(
 			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
 		},
 		state: State{Phase: PhaseReady}, source: bundle.Source,
-		storageEnabled: slices.Contains(bundle.Record.Manifest.Capabilities, capability.Storage),
-		life:           life, cancel: cancel, done: make(chan struct{}),
+		// 存储分区必须同时“清单声明”且“用户已授予”；nil 授予集沿用安装确认。
+		storageEnabled: slices.Contains(bundle.Record.Manifest.Capabilities, capability.Storage) &&
+			(options.GrantedCapabilities == nil || slices.Contains(options.GrantedCapabilities, capability.Storage)),
+		life: life, cancel: cancel, done: make(chan struct{}),
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()

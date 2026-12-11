@@ -125,14 +125,17 @@ host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文�
 
 可选数组 capabilities 声明插件需要的宿主能力：plugin.storage 使用按插件 ID
 隔离的持久化分区；network 允许 fetch 访问网络；system.openURL 允许用系统默认
-处理程序打开 http、https 和 mailto 链接。当前只支持这三项，其它名称在安装时
-拒绝。安装预览会展示声明并要求确认；用户可在设置中查看、撤销或重新授权，
-重启插件后生效。未声明或已撤销时运行时拒绝对应调用，但不构成操作系统级隔离。
-动态搜索隐藏会话始终不授予这些能力。
+处理程序打开 http、https 和 mailto 链接；filesystem.read 与 filesystem.write
+分别允许按绝对路径读取或原子写入普通文件。文件 API 单次最多 32 MiB，每个会话
+最多 4 项并发操作；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
+当前只支持上述五项，其它名称在安装时拒绝。安装预览会展示声明并要求确认；用户
+可在设置中查看、撤销或重新授权，重启插件后生效。未声明或已撤销时运行时拒绝
+对应调用，但这不构成操作系统级隔离。
 
 nspark-dev check 与 test-install 默认不声明任何能力；清单新增能力后，需要为
 每项重复传递 -capability <名称>，例如 -capability network，否则校验会按主机
-不支持该能力拒绝。CI 工作流中的 check 步骤也要同步补充这些参数。
+不支持该能力拒绝。例如，声明 filesystem.read 与 filesystem.write 时，校验需
+重复传入对应的 -capability 参数。CI 工作流中的 check 步骤也要同步补充这些参数。
 
 ## 编辑器类型提示
 

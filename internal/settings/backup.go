@@ -3,9 +3,7 @@ package settings
 import (
 	"crypto/aes"
 	"crypto/cipher"
-	"crypto/pbkdf2"
 	"crypto/rand"
-	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -14,6 +12,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"golang.org/x/crypto/argon2"
 )
 
 const (
@@ -23,11 +22,18 @@ const (
 	backupVersion uint32 = 1
 	// backupMinPassphrase 是最短口令长度，限制纯空格等弱输入。
 	backupMinPassphrase = 8
-	// backupKDFIterations 是 PBKDF2-HMAC-SHA256 迭代次数。
-	backupKDFIterations = 600_000
-	backupSaltBytes     = 16
-	backupNonceBytes    = 12
-	backupKeyBytes      = 32
+	// Argon2id 参数：64 MiB 内存、3 轮、4 线程，32 字节密钥。
+	// 参数写入文件头，后续调整仍可解密旧备份。
+	backupArgonTime    uint32 = 3
+	backupArgonMemory  uint32 = 64 * 1024
+	backupArgonThreads uint8  = 4
+	backupSaltBytes           = 16
+	backupNonceBytes          = 12
+	backupKeyBytes            = 32
+	// 解密时接受的最大参数，避免恶意文件要求过高内存。
+	backupArgonMaxTime    = 10
+	backupArgonMaxMemory  = 128 * 1024
+	backupArgonMaxThreads = 16
 	// backupValueMaxRunes 限制单个设置值的长度。
 	backupValueMaxRunes = 1024
 )
@@ -64,7 +70,10 @@ type backupEnvelope struct {
 	Format     string `json:"format"`
 	Version    uint32 `json:"version"`
 	Cipher     string `json:"cipher"`
-	Iterations int    `json:"iterations"`
+	KDF        string `json:"kdf"`
+	Time       uint32 `json:"time"`
+	Memory     uint32 `json:"memory"`
+	Threads    uint8  `json:"threads"`
 	Salt       string `json:"salt"`
 	Nonce      string `json:"nonce"`
 	Ciphertext string `json:"ciphertext"`
@@ -102,10 +111,7 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	if _, err := rand.Read(salt); err != nil {
 		return nil, fmt.Errorf("settings: backup salt: %w", err)
 	}
-	key, err := deriveBackupKey(passphrase, salt)
-	if err != nil {
-		return nil, err
-	}
+	key := deriveBackupKey(passphrase, salt, backupArgonTime, backupArgonMemory, backupArgonThreads)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("settings: backup cipher: %w", err)
@@ -121,7 +127,7 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 
 	envelope := backupEnvelope{
 		Format: backupFormat, Version: backupVersion, Cipher: "aes-256-gcm",
-		Iterations: backupKDFIterations,
+		KDF: "argon2id", Time: backupArgonTime, Memory: backupArgonMemory, Threads: backupArgonThreads,
 		Salt:       base64.StdEncoding.EncodeToString(salt),
 		Nonce:      base64.StdEncoding.EncodeToString(nonce),
 		Ciphertext: base64.StdEncoding.EncodeToString(aead.Seal(nil, nonce, plain, nil)),
@@ -151,8 +157,13 @@ func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error
 		return fmt.Errorf("%w: %w", ErrBackupFormat, err)
 	}
 	if envelope.Format != backupFormat || envelope.Version != backupVersion ||
-		envelope.Cipher != "aes-256-gcm" || envelope.Iterations != backupKDFIterations {
+		envelope.Cipher != "aes-256-gcm" || envelope.KDF != "argon2id" {
 		return fmt.Errorf("%w: unsupported backup header", ErrBackupFormat)
+	}
+	if envelope.Time == 0 || envelope.Time > backupArgonMaxTime ||
+		envelope.Memory < 8*1024 || envelope.Memory > backupArgonMaxMemory ||
+		envelope.Threads == 0 || envelope.Threads > backupArgonMaxThreads {
+		return fmt.Errorf("%w: unsupported kdf parameters", ErrBackupFormat)
 	}
 	salt, err := base64.StdEncoding.DecodeString(envelope.Salt)
 	if err != nil || len(salt) != backupSaltBytes {
@@ -167,10 +178,7 @@ func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error
 		return fmt.Errorf("%w: invalid ciphertext", ErrBackupFormat)
 	}
 
-	key, err := deriveBackupKey(passphrase, salt)
-	if err != nil {
-		return err
-	}
+	key := deriveBackupKey(passphrase, salt, envelope.Time, envelope.Memory, envelope.Threads)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return fmt.Errorf("settings: backup cipher: %w", err)
@@ -217,13 +225,9 @@ func validateBackupPassphrase(passphrase string) error {
 	return nil
 }
 
-// deriveBackupKey 用 PBKDF2-HMAC-SHA256 派生 AES-256 密钥。
-func deriveBackupKey(passphrase string, salt []byte) ([]byte, error) {
-	key, err := pbkdf2.Key(sha256.New, passphrase, salt, backupKDFIterations, backupKeyBytes)
-	if err != nil {
-		return nil, fmt.Errorf("settings: derive backup key: %w", err)
-	}
-	return key, nil
+// deriveBackupKey 用 Argon2id 派生 AES-256 密钥；参数来自文件头并已校验上限。
+func deriveBackupKey(passphrase string, salt []byte, time uint32, memory uint32, threads uint8) []byte {
+	return argon2.IDKey([]byte(passphrase), salt, time, memory, threads, backupKeyBytes)
 }
 
 // validateBackupValues 复制并校验允许的键值，未知键直接拒绝。

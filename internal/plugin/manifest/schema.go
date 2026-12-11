@@ -31,6 +31,21 @@ func buildManifestSchema() *jsonschema.Schema {
 			// 能力名格式尚未定稿，只限制非空、长度、数量和唯一性，不冻结字符集。
 			"capabilities": stringArray(1, maxCapabilityLength, maxCapabilities),
 			"singleton":    {Type: "boolean"},
+			"entries": {
+				Type:     "array",
+				MaxItems: jsonschema.Ptr(maxEntries),
+				Items: &jsonschema.Schema{
+					Type: "object",
+					Properties: map[string]*jsonschema.Schema{
+						"code":     boundedString(1, 64),
+						"title":    boundedString(1, maxEntryTitleLength),
+						"type":     boundedString(0, 16),
+						"keywords": stringArray(1, maxKeywordLength, maxKeywords),
+					},
+					Required:             []string{"code", "title"},
+					AdditionalProperties: falseSchema(),
+				},
+			},
 		},
 		Required:             []string{"format", "formatVersion", "target", "id", "name", "version", "entry", "hostApiVersion", "runtime"},
 		AdditionalProperties: falseSchema(),

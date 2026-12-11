@@ -563,3 +563,39 @@ func TestParseSingleton(t *testing.T) {
 		})
 	}
 }
+
+// TestParseEntries 验证多入口协议校验：唯一 code、文本类型与边界。
+func TestParseEntries(t *testing.T) {
+	base := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [
+			{"code": "clock", "title": "时钟", "keywords": ["时间"]},
+			{"code": "countdown", "title": "倒计时", "type": "text"}
+		],`, 1)
+	parsed, err := Parse([]byte(base))
+	if err != nil {
+		t.Fatalf("Parse(entries) error = %v", err)
+	}
+	if len(parsed.Entries) != 2 || parsed.Entries[0].Code != "clock" || parsed.Entries[1].Title != "倒计时" {
+		t.Fatalf("entries = %+v", parsed.Entries)
+	}
+
+	for _, tc := range []struct {
+		name    string
+		entry   string
+		invalid bool
+	}{
+		{name: "重复 code", entry: `{"code":"clock","title":"重复"}`, invalid: true},
+		{name: "非法 code", entry: `{"code":"Clock X","title":"大写"}`, invalid: true},
+		{name: "未知类型", entry: `{"code":"files","title":"文件","type":"files"}`, invalid: true},
+		{name: "标题为空", entry: `{"code":"empty","title":"  "}`, invalid: true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+				`"format": "nspark-plugin", "entries": [{"code":"clock","title":"时钟"},`+tc.entry+`],`, 1)
+			_, err := Parse([]byte(data))
+			if tc.invalid && err == nil {
+				t.Fatal("非法入口未被拒绝")
+			}
+		})
+	}
+}

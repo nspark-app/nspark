@@ -14,6 +14,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"unicode/utf8"
 
 	"github.com/google/jsonschema-go/jsonschema"
 	"golang.org/x/mod/semver"
@@ -47,7 +48,14 @@ const (
 	maxKeywords         = 32
 	maxCapabilityLength = 64
 	maxCapabilities     = 64
+	maxEntries          = 16
+	maxEntryTitleLength = 128
 )
+
+// entryCodePattern 约定包内入口 code：小写字母开头，可含数字、下划线和连字符。
+const entryCodePattern = `^[a-z][a-z0-9_-]{0,63}$`
+
+var entryCodeRegexp = regexp.MustCompile(entryCodePattern)
 
 // idPattern 匹配小写、点分的组织/反向域名形式。
 //
@@ -80,6 +88,20 @@ type Manifest struct {
 	// Singleton 声明插件为单例：再次打开时聚焦已有实例，而不是创建新实例。
 	// 默认 false 保持多实例；真正的实例复用由宿主按插件 ID 实现。
 	Singleton bool `json:"singleton,omitempty"`
+	// Entries 声明同一包内的多个功能入口；为空时整个插件作为一个入口。
+	// code 在包内唯一，宿主用它生成独立搜索结果。
+	Entries []Entry `json:"entries,omitempty"`
+}
+
+// Entry 是插件包内的一个功能入口。
+//
+// 当前只支持静态文本入口（Type 为空或 text）；文件/图片匹配与进入参数随
+// 动态搜索阶段扩展。Code 稳定且包内唯一，不随显示名称变化。
+type Entry struct {
+	Code     string   `json:"code"`
+	Title    string   `json:"title"`
+	Type     string   `json:"type,omitempty"`
+	Keywords []string `json:"keywords,omitempty"`
 }
 
 // Runtime 描述插件对 NSGo 运行时的兼容要求。
@@ -200,6 +222,9 @@ func Parse(data []byte) (Manifest, error) {
 	if len(m.Capabilities) == 0 {
 		m.Capabilities = nil
 	}
+	if len(m.Entries) == 0 {
+		m.Entries = nil
+	}
 
 	return m, nil
 }
@@ -211,6 +236,10 @@ func Parse(data []byte) (Manifest, error) {
 func (m Manifest) Clone() Manifest {
 	m.Keywords = slices.Clone(m.Keywords)
 	m.Capabilities = slices.Clone(m.Capabilities)
+	m.Entries = slices.Clone(m.Entries)
+	for i := range m.Entries {
+		m.Entries[i].Keywords = slices.Clone(m.Entries[i].Keywords)
+	}
 
 	return m
 }
@@ -280,7 +309,36 @@ func validateSemantics(m Manifest) error {
 	if err := validateVersion(m.Runtime.NSGo); err != nil {
 		return &ParseError{Field: "runtime.nsgo", Err: err}
 	}
+	if err := validateEntries(m.Entries); err != nil {
+		return err
+	}
 
+	return nil
+}
+
+// validateEntries 检查多入口的 code 唯一性、标题与当前支持的静态文本类型。
+func validateEntries(entries []Entry) error {
+	if len(entries) > maxEntries {
+		return &ParseError{Field: "entries", Err: fmt.Errorf("%w: more than %d entries", ErrInvalidManifest, maxEntries)}
+	}
+	seen := make(map[string]struct{}, len(entries))
+	for index, entry := range entries {
+		field := fmt.Sprintf("entries[%d]", index)
+		if !entryCodeRegexp.MatchString(entry.Code) {
+			return &ParseError{Field: field + ".code", Err: fmt.Errorf("%w: invalid entry code %q", ErrInvalidManifest, entry.Code)}
+		}
+		if _, ok := seen[entry.Code]; ok {
+			return &ParseError{Field: field + ".code", Err: fmt.Errorf("%w: duplicate entry code %q", ErrInvalidManifest, entry.Code)}
+		}
+		seen[entry.Code] = struct{}{}
+		title := strings.TrimSpace(entry.Title)
+		if title == "" || utf8.RuneCountInString(title) > maxEntryTitleLength {
+			return &ParseError{Field: field + ".title", Err: fmt.Errorf("%w: entry title is empty or too long", ErrInvalidManifest)}
+		}
+		if entry.Type != "" && entry.Type != "text" {
+			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
+		}
+	}
 	return nil
 }
 

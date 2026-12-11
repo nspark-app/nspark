@@ -294,7 +294,7 @@ func (h *launcherHost) openPlugin(id string) error {
 // openPluginEntry 打开插件入口；清单声明 singleton 时优先聚焦已有加载/运行实例。
 // 默认多实例不变：只有显式单例插件才复用，且当前仅聚焦，不重建会话。
 func (h *launcherHost) openPluginEntry(entry search.Entry) error {
-	id := strings.TrimPrefix(entry.ID, "plugin:")
+	id, _ := splitPluginEntryID(entry.ID)
 	if entry.Singleton && id != "" && id != entry.ID {
 		inst := h.ensure()
 		if h.focusRunning(id, inst) {

@@ -481,3 +481,42 @@ func TestPluginSearchStartupAndLateApplicationScan(t *testing.T) {
 		t.Fatal("normal application opening regressed")
 	}
 }
+
+// TestPluginSearchEntriesMultiEntry 验证清单多入口生成独立搜索结果且共享插件单例标记。
+func TestPluginSearchEntriesMultiEntry(t *testing.T) {
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	record.Manifest.Singleton = true
+	record.Manifest.Entries = []manifest.Entry{
+		{Code: "clock", Title: "时钟面板", Keywords: []string{"时间"}},
+		{Code: "countdown", Title: "倒计时", Keywords: []string{"计时"}},
+	}
+	entries, err := pluginSearchEntries([]catalog.Record{record})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 2 {
+		t.Fatalf("入口数量 = %d，期望 2", len(entries))
+	}
+	byID := make(map[string]search.Entry, len(entries))
+	for _, entry := range entries {
+		byID[entry.ID] = entry
+	}
+	wantIDs := []string{
+		"plugin:" + hostTestPluginID + "#clock",
+		"plugin:" + hostTestPluginID + "#countdown",
+	}
+	for _, want := range wantIDs {
+		entry, ok := byID[want]
+		if !ok || entry.Kind != search.Plugin || !entry.Singleton {
+			t.Fatalf("入口 %q = %+v, %v", want, entry, ok)
+		}
+	}
+	idx := search.NewIndex(entries)
+	matched := idx.Match("倒计时")
+	if len(matched) != 1 || matched[0].ID != wantIDs[1] {
+		t.Fatalf("倒计时匹配 = %+v", matched)
+	}
+	if matched := idx.Match(hostTestPluginID); len(matched) != 2 {
+		t.Fatalf("插件 ID 应匹配全部入口，实际 %+v", matched)
+	}
+}

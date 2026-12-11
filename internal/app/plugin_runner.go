@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -120,8 +119,10 @@ type pluginRunner struct {
 	detach      func()
 	generation  uint64
 	currentID   string
-	session     pluginSession
-	node        core.Node
+	// currentEntry 记录本次打开的清单入口 code；参数传递随动态搜索阶段接入。
+	currentEntry string
+	session      pluginSession
+	node         core.Node
 	// 搜索与插件正文归本次运行的稳定作用域，原地分离只重新放置标题栏。
 	searchOwner     *core.Scope
 	titleSearch     *titlesearch.Search
@@ -274,7 +275,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 	if r == nil || r.open == nil || r.view == nil || r.view.Disposed() {
 		return errPluginNotRunnable
 	}
-	id := strings.TrimPrefix(entry.ID, "plugin:")
+	id, entryCode := splitPluginEntryID(entry.ID)
 	if id == "" || id == entry.ID {
 		return errors.New("app: unknown plugin entry")
 	}
@@ -295,6 +296,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			r.generation++
 			generation := r.generation
 			r.currentID = id
+			r.currentEntry = entryCode
 			r.view.Run(func() {
 				r.searchOwner = r.view.Child()
 				r.titleSearch = titlesearch.New(r.searchOwner)

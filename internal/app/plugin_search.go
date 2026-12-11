@@ -4,11 +4,28 @@ import (
 	"errors"
 	"reflect"
 	"slices"
+	"strings"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
 )
+
+// pluginEntryID 拼接插件功能入口的搜索 ID；code 为空时表示整包入口。
+func pluginEntryID(pluginID, code string) string {
+	if code == "" {
+		return "plugin:" + pluginID
+	}
+	return "plugin:" + pluginID + "#" + code
+}
+
+// splitPluginEntryID 从搜索 ID 取出插件 ID 与可选入口 code。
+func splitPluginEntryID(raw string) (pluginID, code string) {
+	raw = strings.TrimPrefix(raw, "plugin:")
+	pluginID, code, _ = strings.Cut(raw, "#")
+
+	return pluginID, code
+}
 
 // errPluginNotRunnable 表示启动器无法为该插件条目建立内嵌运行会话。
 var errPluginNotRunnable = errors.New("app: plugin runtime is not connected")
@@ -27,16 +44,31 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 			continue
 		}
 
-		keywords := slices.Clone(record.Manifest.Keywords)
-		keywords = append(keywords, record.Manifest.Description, record.Manifest.ID)
-		entries = append(entries, search.Entry{
-			ID:        "plugin:" + record.Manifest.ID,
-			Title:     record.Manifest.Name,
-			Kind:      search.Plugin,
-			Icon:      "apps",
-			Keywords:  keywords,
-			Singleton: record.Manifest.Singleton,
-		})
+		baseKeywords := slices.Clone(record.Manifest.Keywords)
+		baseKeywords = append(baseKeywords, record.Manifest.Description, record.Manifest.ID)
+		if len(record.Manifest.Entries) == 0 {
+			entries = append(entries, search.Entry{
+				ID:        "plugin:" + record.Manifest.ID,
+				Title:     record.Manifest.Name,
+				Kind:      search.Plugin,
+				Icon:      "apps",
+				Keywords:  baseKeywords,
+				Singleton: record.Manifest.Singleton,
+			})
+			continue
+		}
+		for _, feature := range record.Manifest.Entries {
+			keywords := slices.Clone(feature.Keywords)
+			keywords = append(keywords, baseKeywords...)
+			entries = append(entries, search.Entry{
+				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:     feature.Title,
+				Kind:      search.Plugin,
+				Icon:      "apps",
+				Keywords:  keywords,
+				Singleton: record.Manifest.Singleton,
+			})
+		}
 	}
 
 	return mergeEntries(nil, entries), nil

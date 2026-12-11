@@ -110,6 +110,10 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 可选字段 singleton: true 表示同一插件只保留一个运行实例；再次打开时聚焦已有
 实例，而不是创建新窗口。缺省为 false，保持默认多实例。
 
+可选数组 entries 在一个包内声明多个功能入口：每项包含包内唯一的 code、
+title，以及可选的 type（当前仅支持 text）和 keywords。宿主为每个入口生成
+独立搜索结果，打开的是同一插件包。
+
 ## 编辑器类型提示
 
 项目创建时已生成 .nsgo/types；GoLand 和 VS Code 会据此解析 nsgo、nsgo/ui

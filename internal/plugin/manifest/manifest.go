@@ -50,6 +50,9 @@ const (
 	maxCapabilities     = 64
 	maxEntries          = 16
 	maxEntryTitleLength = 128
+	maxEntryParams      = 16
+	maxParamKeyLength   = 64
+	maxParamValueLength = 256
 )
 
 // entryCodePattern 约定包内入口 code：小写字母开头，可含数字、下划线和连字符。
@@ -98,10 +101,13 @@ type Manifest struct {
 // 当前只支持静态文本入口（Type 为空或 text）；文件/图片匹配与进入参数随
 // 动态搜索阶段扩展。Code 稳定且包内唯一，不随显示名称变化。
 type Entry struct {
-	Code     string   `json:"code"`
-	Title    string   `json:"title"`
-	Type     string   `json:"type,omitempty"`
-	Keywords []string `json:"keywords,omitempty"`
+	Code     string            `json:"code"`
+	Title    string            `json:"title"`
+	Type     string            `json:"type,omitempty"`
+	Keywords []string          `json:"keywords,omitempty"`
+	// Params 是随入口传入插件的静态参数，例如模式或初始视图；只允许短字符串，
+	// 不作为文件路径或敏感数据通道。
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // Runtime 描述插件对 NSGo 运行时的兼容要求。
@@ -239,6 +245,13 @@ func (m Manifest) Clone() Manifest {
 	m.Entries = slices.Clone(m.Entries)
 	for i := range m.Entries {
 		m.Entries[i].Keywords = slices.Clone(m.Entries[i].Keywords)
+		if m.Entries[i].Params != nil {
+			params := make(map[string]string, len(m.Entries[i].Params))
+			for key, value := range m.Entries[i].Params {
+				params[key] = value
+			}
+			m.Entries[i].Params = params
+		}
 	}
 
 	return m
@@ -337,6 +350,15 @@ func validateEntries(entries []Entry) error {
 		}
 		if entry.Type != "" && entry.Type != "text" {
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
+		}
+		if len(entry.Params) > maxEntryParams {
+			return &ParseError{Field: field + ".params", Err: fmt.Errorf("%w: more than %d params", ErrInvalidManifest, maxEntryParams)}
+		}
+		for key, value := range entry.Params {
+			if strings.TrimSpace(key) == "" || len(key) > maxParamKeyLength ||
+				utf8.RuneCountInString(value) > maxParamValueLength {
+				return &ParseError{Field: field + ".params", Err: fmt.Errorf("%w: invalid param %q", ErrInvalidManifest, key)}
+			}
 		}
 	}
 	return nil

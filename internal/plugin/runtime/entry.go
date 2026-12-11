@@ -11,15 +11,16 @@ const (
 )
 
 type entryInfo struct {
-	Code string `json:"code"`
+	Code   string            `json:"code"`
+	Params map[string]string `json:"params,omitempty"`
 }
 
 // newEntryHost 为声明了多入口且本次以具体 code 打开的插件提供最小 Host。
 // 只注册 plugin.entry 一个只读方法；其余 Host 能力仍然不可达。
-func newEntryHost(code string) (*core.Host, *pkg.Capabilities) {
+func newEntryHost(code string, params map[string]string) (*core.Host, *pkg.Capabilities) {
 	host := core.NewHost()
 	host.Handle(EntryInfoMethod, func(call *core.HostCall) {
-		call.Resolve(entryInfo{Code: code})
+		call.Resolve(entryInfo{Code: code, Params: params})
 	})
 
 	return host, &pkg.Capabilities{Host: []string{EntryInfoMethod}}

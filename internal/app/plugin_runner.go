@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"maps"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -61,6 +62,9 @@ type grantedCapabilitiesContextKey struct{}
 
 // entryCodeContextKey 把本次打开的多入口 code 传给后台会话构造。
 type entryCodeContextKey struct{}
+
+// entryParamsContextKey 把所选入口的静态参数传给后台会话构造。
+type entryParamsContextKey struct{}
 
 // pluginSessionOpener 在后台读取固定已安装版本并建立会话。
 // 实现必须在返回后继续遵守 ctx 的取消，调用方不会在成功时立即取消它。
@@ -290,6 +294,13 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 	if r.grants != nil {
 		granted = r.grants(id, record.Manifest.Capabilities)
 	}
+	var entryParams map[string]string
+	for _, feature := range record.Manifest.Entries {
+		if feature.Code == entryCode {
+			entryParams = maps.Clone(feature.Params)
+			break
+		}
+	}
 
 	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
 	// 使生命周期 context 和加载期限归属应用级 owner，不随结果列表重建被取消。
@@ -307,6 +318,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			cancelCtx, cancel := context.WithCancel(r.cx.Context())
 			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
 			ctx = context.WithValue(ctx, entryCodeContextKey{}, entryCode)
+			ctx = context.WithValue(ctx, entryParamsContextKey{}, entryParams)
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
 			r.message.Set("")

@@ -112,8 +112,9 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 
 可选数组 entries 在一个包内声明多个功能入口：每项包含包内唯一的 code、
 title，以及可选的 type（当前仅支持 text）和 keywords。宿主为每个入口生成
-独立搜索结果，打开的是同一插件包。以具体入口打开时，插件可通过
-host.call("plugin.entry") 读取 { code }；整包入口不注入 Host。
+独立搜索结果，打开的是同一插件包。每项还可带 params 字符串映射；以具体入口
+打开时，插件可通过 host.call("plugin.entry") 读取 { code, params }；整包入口
+不注入 Host。
 
 ## 编辑器类型提示
 

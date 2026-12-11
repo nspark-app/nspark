@@ -29,6 +29,7 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 
 	options := sessionOptions()
 	options.EntryCode = "clock"
+	options.EntryParams = map[string]string{"mode": "compact"}
 	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -44,7 +45,7 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 	})
 	app.WaitUntil(5*time.Second, func() bool {
 		text := app.Find("id:entry-result").Text
-		return strings.Contains(text, `"code":"clock"`) && strings.Contains(text, `"available":true`)
+		return strings.Contains(text, `"code":"clock"`) && strings.Contains(text, `"mode":"compact"`) && strings.Contains(text, `"available":true`)
 	})
 
 	// 整包入口（无 code）保持空 Host。

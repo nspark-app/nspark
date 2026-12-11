@@ -85,6 +85,8 @@ type Options struct {
 	GrantedCapabilities []string
 	// EntryCode 是本次打开的清单功能入口；为空时保持整包入口与空 Host。
 	EntryCode string
+	// EntryParams 是所选入口声明的静态参数，只读展示给插件。
+	EntryParams map[string]string
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -140,6 +142,7 @@ type Session struct {
 	storageEnabled bool
 	// entryCode 非空时提供只读 plugin.entry Host 方法；其余 Host 能力仍不可达。
 	entryCode         string
+	entryParams       map[string]string
 	entryHost         *core.Host
 	entryCapabilities *pkg.Capabilities
 }
@@ -190,7 +193,8 @@ func New(
 	}
 	if options.EntryCode != "" {
 		s.entryCode = options.EntryCode
-		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode)
+		s.entryParams = options.EntryParams
+		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode, options.EntryParams)
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -332,7 +336,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 	if bridge != nil {
 		// 多入口 code 与标题栏搜索共用本次会话的 Host；入口方法只读自身身份。
 		if s.entryCode != "" {
-			bridge.addEntryMethod(s.entryCode)
+			bridge.addEntryMethod(s.entryCode, s.entryParams)
 		}
 		sandbox.Host = bridge.host
 		sandbox.Capabilities = bridge.capabilities()

@@ -41,6 +41,11 @@ func buildManifestSchema() *jsonschema.Schema {
 						"title":    boundedString(1, maxEntryTitleLength),
 						"type":     boundedString(0, 16),
 						"keywords": stringArray(1, maxKeywordLength, maxKeywords),
+						"params": {
+							Type:                 "object",
+							MaxProperties:        jsonschema.Ptr(maxEntryParams),
+							AdditionalProperties: boundedString(0, maxParamValueLength),
+						},
 					},
 					Required:             []string{"code", "title"},
 					AdditionalProperties: falseSchema(),

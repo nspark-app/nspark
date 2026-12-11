@@ -599,3 +599,23 @@ func TestParseEntries(t *testing.T) {
 		})
 	}
 }
+
+// TestParseEntryParams 验证入口静态参数为短字符串映射且拒绝超限值。
+func TestParseEntryParams(t *testing.T) {
+	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [{"code":"clock","title":"时钟","params":{"mode":"compact"}}],`, 1)
+	parsed, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse(params) error = %v", err)
+	}
+	if len(parsed.Entries) != 1 || parsed.Entries[0].Params["mode"] != "compact" {
+		t.Fatalf("params = %+v", parsed.Entries)
+	}
+
+	long := strings.Repeat("x", maxParamValueLength+1)
+	data = strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [{"code":"clock","title":"时钟","params":{"mode":"`+long+`"}}],`, 1)
+	if _, err := Parse([]byte(data)); err == nil {
+		t.Fatal("超长参数未被拒绝")
+	}
+}

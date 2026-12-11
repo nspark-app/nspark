@@ -89,6 +89,9 @@ type Options struct {
 	EntryParams map[string]string
 	// EntryInput 是剪贴板内容匹配打开时交给插件的最小输入上下文。
 	EntryInput *EntryInput
+	// DynamicSearch 为 mainPush 隐藏会话启用动态搜索 Host。
+	// 不能与 EntryCode、EntryParams 或 EntryInput 同时使用。
+	DynamicSearch bool
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -139,6 +142,8 @@ type Session struct {
 	owner       *core.Scope
 	view        *tsx.ViewRuntime
 	titleSearch *titleSearchBridge
+	// dynamicSearch 只用于 mainPush 隐藏会话；与 titleSearch 互斥。
+	dynamicSearch *dynamicSearchBridge
 	// storageEnabled 表示清单声明了 plugin.storage；只有声明时沙箱才开放
 	// 按插件 ID 隔离的持久化分区，未声明时保持 Storage 模块拒绝。
 	storageEnabled bool
@@ -168,6 +173,9 @@ func New(
 	if reader == nil {
 		return nil, ErrInvalidReader
 	}
+	if options.DynamicSearch && (options.EntryCode != "" || len(options.EntryParams) != 0 || options.EntryInput != nil) {
+		return nil, ErrDynamicSearchOptions
+	}
 	bundle, err := reader.ReadBundle(ctx, id, expectedTransactionID, install.BundlePolicy{
 		ManifestBytes: options.ManifestBytes,
 		BundleBytes:   options.BundleBytes,
@@ -194,7 +202,9 @@ func New(
 			(options.GrantedCapabilities == nil || slices.Contains(options.GrantedCapabilities, capability.Storage)),
 		life: life, cancel: cancel, done: make(chan struct{}),
 	}
-	if options.EntryCode != "" || options.EntryInput != nil {
+	if options.DynamicSearch {
+		s.dynamicSearch = newDynamicSearchBridge()
+	} else if options.EntryCode != "" || options.EntryInput != nil {
 		s.entryCode = options.EntryCode
 		s.entryParams = options.EntryParams
 		s.entryInput = options.EntryInput
@@ -319,6 +329,7 @@ func (s *Session) render(cx *core.Scope) core.Node {
 func (s *Session) sandbox() tsx.Sandbox {
 	s.mu.Lock()
 	bridge := s.titleSearch
+	dynamic := s.dynamicSearch
 	storageEnabled := s.storageEnabled
 	s.mu.Unlock()
 	sandbox := tsx.Sandbox{
@@ -345,6 +356,11 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Host = bridge.host
 		sandbox.Capabilities = bridge.capabilities()
 		sandbox.Grant = bridge.capabilities()
+	} else if dynamic != nil {
+		capabilities := dynamic.capabilities()
+		sandbox.Host = dynamic.host
+		sandbox.Capabilities = capabilities
+		sandbox.Grant = capabilities
 	} else if s.entryHost != nil {
 		sandbox.Host = s.entryHost
 		sandbox.Capabilities = s.entryCapabilities
@@ -409,9 +425,13 @@ func (s *Session) requestClose(reason error) {
 	s.state.Phase = PhaseClosing
 	owner, view, bound, cancel := s.owner, s.view, s.isBound, s.cancel
 	bridge := s.titleSearch
+	dynamic := s.dynamicSearch
 	s.mu.Unlock()
 
 	bridge.close()
+	if dynamic != nil {
+		dynamic.close()
+	}
 	cause := diagnostic
 	if cause == nil {
 		cause = ErrClosed
@@ -461,10 +481,14 @@ func (s *Session) finish() {
 	s.state.Phase = PhaseClosed
 	s.owner, s.view, s.source = nil, nil, ""
 	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
-	s.life, s.cancel, s.stop, s.titleSearch = nil, nil, nil, nil
+	dynamic := s.dynamicSearch
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch = nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
+	if dynamic != nil {
+		dynamic.close()
+	}
 	if stop != nil {
 		stop()
 	}

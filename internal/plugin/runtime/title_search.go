@@ -50,7 +50,7 @@ func (s *Session) BindTitleSearch(search *titlesearch.Search) error {
 	if s.isBound {
 		return ErrAlreadyMounted
 	}
-	if s.titleSearch != nil {
+	if s.titleSearch != nil || s.dynamicSearch != nil {
 		return ErrTitleSearchBound
 	}
 	bridge, err := newTitleSearchBridge(search, func() bool {

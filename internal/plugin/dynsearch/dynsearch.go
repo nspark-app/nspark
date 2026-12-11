@@ -112,9 +112,10 @@ type ResultsReply struct {
 	Accepted bool `json:"accepted"`
 }
 
-// SelectReply 是宿主接受选择答复后的应答。
+// SelectReply 是宿主接受选择答复后的应答；Accepted 为假表示请求已过期。
 type SelectReply struct {
-	Version int `json:"version"`
+	Version  int  `json:"version"`
+	Accepted bool `json:"accepted"`
 }
 
 // NewRequestID 生成不可猜测的请求 ID；插件只能回显，不能自行构造匹配。
@@ -206,6 +207,21 @@ func DecodeSelectResult(data any) (SelectResultRequest, error) {
 // ValidQuery 报告查询文本是否在协议上限内。
 func ValidQuery(text string) bool {
 	return utf8.ValidString(text) && utf8.RuneCountInString(text) <= MaxQueryRunes
+}
+
+// ValidRequestID 报告请求 ID 是否为空或只含宿主生成时的安全字符。
+func ValidRequestID(id string) bool {
+	if id == "" || len(id) > MaxRequestIDBytes {
+		return false
+	}
+	for index := 0; index < len(id); index++ {
+		c := id[index]
+		if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '_' || c == '-' {
+			continue
+		}
+		return false
+	}
+	return true
 }
 
 // ValidCode 报告入口 code 是否为空或满足清单的入口 code 边界。

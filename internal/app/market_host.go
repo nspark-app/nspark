@@ -123,6 +123,7 @@ func (session *marketSession) options() settingsview.MarketViewOptions {
 		Refresh:  session.refresh,
 		Install:  session.install,
 		LoadIcon: session.loadIcon,
+		OpenURL:  func(url string) { session.cx.OpenURL(url, nil) },
 	}
 }
 

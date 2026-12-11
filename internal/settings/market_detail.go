@@ -34,7 +34,7 @@ func pluginMarketDetailView(settings Options, pluginState installflow.State, col
 	}
 	label, enabled := pluginMarketInstallLabel(settings, pluginState, snapshot, entry)
 	body := core.View{Style: core.Style{Direction: core.Column, Padding: core.Edges{Top: 16, Right: 20, Bottom: 32, Left: 20}}, Children: []core.Node{
-		marketDetailHero(entry, source, asset, colors),
+		marketDetailHero(entry, source, asset, colors, settings.Market.OpenURL),
 		marketDetailTabs(page, colors),
 		core.Show{When: func() bool { return page.detailTab.Get() == "details" }, Then: func(*core.Scope) core.Node { return marketDetailDescription(entry, source, colors) }},
 		core.Show{When: func() bool { return page.detailTab.Get() == "updates" }, Then: func(*core.Scope) core.Node { return marketDetailUpdates(entry, colors) }},
@@ -44,7 +44,7 @@ func pluginMarketDetailView(settings Options, pluginState installflow.State, col
 		Actions: []core.Node{pluginMarketDetailInstallButton(settings, colors, entry, label, enabled)}, Body: body})
 }
 
-func marketDetailHero(entry market.Entry, source, asset string, colors settingsTheme) core.Node {
+func marketDetailHero(entry market.Entry, source, asset string, colors settingsTheme, openURL func(string)) core.Node {
 	style := pluginMarketCategoryStyle(pluginMarketCategory(entry))
 	return core.View{TestID: "plugin-market-detail-hero", Style: core.Style{Direction: core.Column, Gap: 16, Padding: core.Edges{Top: 8, Bottom: 18}}, Children: []core.Node{
 		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16}, Children: []core.Node{
@@ -56,7 +56,7 @@ func marketDetailHero(entry market.Entry, source, asset string, colors settingsT
 				}},
 				core.Text{TestID: "plugin-market-detail-description", Content: entry.Description, MaxLines: 3, Style: core.Style{Color: colors.subtle, FontSize: 12}},
 			}},
-			marketDetailRepositoryLink(entry.Repository),
+			marketDetailRepositoryLink(entry.Repository, openURL),
 		}},
 		core.View{TestID: "plugin-market-detail-stats", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Padding: core.Symmetric(14, 0), Borders: core.Edges{Top: 1, Bottom: 1}, BorderColor: colors.border}, Children: []core.Node{
 			marketDetailStat(colors, "开发者", repositoryOwner(entry.Repository), "developer"),
@@ -67,9 +67,16 @@ func marketDetailHero(entry market.Entry, source, asset string, colors settingsT
 	}}
 }
 
-func marketDetailRepositoryLink(repository string) core.Node {
-	return base.Button{TestID: "plugin-market-detail-repository-link", Label: "仓库 " + repository, Disabled: func() bool { return repository == "" },
+func marketDetailRepositoryLink(repository string, openURL func(string)) core.Node {
+	return base.Button{TestID: "plugin-market-detail-repository-link", Label: "打开仓库 " + repository,
+		Disabled: func() bool { return repository == "" || openURL == nil },
 		Style:    core.Style{Width: core.Pt(32), Height: core.Pt(32)},
+		OnPress: func(core.PressEvent) {
+			if repository == "" || openURL == nil {
+				return
+			}
+			openURL("https://github.com/" + repository)
+		},
 		Children: []core.Node{core.Icon{SVG: lucide.Github(), Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}}}
 }
 

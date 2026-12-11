@@ -23,13 +23,15 @@ type marketTestHarness struct {
 	section     *core.Signal[string]
 	refresh     chan struct{}
 	installs    chan market.Entry
+	openedURLs  chan string
 }
 
 func startMarketTest(t *testing.T) *marketTestHarness {
 	t.Helper()
 	h := &marketTestHarness{
-		refresh:  make(chan struct{}, 4),
-		installs: make(chan market.Entry, 4),
+		refresh:    make(chan struct{}, 4),
+		installs:   make(chan market.Entry, 4),
+		openedURLs: make(chan string, 4),
 	}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		h.pluginState = core.NewSignal(cx, &installflow.State{Phase: installflow.Idle})
@@ -46,6 +48,7 @@ func startMarketTest(t *testing.T) *marketTestHarness {
 				State:   func() MarketState { return h.marketState.Get().Clone() },
 				Refresh: func() { h.refresh <- struct{}{} },
 				Install: func(entry market.Entry) { h.installs <- entry },
+				OpenURL: func(url string) { h.openedURLs <- url },
 			},
 		}))
 	}, testDesktopEnvironment())
@@ -148,6 +151,15 @@ func TestPluginMarketEntryOpensDetailAndReturnsToList(t *testing.T) {
 		if !strings.Contains(visible, want) {
 			t.Fatalf("market detail missing %q: %q", want, visible)
 		}
+	}
+	h.surface.Press("id:plugin-market-detail-repository-link")
+	select {
+	case got := <-h.openedURLs:
+		if got != "https://github.com/"+entry.Repository {
+			t.Fatalf("仓库链接 = %q", got)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("仓库链接没有打开")
 	}
 	h.surface.Press("id:plugin-market-detail-tab-updates")
 	h.surface.Find("id:plugin-market-detail-updates")

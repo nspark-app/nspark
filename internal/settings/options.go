@@ -144,6 +144,9 @@ type MarketViewOptions struct {
 	State   func() MarketState
 	Refresh func()
 	Install func(market.Entry)
+	// OpenURL 打开目录条目的公开仓库地址；nil 时仓库入口禁用，不由设置页
+	// 自行联网或猜测可用浏览器通道。
+	OpenURL func(string)
 	// LoadIcon 在后台有界读取目录图标，返回规范 PNG data URI；nil 时使用内置图标。
 	LoadIcon func(context.Context, string, core.ResourceInfo) (string, error)
 }

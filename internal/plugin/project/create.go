@@ -47,6 +47,40 @@ node_modules/
 .nsgo/
 `
 
+// ciWorkflowTemplate 在打 v* 标签时构建并上传 .nspp 到 GitHub Release。
+//
+// 只安装公开开发者工具并运行 pack/check，不签名、不注入密钥；资产名固定为
+// plugin.nspp，可在 README 的 releaseAsset 中写明或按需改名。
+const ciWorkflowTemplate = `name: Release plugin package
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version: "1.27.4"
+      - name: Install nspark-dev
+        run: go install github.com/nspark-dev/nspark/cmd/nspark-dev@latest
+      - name: Pack plugin
+        run: nspark-dev pack -output dist/plugin.nspp .
+      - name: Check package
+        run: nspark-dev check -host-api 1 -nsgo 0.5.0 dist/plugin.nspp
+      - name: Publish release asset
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/plugin.nspp
+`
+
 // tsconfigTemplate 让编辑器继承 nspark-dev types 生成的 NSGo 声明。
 const tsconfigTemplate = `{
   "extends": "./.nsgo/tsconfig.json",
@@ -66,6 +100,7 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
 - manifest.json：插件清单，entry 为 bundle.js，默认不申请 capability。
 - src/main.tsx：最小原生 TSX 界面源码。
 - tsconfig.json：TypeScript 工程配置，继承 .nsgo/tsconfig.json。
+- .github/workflows/release.yml：打 v* 标签时构建并上传 .nspp 的 CI 工作流。
 - bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
 
 manifest.json 的 category 描述插件分类，是可选字符串，最多 32 个 Unicode 字符。
@@ -124,6 +159,13 @@ nspark/title-search 仅提供 types 生成的 DTO，用 import type 引入，没
 }
 ` + "```\n" + `
 id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定精确资产名，省略时选最新正式 Release 中首个 .nspp 资产。发现结果标为“第三方 · 未验证”；安装仍由 NSpark 本地校验包内容和清单，不代表代码通过安全审查。
+
+## CI 发布
+
+模板包含 .github/workflows/release.yml：推送 v* 标签时安装公开的 nspark-dev，
+运行 pack 与 check，并把 dist/plugin.nspp 上传为 GitHub Release 资产。工作流
+不注入签名密钥；资产名如需与 README fence 的 releaseAsset 一致，可在工作流
+中改名后再上传。
 
 ## 当前边界
 
@@ -313,6 +355,7 @@ func writeProject(root *os.Root, manifestData []byte, options CreateOptions) err
 		{"tsconfig.json", []byte(tsconfigTemplate)},
 		{"README.md", []byte(readme)},
 		{".gitignore", []byte(gitignoreTemplate)},
+		{".github/workflows/release.yml", []byte(ciWorkflowTemplate)},
 	}
 	for _, file := range files {
 		if err := writeExclusiveFile(root, file.name, file.data); err != nil {
@@ -331,6 +374,12 @@ func writeExclusiveFile(root *os.Root, logical string, data []byte) error {
 	}
 	if !filepath.IsLocal(local) {
 		return fmt.Errorf("%w: %q is not local", ErrInvalidTarget, logical)
+	}
+	// 嵌套文件（例如 .github/workflows）先创建父目录；根内 MkdirAll 不逃逸。
+	if dir := filepath.Dir(local); dir != "." {
+		if err := root.MkdirAll(dir, 0o755); err != nil {
+			return fmt.Errorf("%w: create directory for %q: %w", ErrInvalidTarget, logical, err)
+		}
 	}
 
 	file, err := root.OpenFile(local, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o644)

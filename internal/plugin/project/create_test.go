@@ -72,7 +72,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(README.md) error = %v", err)
 	}
-	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符", "titleSearch.configure", "nspark/title-search", "```nspark-plugin\n", "releaseAsset"} {
+	for _, want := range []string{"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符", "titleSearch.configure", "nspark/title-search", "```nspark-plugin\n", "releaseAsset", "CI 发布"} {
 		if !strings.Contains(string(readme), want) {
 			t.Fatalf("README.md missing %q:\n%s", want, readme)
 		}
@@ -96,6 +96,16 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		t.Fatalf("tsconfig.json missing NSGo extends:\n%s", tsconfig)
 	}
 
+	workflow, err := os.ReadFile(filepath.Join(dir, ".github", "workflows", "release.yml"))
+	if err != nil {
+		t.Fatalf("ReadFile(.github/workflows/release.yml) error = %v", err)
+	}
+	for _, want := range []string{"tags:", "nspark-dev pack", "nspark-dev check", "action-gh-release", "dist/plugin.nspp"} {
+		if !strings.Contains(string(workflow), want) {
+			t.Fatalf("release.yml missing %q:\n%s", want, workflow)
+		}
+	}
+
 	// 只生成约定文件，不额外创建图标或构建产物。
 	var names []string
 	err = filepath.WalkDir(dir, func(path string, entry os.DirEntry, walkErr error) error {
@@ -114,7 +124,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		t.Fatalf("WalkDir() error = %v", err)
 	}
 	sort.Strings(names)
-	want := []string{".", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
+	want := []string{".", ".github", ".github/workflows", ".github/workflows/release.yml", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("project files = %v, want %v", names, want)
 	}

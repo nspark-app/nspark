@@ -80,3 +80,21 @@ func TestEntryMatchesTextWithPattern(t *testing.T) {
 		t.Fatal("未命中排除表达式的文本应被接受")
 	}
 }
+
+// TestCompilePatternReusesCompiledResult 验证同一模式（含首尾空白）复用已编译
+// 正则，避免每次输入都重复编译。
+func TestCompilePatternReusesCompiledResult(t *testing.T) {
+	t.Parallel()
+
+	first, err := compilePattern(`/cache-reuse/i`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := compilePattern(" /cache-reuse/i ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first != second {
+		t.Fatal("相同模式应复用已编译的正则")
+	}
+}

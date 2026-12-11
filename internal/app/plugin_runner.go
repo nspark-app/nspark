@@ -59,6 +59,9 @@ type pluginSession interface {
 // 不修改 opener 签名，也不把授予状态放进插件清单或搜索条目。
 type grantedCapabilitiesContextKey struct{}
 
+// entryCodeContextKey 把本次打开的多入口 code 传给后台会话构造。
+type entryCodeContextKey struct{}
+
 // pluginSessionOpener 在后台读取固定已安装版本并建立会话。
 // 实现必须在返回后继续遵守 ctx 的取消，调用方不会在成功时立即取消它。
 type pluginSessionOpener func(ctx context.Context, id, transactionID string) (pluginSession, error)
@@ -303,6 +306,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			})
 			cancelCtx, cancel := context.WithCancel(r.cx.Context())
 			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
+			ctx = context.WithValue(ctx, entryCodeContextKey{}, entryCode)
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
 			r.message.Set("")

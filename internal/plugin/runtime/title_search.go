@@ -151,6 +151,23 @@ func newTitleSearchBridgeWithMethods(
 	return b, nil
 }
 
+// addEntryMethod 在标题栏搜索 Host 上增加只读入口方法，与搜索方法共用同一
+// 能力名单；只在本次会话以具体清单入口打开时调用一次。
+func (b *titleSearchBridge) addEntryMethod(code string) {
+	if b == nil || code == "" {
+		return
+	}
+	b.host.Handle(EntryInfoMethod, func(call *core.HostCall) {
+		call.Resolve(entryInfo{Code: code})
+	})
+	if b.capabilityMethods == nil {
+		b.capabilityMethods = titleSearchMethods()
+	}
+	if !slices.Contains(b.capabilityMethods, EntryInfoMethod) {
+		b.capabilityMethods = append(b.capabilityMethods, EntryInfoMethod)
+	}
+}
+
 func titleSearchMethods() []string {
 	return []string{TitleSearchConfigureMethod, TitleSearchReadMethod, TitleSearchSetTextMethod}
 }

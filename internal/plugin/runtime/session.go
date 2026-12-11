@@ -83,6 +83,8 @@ type Options struct {
 	// GrantedCapabilities 是宿主已授予的能力集合；nil 表示沿用安装确认的
 	// 全部声明能力，非 nil（含空切片）则只按该集合放行。
 	GrantedCapabilities []string
+	// EntryCode 是本次打开的清单功能入口；为空时保持整包入口与空 Host。
+	EntryCode string
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -136,6 +138,10 @@ type Session struct {
 	// storageEnabled 表示清单声明了 plugin.storage；只有声明时沙箱才开放
 	// 按插件 ID 隔离的持久化分区，未声明时保持 Storage 模块拒绝。
 	storageEnabled bool
+	// entryCode 非空时提供只读 plugin.entry Host 方法；其余 Host 能力仍不可达。
+	entryCode         string
+	entryHost         *core.Host
+	entryCapabilities *pkg.Capabilities
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
@@ -181,6 +187,10 @@ func New(
 		storageEnabled: slices.Contains(bundle.Record.Manifest.Capabilities, capability.Storage) &&
 			(options.GrantedCapabilities == nil || slices.Contains(options.GrantedCapabilities, capability.Storage)),
 		life: life, cancel: cancel, done: make(chan struct{}),
+	}
+	if options.EntryCode != "" {
+		s.entryCode = options.EntryCode
+		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode)
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -320,9 +330,17 @@ func (s *Session) sandbox() tsx.Sandbox {
 		},
 	}
 	if bridge != nil {
+		// 多入口 code 与标题栏搜索共用本次会话的 Host；入口方法只读自身身份。
+		if s.entryCode != "" {
+			bridge.addEntryMethod(s.entryCode)
+		}
 		sandbox.Host = bridge.host
 		sandbox.Capabilities = bridge.capabilities()
 		sandbox.Grant = bridge.capabilities()
+	} else if s.entryHost != nil {
+		sandbox.Host = s.entryHost
+		sandbox.Capabilities = s.entryCapabilities
+		sandbox.Grant = s.entryCapabilities
 	}
 	return sandbox
 }

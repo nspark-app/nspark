@@ -703,3 +703,33 @@ func TestSingletonPluginFocusesExistingInstance(t *testing.T) {
 		}
 	}
 }
+
+// TestPluginEntryCodePassedToSession 验证搜索结果中的入口 code 通过打开链传到会话构造。
+func TestPluginEntryCodePassedToSession(t *testing.T) {
+	var got string
+	sessions := make(chan *fakePluginSession, 1)
+	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginSessions = func(ctx context.Context, _, _ string) (pluginSession, error) {
+			got, _ = ctx.Value(entryCodeContextKey{}).(string)
+			select {
+			case session := <-sessions:
+				return session, nil
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			}
+		}
+	})
+	sessions <- newFakePluginSessionNode(core.View{TestID: "fake-plugin"})
+	var err error
+	h.app.Post(func() {
+		err = h.host.openPluginEntry(search.Entry{ID: "plugin:" + runnerTestID + "#clock", Kind: search.Plugin})
+	})
+	h.app.Settle()
+	if err != nil {
+		t.Fatalf("openPluginEntry() error = %v", err)
+	}
+	h.app.WaitUntil(time.Second, func() bool { return got != "" })
+	if got != "clock" {
+		t.Fatalf("会话收到入口 code = %q，期望 clock", got)
+	}
+}

@@ -18,11 +18,14 @@ type pluginDetailState struct {
 	// deleteData 记录卸载确认框里“同时删除插件数据”的选择；关闭弹层即复位，
 	// 避免上一次的选择泄漏到下一次卸载。
 	deleteData *core.Signal[bool]
+	// clearDataOpen 控制“清除插件数据”确认弹层，与卸载弹层相互独立。
+	clearDataOpen *core.Signal[bool]
 }
 
 func (s *pluginDetailState) open(id string) {
 	s.settingsOpen.Set(false)
 	s.uninstallOpen.Set(false)
+	s.clearDataOpen.Set(false)
 	s.deleteData.Set(false)
 	s.selectedID.Set(id)
 }
@@ -30,6 +33,7 @@ func (s *pluginDetailState) open(id string) {
 func (s *pluginDetailState) close() {
 	s.settingsOpen.Set(false)
 	s.uninstallOpen.Set(false)
+	s.clearDataOpen.Set(false)
 	s.deleteData.Set(false)
 	s.selectedID.Set("")
 }
@@ -149,12 +153,14 @@ func pluginDetailBody(
 	})
 
 	parts = append(parts, pluginUninstallDialog(colors, plugins, record, detail))
+	parts = append(parts, pluginClearDataDialog(colors, plugins, record, detail))
 
 	body := core.View{Style: core.Style{Direction: core.Column, Width: core.Pct(100), Gap: 12}, Children: parts}
 	return detailFrame(colors, detailFrameOptions{
 		TestID: "plugin-detail", Title: "插件详情", Back: detail.close,
 		Actions: []core.Node{
 			pluginDetailOpenButton(plugins, state, colors, record),
+			pluginDetailClearDataButton(plugins, state, colors, detail),
 			pluginDetailUninstallButton(plugins, state, colors, detail),
 			pluginDetailSettings(plugins, state, colors, record, detail),
 		}, Body: body,
@@ -401,6 +407,105 @@ func pluginDetailSettings(
 							detail.settingsOpen.Set(false)
 							plugins.SetEnabled(record.Clone(), enabled)
 						},
+					},
+				},
+			},
+		},
+	}
+}
+
+// pluginDetailClearDataButton 只在宿主提供清除动作时显示；危险操作先打开确认
+// 弹层，不在标题栏里直接删除。
+func pluginDetailClearDataButton(plugins InstallViewOptions, state installflow.State,
+	colors settingsTheme, detail *pluginDetailState,
+) core.Node {
+	if plugins.ClearData == nil {
+		return nil
+	}
+	allowed := pluginDetailActionsAllowed(state)
+	style := pluginSettingsSecondaryButtonStyle(colors)
+	style.Color = colors.danger
+
+	return base.Button{
+		TestID: "plugin-detail-clear-data", Label: "清除插件数据",
+		Style: style, StyleFunc: colors.controlStyle,
+		Disabled: func() bool { return !allowed },
+		OnPress: func(core.PressEvent) {
+			if allowed {
+				detail.clearDataOpen.Set(true)
+			}
+		},
+		Children: []core.Node{core.Text{Content: "清除数据"}},
+	}
+}
+
+// pluginClearDataDialog 是只清除插件数据的二次确认；取消或 Esc 只关闭弹层，
+// 不卸载插件也不改变启用状态。
+func pluginClearDataDialog(colors settingsTheme, plugins InstallViewOptions,
+	record catalog.Record, detail *pluginDetailState,
+) core.Node {
+	if plugins.ClearData == nil {
+		return nil
+	}
+	name := pluginPreviewDisplayName(install.Preview{Manifest: record.Manifest})
+	warning := "清除会删除该插件的持久化数据，无法恢复；插件文件与启用状态保持不变。"
+	title := "确认清除「" + name + "」的插件数据"
+
+	return base.Dialog{
+		Open: detail.clearDataOpen.Get,
+		OnOpenChange: func(open bool, _ base.Reason) {
+			if !open {
+				detail.clearDataOpen.Set(false)
+			}
+		},
+		TestID:                   "plugin-clear-data-dialog",
+		BackdropTestID:           "plugin-clear-data-backdrop",
+		Role:                     core.RoleAlertDialog,
+		Label:                    "确认清除插件数据",
+		AccessibilityDescription: warning,
+		BackdropStyle:            core.Style{Background: core.RGBA(0x000000, 0.32)},
+		LayerStyle:               core.Style{Direction: core.Row},
+		Before: []core.Node{
+			core.View{Style: core.Style{Width: core.Pt(SidebarWidth)}},
+		},
+		PopupStyle: core.Style{
+			Direction:    core.Column,
+			Width:        core.Pct(100),
+			MaxWidth:     core.Pt(pluginSettingsDialogWidth),
+			Padding:      core.All(20),
+			Gap:          14,
+			Background:   colors.card,
+			BorderWidth:  1,
+			BorderColor:  colors.border,
+			CornerRadius: 6,
+		},
+		PopupStyleFunc: colors.popupStyle,
+		Children: []core.Node{
+			core.Text{Content: title,
+				Style: core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold}},
+			core.Text{Content: warning, Style: core.Style{Color: colors.subtle, FontSize: 13}},
+			core.View{
+				Style: core.Style{
+					Direction: core.Row, AlignItems: core.AlignCenter,
+					JustifyContent: core.JustifySpaceBetween, Gap: 12, Margin: core.Edges{Top: 4},
+				},
+				Children: []core.Node{
+					base.Button{
+						TestID: "plugin-clear-data-cancel",
+						Style:  pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						AutoFocus: true,
+						OnPress:   func(core.PressEvent) { detail.clearDataOpen.Set(false) },
+						Children:  []core.Node{core.Text{Content: "取消"}},
+					},
+					base.Button{
+						TestID: "plugin-clear-data-confirm", Style: pluginSettingsDangerButtonStyle(colors),
+						OnPress: func(core.PressEvent) {
+							detail.clearDataOpen.Set(false)
+							if plugins.ClearData != nil {
+								plugins.ClearData(record.Clone())
+							}
+						},
+						Children: []core.Node{core.Text{Content: "确认清除"}},
 					},
 				},
 			},

@@ -96,6 +96,9 @@ type InstallViewOptions struct {
 	// Uninstall 只传递用户确认的完整记录与是否同时删除插件数据；宿主先结束该
 	// 插件会话，后台再移除文件，并在删除数据时于卸载提交后清理 plugin-data。
 	Uninstall func(catalog.Record, bool)
+	// ClearData 只传递用户确认的完整记录；宿主先结束运行会话，再清除该插件的
+	// 持久化数据，不卸载安装文件。nil 时管理页不显示该入口。
+	ClearData func(catalog.Record)
 }
 
 // MarketState 是官方插件市场页的只读展示快照。

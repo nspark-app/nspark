@@ -63,6 +63,41 @@ const (
 	MessageEnabledFailure       = "插件启用状态更改失败"
 )
 
+// 清除插件数据与卸载分开：只删除 plugin-data，不动安装文件与运行记录。
+const (
+	MessageDataClearing         = "正在清除插件数据"
+	MessageDataCleared          = "插件数据已清除"
+	MessageDataClearCanceled    = "清除插件数据已取消"
+	MessageDataClearConflict    = "插件记录已发生变化，请刷新后重试"
+	MessageDataClearFailed      = "插件数据清除失败"
+	MessageDataClearUnavailable = "清除插件数据暂不可用"
+	MessageDataClearBusy        = "请先完成或取消当前插件操作"
+	MessageDataClearClosed      = "插件管理已关闭，无法清除数据"
+	MessageDataClearRecovery    = "插件状态需要恢复，请重启后再清除数据"
+)
+
+// DataClearErrorMessage 将清除数据错误映射为不包含底层路径的固定中文说明。
+func DataClearErrorMessage(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return MessageDataClearCanceled
+	case errors.Is(err, ErrBusy):
+		return MessageDataClearBusy
+	case errors.Is(err, ErrUnavailable):
+		return MessageDataClearUnavailable
+	case errors.Is(err, install.ErrStoreClosed):
+		return MessageDataClearClosed
+	case errors.Is(err, install.ErrNeedsRecovery):
+		return MessageDataClearRecovery
+	case errors.Is(err, install.ErrTransactionConflict):
+		return MessageDataClearConflict
+	default:
+		return MessageDataClearFailed
+	}
+}
+
 // 卸载使用独立用语，明确文件移除与插件数据保留，不把卸载误报为禁用。
 const (
 	MessageUninstalling           = "正在卸载插件"

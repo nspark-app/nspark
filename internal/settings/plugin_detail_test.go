@@ -59,6 +59,7 @@ type detailTestHarness struct {
 	scope      *core.Scope
 	requests   chan detailTestRequest
 	uninstalls chan detailTestUninstall
+	clears     chan catalog.Record
 	opens      chan catalog.Record
 }
 
@@ -67,6 +68,7 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 	h := &detailTestHarness{
 		requests:   make(chan detailTestRequest, 4),
 		uninstalls: make(chan detailTestUninstall, 4),
+		clears:     make(chan catalog.Record, 4),
 		opens:      make(chan catalog.Record, 4),
 	}
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
@@ -85,6 +87,9 @@ func startDetailTest(t *testing.T, record catalog.Record) *detailTestHarness {
 				},
 				Uninstall: func(expected catalog.Record, deleteData bool) {
 					h.uninstalls <- detailTestUninstall{record: expected.Clone(), deleteData: deleteData}
+				},
+				ClearData: func(expected catalog.Record) {
+					h.clears <- expected.Clone()
 				},
 			},
 		}))
@@ -342,6 +347,45 @@ func TestPluginDetailUninstallCanDeleteData(t *testing.T) {
 		t.Fatal("delete-data option leaked into the next uninstall")
 	}
 	h.surface.Press("id:plugin-uninstall-cancel")
+}
+
+// TestPluginDetailClearDataRequiresConfirmation 验证清除数据只在确认后提交，
+// 取消或 Esc 只关闭弹层，且不会触发卸载或改变插件状态。
+func TestPluginDetailClearDataRequiresConfirmation(t *testing.T) {
+	record := detailTestRecord(t, true)
+	h := startDetailTest(t, record)
+
+	h.surface.Press("id:plugin-detail-clear-data")
+	h.surface.WaitFor("id:plugin-clear-data-dialog", time.Second)
+	select {
+	case request := <-h.clears:
+		t.Fatalf("opening the dialog submitted clear: %+v", request)
+	default:
+	}
+	h.surface.Press("id:plugin-clear-data-cancel")
+	h.surface.WaitForGone("id:plugin-clear-data-dialog", time.Second)
+	h.surface.Find("id:plugin-detail")
+
+	h.surface.Press("id:plugin-detail-clear-data")
+	h.surface.WaitFor("id:plugin-clear-data-dialog", time.Second)
+	h.surface.Press("id:plugin-clear-data-confirm")
+	h.surface.WaitForGone("id:plugin-clear-data-dialog", time.Second)
+	select {
+	case request := <-h.clears:
+		if !reflect.DeepEqual(request, record) {
+			t.Fatalf("clear request = %+v, want %+v", request, record)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("confirm did not submit clear data")
+	}
+	select {
+	case request := <-h.uninstalls:
+		t.Fatalf("clear data submitted uninstall: %+v", request)
+	default:
+	}
+	if !h.surface.Exists("id:plugin-detail") {
+		t.Fatal("clearing data closed the detail unexpectedly")
+	}
 }
 
 // TestPluginDetailMaterialKeepsPopoverAndConfirmation 验证详情不再用实色整页遮住材质，

@@ -101,6 +101,19 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				}
 				notice.Set(installflow.UninstallErrorMessage(err))
 			},
+			ClearData: func(expected catalog.Record) {
+				// 先结束该插件的运行会话，再删除数据，避免运行中的插件继续写入；
+				// 清除不卸载安装文件，也不改变启用状态。
+				err := installer.ClearData(expected.Clone(), func() {
+					if closePlugin != nil {
+						closePlugin(expected.Manifest.ID)
+					}
+				})
+				if cx.Disposed() {
+					return
+				}
+				notice.Set(installflow.DataClearErrorMessage(err))
+			},
 		},
 	}
 	receiveIn := func(paths []string, activate func()) {

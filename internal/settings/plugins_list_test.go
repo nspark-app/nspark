@@ -299,8 +299,12 @@ func TestPluginSettingsListCompactAndAccessible(t *testing.T) {
 			t.Fatalf("%s 不是单行", prefix)
 		}
 	}
-	if !strings.Contains(h.surface.Find("id:plugin-record-"+record.Manifest.ID).Props.Hint, record.Manifest.ID) {
-		t.Fatal("ID 没有留在详情动作 Hint")
+	if summary := h.surface.Find("id:plugin-record-description-" + record.Manifest.ID).Text; !strings.Contains(summary, "能力：clipboard.read") {
+		t.Fatalf("列表摘要未展示声明能力：%q", summary)
+	}
+	hint := h.surface.Find("id:plugin-record-" + record.Manifest.ID).Props.Hint
+	if !strings.Contains(hint, record.Manifest.ID) || !strings.Contains(hint, "声明能力：clipboard.read") {
+		t.Fatalf("详情动作 Hint 缺少 ID 或声明能力：%q", hint)
 	}
 	visible := strings.Join(h.surface.Texts(), "\n")
 	if strings.Contains(visible, record.Manifest.ID) || strings.Contains(visible, record.Source.Name) {

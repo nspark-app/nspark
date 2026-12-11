@@ -539,7 +539,8 @@ func pluginSettingsRecordRow(settings Options, colors settingsTheme, record cata
 		base.Button{
 			TestID: "plugin-record-" + record.Manifest.ID,
 			Label:  "查看插件详情：" + name,
-			Hint:   "插件 ID：" + record.Manifest.ID + "；" + pluginPreviewSourceLabel(record.Source),
+			Hint: "插件 ID：" + record.Manifest.ID + "；" + pluginPreviewSourceLabel(record.Source) +
+				"；声明能力：" + pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities),
 			Style: core.Style{
 				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
 				Height: core.Pct(100), FlexGrow: 1, Padding: core.All(10),
@@ -593,12 +594,15 @@ func pluginSettingsRecordRow(settings Options, colors settingsTheme, record cata
 	}
 }
 
-// pluginSettingsRecordSummary 保留单行名称/版本、单行简介，长名称不能挤掉版本。
+// pluginSettingsRecordSummary 保留单行名称/版本与单行摘要；摘要末尾追加声明能力，
+// 让列表同时展示权限来源，不把“已声明”说成“已授权”。
 func pluginSettingsRecordSummary(colors settingsTheme, record catalog.Record, name string) core.Node {
 	description := strings.TrimSpace(record.Manifest.Description)
 	if description == "" {
 		description = "未提供简介"
 	}
+	capabilities := pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities)
+	summary := description + "  ·  能力：" + capabilities
 	return core.View{
 		Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1},
 		Children: []core.Node{
@@ -620,7 +624,7 @@ func pluginSettingsRecordSummary(colors settingsTheme, record catalog.Record, na
 				},
 			},
 			core.Text{
-				TestID: "plugin-record-description-" + record.Manifest.ID, Content: description, MaxLines: 1,
+				TestID: "plugin-record-description-" + record.Manifest.ID, Content: summary, MaxLines: 1,
 				Style: core.Style{Color: colors.subtle, FontSize: 12},
 			},
 		},

@@ -54,6 +54,59 @@ export interface TitleSearchRequests {
 }
 `
 
+// DynamicSearchDeclarations 描述 mainPush 动态搜索 v1 的 raw host 协议。
+// 插件仍使用 nsgo 的 host.on/host.call；这里只声明事件、方法与载荷类型。
+const DynamicSearchDeclarations = `// NSpark 动态搜索 v1，仅类型声明；没有对应的运行时 JS 模块。
+export type DynamicSearchMethod = "plugin.search.results" | "plugin.search.selectResult";
+export type DynamicSearchEventName = "plugin.search.query" | "plugin.search.select";
+
+/** requestId 由宿主生成，插件只能原样回显；query 最多 4096 Unicode 码点。 */
+export interface DynamicSearchQuery {
+  version: 1;
+  requestId: string;
+  code?: string;
+  type: string;
+  query: string;
+}
+/** id 在同一次响应内唯一可省略；title 非空，最多 256 码点；subtitle 最多 512 码点。 */
+export interface DynamicSearchItem {
+  id?: string;
+  title: string;
+  subtitle?: string;
+}
+/** 单次最多 20 项、64 KiB；未知字段与超限响应会被拒绝。 */
+export interface DynamicSearchResultsRequest {
+  version: 1;
+  requestId: string;
+  results: DynamicSearchItem[];
+}
+export interface DynamicSearchResultsReply { version: 1; accepted: boolean }
+export interface DynamicSearchSelectEvent {
+  version: 1;
+  requestId: string;
+  code?: string;
+  item: DynamicSearchItem;
+}
+/** enter 为真时宿主在插件页面打开入口并携带本次选中项。 */
+export interface DynamicSearchSelectResultRequest {
+  version: 1;
+  requestId: string;
+  enter: boolean;
+}
+export interface DynamicSearchSelectReply { version: 1; accepted: boolean }
+export interface DynamicSearchRequests {
+  "plugin.search.results": DynamicSearchResultsRequest;
+  "plugin.search.selectResult": DynamicSearchSelectResultRequest;
+}
+/** plugin.entry 输入中的 dynamic 字段；只在由动态结果进入页面时出现。 */
+export interface EntryDynamicSelection {
+  requestId: string;
+  itemId?: string;
+  title: string;
+  subtitle?: string;
+}
+`
+
 // Sync writes .nsgo/types and .nsgo/tsconfig.json, and creates the project
 // tsconfig.json when absent. It returns whether the project config was created.
 func Sync(directory string) (created bool, err error) {
@@ -70,6 +123,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "title-search.d.ts"), []byte(TitleSearchDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write title search types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "dynamic-search.d.ts"), []byte(DynamicSearchDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write dynamic search types: %w", err)
 	}
 
 	config := filepath.Join(root, "tsconfig.json")

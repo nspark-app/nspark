@@ -70,6 +70,12 @@ type Options struct {
 	DismissClipboard func()
 	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
 	OnShown func()
+	// OnQuery 在已提交查询变化时调用（空查询包含隐藏复位），宿主据此驱动
+	// 主搜索之外的异步动态搜索；视图不等待动态结果，也不阻塞静态匹配。
+	OnQuery func(string)
+	// DynamicEntries 返回当前查询已经到达的动态结果；读取其中的信号可让
+	// 结果区在异步返回时更新。无动态入口或未返回时返回 nil。
+	DynamicEntries func() []search.Entry
 }
 
 // Content 描述宿主或插件提供的正文及其标题栏内容；嵌入与独立窗口共用该契约。
@@ -374,6 +380,9 @@ func (s *state) resetForHide() {
 
 	s.cx.Batch(func() {
 		s.query.Set("")
+		if s.opts.OnQuery != nil {
+			s.opts.OnQuery("")
+		}
 		s.queryToken.Set("")
 		s.editing.Set("")
 		s.composition.Set(core.Composition{})
@@ -426,6 +435,9 @@ func (s *state) cancelQueryUpdate() {
 func (s *state) changeQuery(text string) {
 	s.cx.Batch(func() {
 		s.query.Set(text)
+		if s.opts.OnQuery != nil {
+			s.opts.OnQuery(text)
+		}
 		s.queryToken.Set(text)
 		s.selected.Set(firstItemID(s.items.GetUntracked()))
 		s.errMsg.Set("")
@@ -523,7 +535,10 @@ func (s *state) open(entry search.Entry) {
 		}
 
 		s.errMsg.Set("")
-		s.remember(entry)
+		// 动态结果只属于当前请求，不能进入跨查询复用的最近使用列表。
+		if entry.Dynamic == nil {
+			s.remember(entry)
+		}
 	})
 }
 
@@ -561,10 +576,36 @@ func (s *state) matchItems() []search.Entry {
 	if strings.TrimSpace(query) == "" {
 		return s.recent.Get()
 	}
-	if s.opts.Index == nil {
-		return nil
+	var items []search.Entry
+	if s.opts.Index != nil {
+		items = s.opts.Index().Match(query)
 	}
-	return s.opts.Index().Match(query)
+	return s.withDynamic(items)
+}
+
+// withDynamic 把异步返回的动态结果追加到静态匹配之后。
+// 同一 ID 只保留静态条目；动态结果由宿主按查询序号保证不与当前查询错位。
+func (s *state) withDynamic(items []search.Entry) []search.Entry {
+	if s.opts.DynamicEntries == nil {
+		return items
+	}
+	dynamic := s.opts.DynamicEntries()
+	if len(dynamic) == 0 {
+		return items
+	}
+	seen := make(map[string]struct{}, len(items)+len(dynamic))
+	for _, entry := range items {
+		seen[entry.ID] = struct{}{}
+	}
+	merged := items
+	for _, entry := range dynamic {
+		if _, ok := seen[entry.ID]; ok {
+			continue
+		}
+		seen[entry.ID] = struct{}{}
+		merged = append(merged, entry)
+	}
+	return merged
 }
 
 // selectedIndex 按 ID 定位选中项。ID 在可见范围外时回到首项，空列表返回 -1。

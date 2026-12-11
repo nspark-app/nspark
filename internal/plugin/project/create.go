@@ -116,8 +116,8 @@ title，以及可选的 type、keywords 和 params。type 支持 text（默认�
 minLength、maxLength）。宿主为每个入口生成独立搜索结果，打开的是同一插件包。
 以具体入口打开时，插件可通过 host.call("plugin.entry") 读取
 { code, params, input }；input 在图片/文件匹配打开时包含 Base64 图片或文件
-列表。整包入口不注入 Host。入口可声明 mainPush: true 参与动态搜索：静态
-列表不展示，宿主预加载隐藏会话并按输入查询（当前仅保留协议标记）。
+列表。整包入口不注入 Host。入口声明 mainPush: true 时参与动态搜索：静态列表
+不展示，宿主按输入异步查询隐藏会话。
 
 ## 编辑器类型提示
 
@@ -153,6 +153,33 @@ read 返回文本、完成编辑的 query、composing 和配置；setText 允许
 
 nspark/title-search 仅提供 types 生成的 DTO，用 import type 引入，没有对应的运行时模块。
 这项 UI 桥不申请文件/网络权限；热预览未提供 Host，先用 host.available() 判断。
+
+## 动态搜索（mainPush）
+
+入口声明 mainPush: true 后，宿主在输入匹配该入口标题或关键词时，把当前查询
+异步发送给插件的隐藏会话；插件用 host.on 监听并交回结果：
+
+    host.on("plugin.search.query", query => {
+      host.call("plugin.search.results", {
+        version: 1,
+        requestId: query.requestId,
+        results: [{ id: "unique-id", title: "结果标题", subtitle: "可选说明" }]
+      })
+    })
+    host.on("plugin.search.select", selection => {
+      // selection.item 是用户选中的原结果；处理后可决定是否进入插件页面
+      host.call("plugin.search.selectResult", {
+        version: 1, requestId: selection.requestId, enter: true
+      })
+    })
+
+requestId 由宿主生成且只能原样回显；入口 code 在 query.code 中给出。单次最多
+20 项、64 KiB，标题非空且最多 256 个 Unicode 码点，副标题最多 512 个。
+宿主对输入做 300 ms 去抖，单次查询约 3 秒超时；旧查询的迟到结果不会覆盖新查询，
+失败或超时只影响该入口。enter 为真时宿主打开该入口页面，插件可通过
+host.call("plugin.entry") 的 input.dynamic 读取 requestId、itemId、title 与 subtitle。
+动态搜索不授予文件、网络或存储能力；nspark/dynamic-search 仅提供 types
+生成的 DTO，没有对应的运行时模块。
 
 ## GitHub 第三方发现
 

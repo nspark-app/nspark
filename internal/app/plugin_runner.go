@@ -130,7 +130,7 @@ type pluginRunner struct {
 	detach      func()
 	generation  uint64
 	currentID   string
-	// currentEntry 记录本次打开的清单入口 code；参数传递随动态搜索阶段接入。
+	// currentEntry 记录本次打开的清单入口 code；入口参数与动态选择经 EntryInput 传递。
 	currentEntry string
 	session      pluginSession
 	node         core.Node
@@ -311,8 +311,16 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 		for i, file := range entry.Input.Files {
 			files[i] = pluginruntime.EntryInputFile{Name: file.Name, Path: file.Path, Directory: file.Directory}
 		}
+		var dynamic *pluginruntime.DynamicSelection
+		if selection := entry.Input.Dynamic; selection != nil {
+			dynamic = &pluginruntime.DynamicSelection{
+				RequestID: selection.RequestID, ItemID: selection.ItemID,
+				Title: selection.Title, Subtitle: selection.Subtitle,
+			}
+		}
 		entryInput = &pluginruntime.EntryInput{
-			Text: entry.Input.Text, ImagePNG: slices.Clone(entry.Input.ImagePNG), Files: files,
+			Text: entry.Input.Text, ImagePNG: slices.Clone(entry.Input.ImagePNG),
+			Files: files, Dynamic: dynamic,
 		}
 	}
 

@@ -26,6 +26,7 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nsgo", "base.d.ts"),
 		filepath.Join(".nsgo", "types", "nsgo", "ui.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "title-search.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "dynamic-search.d.ts"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
@@ -90,6 +91,33 @@ func TestSyncWritesTitleSearchDTO(t *testing.T) {
 	data, err = os.ReadFile(path)
 	if err != nil || string(data) != TitleSearchDeclarations {
 		t.Fatalf("repeat Sync did not refresh DTO: %v", err)
+	}
+}
+
+// TestSyncWritesDynamicSearchDTO 验证动态搜索声明覆盖事件、方法与选择载荷。
+func TestSyncWritesDynamicSearchDTO(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Sync(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".nsgo", "types", "nspark", "dynamic-search.d.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"plugin.search.query"`, `"plugin.search.select"`, `"plugin.search.results"`,
+		`"plugin.search.selectResult"`, "version: 1", "accepted: boolean", "enter: boolean",
+		"requestId: string", "EntryDynamicSelection", "最多 20 项",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("declarations missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"export declare", "declare module", "function(", "host.call("} {
+		if strings.Contains(string(data), forbidden) {
+			t.Errorf("declarations promise runtime code: %q", forbidden)
+		}
 	}
 }
 

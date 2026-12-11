@@ -36,6 +36,22 @@ type Entry struct {
 	// Input 是打开该入口时交给插件的内容上下文（图片/文件/文本）；不参与匹配，
 	// 只为剪贴板内容结果携带最小载荷。普通搜索条目为 nil。
 	Input *Input
+	// Subtitle 是结果卡片的次要说明，只用于展示，不参与匹配或拼音索引。
+	// 动态搜索结果用它显示插件返回的补充文本；普通条目保持空值。
+	Subtitle string
+	// Dynamic 是 mainPush 动态结果的选择载荷；只由宿主设置和读取。
+	Dynamic *DynamicResult
+}
+
+// DynamicResult 标识产生一条动态结果的插件请求与结果项，供宿主在选中时
+// 通知原隐藏会话。它不是插件可见的持久身份，也不参与搜索匹配。
+type DynamicResult struct {
+	PluginID  string
+	EntryCode string
+	RequestID string
+	ItemID    string
+	Title     string
+	Subtitle  string
 }
 
 // Input 是随入口打开交给插件的内容上下文；ImagePNG 可为空。
@@ -43,6 +59,8 @@ type Input struct {
 	Text     string
 	ImagePNG []byte
 	Files    []InputFile
+	// Dynamic 是动态搜索结果进入插件页面时携带的选中项；其他打开路径为 nil。
+	Dynamic *DynamicResult
 }
 
 // InputFile 是文件上下文中的一个文件或目录。

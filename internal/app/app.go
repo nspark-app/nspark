@@ -72,6 +72,12 @@ type Application struct {
 	clipboardPreview func() *search.Input
 	clipboardActive  func() bool
 	dismissClipboard func()
+	// dynamicQuery 在已提交查询变化时驱动隐藏会话的动态搜索；nil 时禁用。
+	dynamicQuery func(string)
+	// dynamicEntries 返回当前查询已经到达的动态结果；读取其中的信号可更新结果区。
+	dynamicEntries func() []search.Entry
+	// openDynamicResult 处理动态结果的选择；nil 时返回不可用错误。
+	openDynamicResult func(search.Entry) error
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -163,6 +169,30 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		host.openPlugin, host.closePlugin,
 	)
 	host.installer = installer
+	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
+	host.dynamicSearch = newDynamicSearchHost(cx, dynamicSearchOptions{
+		Log: a.log, Open: host.openDynamicSession, Mount: host.mountDynamicSession,
+		Records: func() []catalog.Record {
+			if settings.Plugins.State == nil {
+				return nil
+			}
+			return core.Untracked(cx, settings.Plugins.State).Records
+		},
+		Grants: func(id string, declared []string) []string {
+			return settingsview.ReadPluginGrants(cx, id, declared)
+		},
+		Enter: host.openPluginEntry,
+	})
+	cx.Cleanup(host.dynamicSearch.Close)
+	// 禁用、卸载或更新后立即释放对应隐藏会话，旧查询结果不再展示。
+	if settings.Plugins.State != nil {
+		cx.Run(func() {
+			cx.Effect(func() {
+				state := settings.Plugins.State()
+				host.dynamicSearch.SyncRecords(state.Records)
+			})
+		})
+	}
 	key := newLauncherHotkey(cx, host.toggle)
 	login := newLoginItem(cx)
 	settings.Hotkey = key.options()
@@ -283,6 +313,17 @@ func (a *Application) launcherContent(
 				}
 				return a.contextEntries()
 			},
+			OnQuery: func(text string) {
+				if a.dynamicQuery != nil {
+					a.dynamicQuery(text)
+				}
+			},
+			DynamicEntries: func() []search.Entry {
+				if a.dynamicEntries == nil {
+					return nil
+				}
+				return a.dynamicEntries()
+			},
 			OnShown: a.launcherShown,
 			ClipboardPreview: func() *search.Input {
 				if a.clipboardPreview == nil {
@@ -305,6 +346,13 @@ func (a *Application) launcherContent(
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,
 			Open: func(entry search.Entry) error {
+				// 动态结果先交给产生它的隐藏会话；插件决定是否进入页面。
+				if entry.Dynamic != nil {
+					if a.openDynamicResult == nil {
+						return errDynamicSearchUnavailable
+					}
+					return a.openDynamicResult(entry)
+				}
 				if entry.Kind == search.Plugin {
 					// 宿主入口负责显式单例复用；未接线时退回当前启动器运行器。
 					if a.openPluginEntry != nil {

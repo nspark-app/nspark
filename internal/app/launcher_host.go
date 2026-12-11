@@ -56,8 +56,10 @@ type launcherHost struct {
 	autoPaste func() time.Duration
 	// lastClipboardChange 是轮询观察到的最近一次剪贴板变化时间，仅图线程读写。
 	lastClipboardChange time.Time
-	current             *launcherInstance
-	live                []*launcherInstance
+	// dynamicSearch 管理 mainPush 隐藏会话；未接线时为 nil。
+	dynamicSearch *dynamicSearchHost
+	current       *launcherInstance
+	live          []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
 }
@@ -104,6 +106,20 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		h.setClipboardContext(launcherClipboard{})
 	}
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
+	// 只有当前启动器的输入驱动动态搜索；分离或旧窗口的隐藏复位不覆盖结果。
+	h.app.dynamicQuery = func(text string) {
+		if h.current != inst || h.dynamicSearch == nil {
+			return
+		}
+		h.dynamicSearch.SetQuery(text)
+	}
+	h.app.dynamicEntries = func() []search.Entry {
+		if h.dynamicSearch == nil {
+			return nil
+		}
+		return h.dynamicSearch.Entries()
+	}
+	h.app.openDynamicResult = h.openDynamicResult
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,
 		Lookup: h.lookup,
@@ -379,11 +395,59 @@ func (h *launcherHost) openInto(inst *launcherInstance, entry search.Entry) erro
 	return nil
 }
 
-// closePlugin 在卸载前结束所有实例；独立窗口随对应实例关闭。
+// closePlugin 在卸载前结束所有实例与隐藏会话；独立窗口随对应实例关闭。
 func (h *launcherHost) closePlugin(id string) {
 	for _, inst := range slices.Clone(h.live) {
 		inst.runner.CloseID(id)
 	}
+	if h.dynamicSearch != nil {
+		h.dynamicSearch.ClosePlugin(id)
+	}
+}
+
+// openDynamicSession 读取固定版本并建立只启用动态搜索 Host 的隐藏会话。
+func (h *launcherHost) openDynamicSession(ctx context.Context, id, transactionID string) (pluginSession, error) {
+	if h.app.pluginSessions != nil {
+		return h.app.pluginSessions(ctx, id, transactionID)
+	}
+	if h.installer == nil {
+		return nil, errors.New("app: plugin installer unavailable")
+	}
+	granted, _ := ctx.Value(grantedCapabilitiesContextKey{}).([]string)
+
+	return pluginruntime.New(ctx, h.installer, id, transactionID, pluginruntime.Options{
+		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
+		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
+		GrantedCapabilities: granted,
+		DynamicSearch:       true,
+	})
+}
+
+// mountDynamicSession 把动态会话挂到隐藏、不占任务栏的窗口树；空闲释放时关闭窗口。
+func (h *launcherHost) mountDynamicSession(session pluginSession) (*core.Window, error) {
+	var mountErr error
+	window := desktop.OpenWindow(h.cx, core.WindowOptions{
+		Title: appName, Width: 1, Height: 1, Hidden: true, SkipTaskbar: true,
+	}, func(view *core.Scope) core.Node {
+		node, err := session.Mount(view)
+		if err != nil {
+			mountErr = err
+			return nil
+		}
+		return node
+	})
+	if window == nil {
+		if mountErr == nil {
+			mountErr = errors.New("app: hidden window is unavailable")
+		}
+		return nil, mountErr
+	}
+	if mountErr != nil {
+		window.Close()
+		return nil, mountErr
+	}
+
+	return window, nil
 }
 
 // detach 把正在运行的插件原地转为独立窗口；下次唤起再创建新的启动器。

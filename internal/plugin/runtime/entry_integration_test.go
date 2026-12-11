@@ -30,7 +30,10 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 	options := sessionOptions()
 	options.EntryCode = "clock"
 	options.EntryParams = map[string]string{"mode": "compact"}
-	options.EntryInput = &EntryInput{ImagePNG: []byte{1, 2, 3}, Files: []EntryInputFile{{Name: "scan.png", Path: "C:/scan.png"}}}
+	options.EntryInput = &EntryInput{
+		ImagePNG: []byte{1, 2, 3}, Files: []EntryInputFile{{Name: "scan.png", Path: "C:/scan.png"}},
+		Dynamic: &DynamicSelection{RequestID: "REQ1", ItemID: "item-1", Title: "动态项"},
+	}
 	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -46,7 +49,10 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 	})
 	app.WaitUntil(5*time.Second, func() bool {
 		text := app.Find("id:entry-result").Text
-		return strings.Contains(text, `"code":"clock"`) && strings.Contains(text, `"mode":"compact"`) && strings.Contains(text, `"image":"AQID"`) && strings.Contains(text, `"name":"scan.png"`) && strings.Contains(text, `"available":true`)
+		return strings.Contains(text, `"code":"clock"`) && strings.Contains(text, `"mode":"compact"`) &&
+			strings.Contains(text, `"image":"AQID"`) && strings.Contains(text, `"name":"scan.png"`) &&
+			strings.Contains(text, `"dynamic":{"requestId":"REQ1","itemId":"item-1","title":"动态项"}`) &&
+			strings.Contains(text, `"available":true`)
 	})
 
 	// 整包入口（无 code）保持空 Host。

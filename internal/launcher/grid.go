@@ -562,7 +562,61 @@ func (s *state) grid(visible []search.Entry, colors palette, selection *core.Mem
 
 // tile 构建单个入口块；Props.Selected 绑定选中语义，选中背景改用 AriaSelected，
 // 使其在原生悬停色之上，且样式更新不触发结果树重建。
+// 动态结果带副标题时标题收为一行，并压紧图标间距，避免超出固定卡片高度。
 func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref *core.Ref, selected func() bool, query string) core.Node {
+	subtitle := strings.TrimSpace(entry.Subtitle)
+	titleLines := 2
+	gap := iconTextGap
+	if subtitle != "" {
+		titleLines = 1
+		gap = 3
+	}
+	title := core.Text{
+		Content: entry.Title,
+		SpansFunc: func() []core.Span {
+			if strings.TrimSpace(query) == "" {
+				return nil
+			}
+			ranges := search.MatchRanges(entry, query)
+			if len(ranges) == 0 {
+				return nil
+			}
+			range_ := ranges[0]
+			spans := make([]core.Span, 0, 3)
+			if range_.Start > 0 {
+				spans = append(spans, core.Span{Content: entry.Title[:range_.Start]})
+			}
+			spans = append(spans, core.Span{Content: entry.Title[range_.Start:range_.End], Style: core.Style{Background: colors.selected, CornerRadius: 2}})
+			if range_.End < len(entry.Title) {
+				spans = append(spans, core.Span{Content: entry.Title[range_.End:]})
+			}
+			return spans
+		},
+		MaxLines: titleLines,
+		Style: core.Style{
+			Width:      core.Pt(max(0, width-8)),
+			FontSize:   labelFontSize,
+			FontWeight: core.FontWeightMedium,
+			LineHeight: labelLineHeight,
+			Color:      colors.text,
+			TextAlign:  core.TextAlignCenter,
+		},
+	}
+	children := []core.Node{entryIcon(entry), title}
+	if subtitle != "" {
+		children = append(children, core.Text{
+			TestID:   "launcher-subtitle",
+			Content:  subtitle,
+			MaxLines: 1,
+			Style: core.Style{
+				Width:      core.Pt(max(0, width-8)),
+				FontSize:   10,
+				LineHeight: 14,
+				Color:      colors.subtle,
+				TextAlign:  core.TextAlignCenter,
+			},
+		})
+	}
 	return core.View{
 		Ref:      ref,
 		Role:     core.RoleOption,
@@ -577,44 +631,11 @@ func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref 
 			AlignItems:   core.AlignCenter,
 			Padding:      core.Edges{Top: 8, Bottom: 8, Left: 4, Right: 4},
 			CornerRadius: tileRadius,
-			RowGap:       iconTextGap,
+			RowGap:       gap,
 			Hover:        &core.Style{Background: colors.hover},
 			AriaSelected: &core.Style{Background: colors.selected},
 		},
-		Children: []core.Node{
-			entryIcon(entry),
-			core.Text{
-				Content: entry.Title,
-				SpansFunc: func() []core.Span {
-					if strings.TrimSpace(query) == "" {
-						return nil
-					}
-					ranges := search.MatchRanges(entry, query)
-					if len(ranges) == 0 {
-						return nil
-					}
-					range_ := ranges[0]
-					spans := make([]core.Span, 0, 3)
-					if range_.Start > 0 {
-						spans = append(spans, core.Span{Content: entry.Title[:range_.Start]})
-					}
-					spans = append(spans, core.Span{Content: entry.Title[range_.Start:range_.End], Style: core.Style{Background: colors.selected, CornerRadius: 2}})
-					if range_.End < len(entry.Title) {
-						spans = append(spans, core.Span{Content: entry.Title[range_.End:]})
-					}
-					return spans
-				},
-				MaxLines: 2,
-				Style: core.Style{
-					Width:      core.Pt(max(0, width-8)),
-					FontSize:   labelFontSize,
-					FontWeight: core.FontWeightMedium,
-					LineHeight: labelLineHeight,
-					Color:      colors.text,
-					TextAlign:  core.TextAlignCenter,
-				},
-			},
-		},
+		Children: children,
 	}
 }
 

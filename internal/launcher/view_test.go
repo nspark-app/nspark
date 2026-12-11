@@ -58,6 +58,40 @@ func TestViewHighlightsLiteralSearchMatch(t *testing.T) {
 	}
 }
 
+// TestViewShowsDynamicResults 验证动态条目追加在静态匹配之后并显示副标题，
+// 同时把已提交查询交给宿主驱动动态搜索。
+func TestViewShowsDynamicResults(t *testing.T) {
+	var queries []string
+	results := []search.Entry{
+		{
+			ID: "plugin:dev.example.weather#weather@REQ:beijing", Title: "北京天气", Subtitle: "晴 25°C",
+			Kind: search.Plugin, Dynamic: &search.DynamicResult{
+				PluginID: "dev.example.weather", EntryCode: "weather", RequestID: "REQ", ItemID: "beijing",
+			},
+		},
+	}
+	app := startView(t, launcher.Options{
+		Index:          staticIndex([]search.Entry{{ID: "static", Title: "Static Tool"}}),
+		OnQuery:        func(text string) { queries = append(queries, text) },
+		DynamicEntries: func() []search.Entry { return results },
+	})
+	app.Type(queryField, "tool")
+	requireOptions(t, app, "Static Tool", "北京天气")
+	if got := app.Find("id:launcher-subtitle").Text; got != "晴 25°C" {
+		t.Fatalf("副标题 = %q", got)
+	}
+	if len(queries) == 0 || queries[len(queries)-1] != "tool" {
+		t.Fatalf("OnQuery 回调 = %v", queries)
+	}
+
+	// 清空查询后宿主也应收到复位通知，旧动态结果不能继续保留。
+	app.Key("Escape")
+	app.WaitUntil(time.Second, func() bool { return app.Find(queryField).Text == "" })
+	if last := queries[len(queries)-1]; last != "" {
+		t.Fatalf("清空后 OnQuery 回调 = %q", last)
+	}
+}
+
 func TestViewFiltersAndResetsSelection(t *testing.T) {
 	app := startView(t, launcher.Options{Index: staticIndex(toolEntries())})
 	requireCompactView(t, app)

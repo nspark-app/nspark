@@ -196,9 +196,10 @@ func aboutDiagnosticsText(settings Options) string {
 			if record.Enabled {
 				enabled = "启用"
 			}
-			fmt.Fprintf(&b, "- %s v%s %s 来源: %s 能力: %s\n",
+			fmt.Fprintf(&b, "- %s v%s %s 来源: %s 运行时: NSGo %s 能力: %s\n",
 				record.Manifest.ID, record.Manifest.Version, enabled,
-				record.Source.Kind, pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities))
+				record.Source.Kind, record.Manifest.Runtime.NSGo,
+				pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities))
 		}
 	}
 	b.WriteString("说明: 本文件不包含搜索词、插件输入、剪贴板内容或用户文件路径。\n")

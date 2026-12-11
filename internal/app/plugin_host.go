@@ -34,6 +34,25 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	})
 	initial := installer.Snapshot()
 	publishSnapshot(initial, pluginSearchIndex(initial))
+
+	// 卸载勾选“同时删除数据”时，等记录确认从快照移除后再清 NSGo 存储分区，
+	// 避免卸载失败却先丢数据。未勾选的重试会撤销之前的待清理标记。
+	pendingDataClear := map[string]struct{}{}
+	cx.Run(func() {
+		cx.Effect(func() {
+			snapshot := state.Get()
+			if snapshot == nil {
+				return
+			}
+			for id := range pendingDataClear {
+				if stateHasRecord(*snapshot, id) {
+					continue
+				}
+				delete(pendingDataClear, id)
+				_ = clearPluginStorage(cx, id)
+			}
+		})
+	})
 	cx.Cleanup(func() {
 		err := installer.Close()
 		if err != nil {
@@ -96,20 +115,34 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 						closePlugin(expected.Manifest.ID)
 					}
 				})
+				if err == nil {
+					// 受理后登记待清分区；未勾选的重试必须撤销之前的标记。
+					if deleteData {
+						pendingDataClear[expected.Manifest.ID] = struct{}{}
+					} else {
+						delete(pendingDataClear, expected.Manifest.ID)
+					}
+				}
 				if cx.Disposed() {
 					return
 				}
 				notice.Set(installflow.UninstallErrorMessage(err))
 			},
 			ClearData: func(expected catalog.Record) {
-				// 先结束该插件的运行会话，再删除数据，避免运行中的插件继续写入；
+				// 先结束该插件的运行会话，再清除 NSGo 存储分区与遗留文件目录；
 				// 清除不卸载安装文件，也不改变启用状态。
+				var storageErr error
 				err := installer.ClearData(expected.Clone(), func() {
 					if closePlugin != nil {
 						closePlugin(expected.Manifest.ID)
 					}
+					storageErr = clearPluginStorage(cx, expected.Manifest.ID)
 				})
 				if cx.Disposed() {
+					return
+				}
+				if storageErr != nil {
+					notice.Set(installflow.MessageDataClearFailed)
 					return
 				}
 				notice.Set(installflow.DataClearErrorMessage(err))
@@ -238,4 +271,36 @@ func pluginPackagePath(paths []string) (string, error) {
 	}
 
 	return filename, nil
+}
+
+// stateHasRecord 报告快照中是否仍存在指定插件。
+func stateHasRecord(state installflow.State, id string) bool {
+	for _, record := range state.Records {
+		if record.Manifest.ID == id {
+			return true
+		}
+	}
+	return false
+}
+
+// clearPluginStorage 在图线程清空该插件 ID 的 NSGo 存储分区。
+//
+// 使用独立子 Scope 的 ProvideStorage 定位分区，不触碰其他插件或宿主数据；
+// 调用方必须已确认该分区可以删除（例如用户显式清除或卸载已提交）。
+func clearPluginStorage(cx *core.Scope, id string) error {
+	if cx == nil || cx.Disposed() || id == "" {
+		return nil
+	}
+	var clearErr error
+	cx.Run(func() {
+		part := cx.Child()
+		part.Run(func() {
+			part.ProvideStorage(id, 0)
+			storage := part.Storage()
+			storage.Clear()
+			clearErr = storage.Err()
+		})
+		part.Dispose()
+	})
+	return clearErr
 }

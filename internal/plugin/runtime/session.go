@@ -1,7 +1,8 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
-// 只接收已启用、固定事务且不声明能力的版本；仅可显式绑定标题栏搜索 UI 桥，
-// 不提供启用、敏感授权、持久化或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
+// 只接收已启用、固定事务的版本；当前仅支持清单声明 plugin.storage 时的
+// 按插件 ID 持久化分区，其余能力仍拒绝。仅可显式绑定标题栏搜索 UI 桥，
+// 不提供启用、敏感授权或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
 // 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
 // 按产品 D-30 接受这些残余风险，只运行用户信任的插件，不据此声称可安全执行
@@ -13,6 +14,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -21,6 +23,7 @@ import (
 	"github.com/nsgo-dev/nsgo/tsx"
 	"github.com/nsgo-dev/nsgo/tsx/pkg"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
@@ -127,12 +130,16 @@ type Session struct {
 	owner       *core.Scope
 	view        *tsx.ViewRuntime
 	titleSearch *titleSearchBridge
+	// storageEnabled 表示清单声明了 plugin.storage；只有声明时沙箱才开放
+	// 按插件 ID 隔离的持久化分区，未声明时保持 Storage 模块拒绝。
+	storageEnabled bool
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
 // ctx 同时约束读取及随后会话的整个存活期，调用方不可在读取后立即取消它。
 //
-// 只允许内部安装兼容标记 1、NSGo 0.5.0 和空能力；标记 1 不是公开 Host API。
+// 只允许内部安装兼容标记 1、NSGo 0.5.0 和已接线的能力声明（当前为 plugin.storage）；
+// 标记 1 不是公开 Host API。
 // 所有输入均经 BundleReader.ReadBundle，不接受调用方构造的 Bundle、Record 或源码。
 func New(
 	ctx context.Context,
@@ -150,7 +157,7 @@ func New(
 		ManifestBytes: options.ManifestBytes,
 		BundleBytes:   options.BundleBytes,
 		Host: manifest.Host{
-			APIVersion: 1, NSGoVersion: "0.5.0", Capabilities: []string{},
+			APIVersion: 1, NSGoVersion: "0.5.0", Capabilities: capability.Supported(),
 		},
 	})
 	if err != nil {
@@ -167,7 +174,8 @@ func New(
 			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
 		},
 		state: State{Phase: PhaseReady}, source: bundle.Source,
-		life: life, cancel: cancel, done: make(chan struct{}),
+		storageEnabled: slices.Contains(bundle.Record.Manifest.Capabilities, capability.Storage),
+		life:           life, cancel: cancel, done: make(chan struct{}),
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -288,10 +296,11 @@ func (s *Session) render(cx *core.Scope) core.Node {
 func (s *Session) sandbox() tsx.Sandbox {
 	s.mu.Lock()
 	bridge := s.titleSearch
+	storageEnabled := s.storageEnabled
 	s.mu.Unlock()
 	sandbox := tsx.Sandbox{
 		Capabilities: &pkg.Capabilities{}, Grant: &pkg.Capabilities{},
-		Host: nil, Storage: s.identity.PluginID, DisableStorage: true,
+		Host: nil, Storage: s.identity.PluginID, DisableStorage: !storageEnabled,
 		Limits: &tsx.Limits{
 			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,

@@ -81,7 +81,7 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 				return core.Style{Background: current.control, BorderColor: current.border}
 			},
 			OnPress: func(core.PressEvent) {
-				text := aboutDiagnosticsText(settings)
+				text := aboutDiagnosticsText(scope, settings)
 				scope.SaveFile(core.SaveOptions{Name: "nspark-diagnostics.txt", MIME: "text/plain", Data: []byte(text)},
 					func(saved bool, _ string, err error) {
 						switch {
@@ -168,7 +168,7 @@ func aboutUpdateStatus(scope *core.Scope) string {
 //
 // 只包含版本、平台与已安装插件的公开元数据，不包含搜索词、插件输入、
 // 剪贴板内容、用户文件路径或凭据；错误 ID 尚未接入时如实标注。
-func aboutDiagnosticsText(settings Options) string {
+func aboutDiagnosticsText(scope *core.Scope, settings Options) string {
 	version := "开发版本"
 	if settings.About.Version != nil {
 		version = "v" + settings.About.Version()
@@ -179,6 +179,12 @@ func aboutDiagnosticsText(settings Options) string {
 	fmt.Fprintf(&b, "应用版本: %s\n", version)
 	fmt.Fprintf(&b, "Go 运行时: %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "NSGo: %s\n", nsgoVersionLabel)
+	autoCheck := "关闭"
+	if updater.Status(scope).AutomaticChecks {
+		autoCheck = "开启"
+	}
+	fmt.Fprintf(&b, "NSpark 自动更新检查: %s\n", autoCheck)
+	fmt.Fprintf(&b, "NSpark 更新状态: %s\n", aboutUpdateStatus(scope))
 	b.WriteString("插件错误 ID: NSP-PLUGIN-001..003（见插件错误提示）\n")
 	if settings.About.LastPluginError != nil {
 		if message := settings.About.LastPluginError(); message != "" {

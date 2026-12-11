@@ -540,6 +540,7 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 		for _, capability := range declared {
 			capability := capability
 			checked := capabilityInList(granted, capability)
+			label := pluginCapabilityLabel(capability)
 			status := "已撤销"
 			if checked {
 				status = "已授权"
@@ -549,12 +550,12 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 				Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 				Children: []core.Node{
 					core.View{Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1}, Children: []core.Node{
-						core.Text{Content: capability, Style: core.Style{Color: colors.text, FontSize: 13}},
+						core.Text{Content: label, Style: core.Style{Color: colors.text, FontSize: 13}},
 						core.Text{TestID: "plugin-capability-status-" + capability, Content: status,
 							Style: core.Style{Color: colors.subtle, FontSize: 11}},
 					}},
 					base.Switch{
-						TestID: "plugin-capability-" + capability, Label: "授予能力 " + capability,
+						TestID: "plugin-capability-" + capability, Label: "授予能力 " + label,
 						Checked:  func() bool { return checked },
 						Disabled: func() bool { return !allowed },
 						Style: core.Style{FocusVisible: &core.Style{

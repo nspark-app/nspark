@@ -12,6 +12,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
@@ -1315,13 +1316,28 @@ func pluginPreviewSourceLabel(source catalog.Source) string {
 	return "本地文件 · " + name
 }
 
+// pluginCapabilityLabel 返回已知能力的中文展示名；未知名称原样返回，
+// 避免协议扩展的能力在设置界面中被隐藏或误标。
+func pluginCapabilityLabel(name string) string {
+	switch name {
+	case capability.Storage:
+		return "持久化存储"
+	case capability.Network:
+		return "访问网络"
+	case capability.OpenURL:
+		return "打开系统链接"
+	default:
+		return name
+	}
+}
+
 // pluginPreviewCapabilitiesLabel 把声明能力转换为展示文本；空集合必须
 // 写成“未声明能力”，不能暗示已经授权。
 func pluginPreviewCapabilitiesLabel(capabilities []string) string {
 	cleaned := make([]string, 0, len(capabilities))
 	for _, capability := range capabilities {
 		if value := strings.TrimSpace(capability); value != "" {
-			cleaned = append(cleaned, value)
+			cleaned = append(cleaned, pluginCapabilityLabel(value))
 		}
 	}
 	if len(cleaned) == 0 {

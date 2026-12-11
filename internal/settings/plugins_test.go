@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
@@ -106,6 +107,8 @@ func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
 		{name: "空字符串忽略", capabilities: []string{"", "  "}, want: "未声明能力"},
 		{name: "单个能力", capabilities: []string{"clipboard.read"}, want: "clipboard.read"},
 		{name: "多个能力", capabilities: []string{"clipboard.read", "file.write"}, want: "clipboard.read、file.write"},
+		{name: "已知能力使用中文名称", capabilities: []string{capability.Storage, capability.Network, capability.OpenURL},
+			want: "持久化存储、访问网络、打开系统链接"},
 	}
 
 	for _, tc := range cases {
@@ -162,7 +165,7 @@ func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	if got := app.Find("id:plugin-preview-current-capabilities").Text; got != "clipboard.read" {
 		t.Fatalf("当前能力 = %q", got)
 	}
-	if got := app.Find("id:plugin-preview-added-capabilities").Text; got != "network" {
+	if got := app.Find("id:plugin-preview-added-capabilities").Text; got != "访问网络" {
 		t.Fatalf("新增能力 = %q", got)
 	}
 }

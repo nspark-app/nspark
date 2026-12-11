@@ -3,8 +3,12 @@
 package windows
 
 import (
+	"bytes"
+	"encoding/binary"
 	"errors"
 	"fmt"
+	"image"
+	"image/png"
 	"runtime"
 	"syscall"
 	"unsafe"
@@ -114,4 +118,83 @@ func comCall(object unsafe.Pointer, index int, args ...uintptr) uintptr {
 	hr, _, _ := syscall.SyscallN(vtable[index], call...)
 
 	return hr
+}
+
+// 设置窗口图标所需的最小 user32 绑定。
+var (
+	user32                  = syscall.NewLazyDLL("user32.dll")
+	procCreateIconFromResEx = user32.NewProc("CreateIconFromResourceEx")
+	procSendMessageW        = user32.NewProc("SendMessageW")
+)
+
+const (
+	wmSetIcon  = 0x0080
+	iconSmall  = 0
+	iconBig    = 1
+	iconResVer = 0x00030000
+	// 图标位图头 + 系统要求的上限，用于拒绝异常大图。
+	maxIconSide = 256
+)
+
+// SetWindowIconFromPNG 把 PNG 设为窗口的大/小图标，返回销毁图标句柄的清理函数。
+//
+// 先把 PNG 解码为 32bpp DIB（RT_ICON 布局）再调用 CreateIconFromResourceEx，
+// 不依赖 PNG 是否被系统直接接受。调用方应在窗口销毁时执行 release，避免 GDI
+// 句柄泄漏；失败时返回错误且窗口图标保持不变。
+func SetWindowIconFromPNG(hwnd uintptr, pngData []byte) (func(), error) {
+	if hwnd == 0 {
+		return nil, errors.New("windows: window handle is empty")
+	}
+	img, err := png.Decode(bytes.NewReader(pngData))
+	if err != nil {
+		return nil, fmt.Errorf("windows: decode icon PNG: %w", err)
+	}
+	bounds := img.Bounds()
+	width, height := bounds.Dx(), bounds.Dy()
+	if width <= 0 || height <= 0 || width > maxIconSide || height > maxIconSide {
+		return nil, fmt.Errorf("windows: icon size %dx%d is unsupported", width, height)
+	}
+	dib := iconDIB(img, width, height)
+	handle, _, _ := procCreateIconFromResEx.Call(
+		uintptr(unsafe.Pointer(&dib[0])), uintptr(len(dib)), 1, iconResVer, 0, 0, 0,
+	)
+	if handle == 0 {
+		return nil, errors.New("windows: CreateIconFromResourceEx failed")
+	}
+	procSendMessageW.Call(hwnd, wmSetIcon, iconBig, handle)
+	procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, handle)
+
+	return func() { procDestroyIcon.Call(handle) }, nil
+}
+
+// iconDIB 把图像编码为 CreateIconFromResourceEx 接受的 32bpp 图标位图。
+//
+// 布局为 BITMAPINFOHEADER + 自底向上的 BGRA 像素 + 全零 AND 掩码；alpha 通道
+// 由 32bpp 像素本身提供。
+func iconDIB(img image.Image, width, height int) []byte {
+	maskStride := (width + 31) / 32 * 4
+	size := 40 + width*height*4 + maskStride*height
+	data := make([]byte, size)
+
+	header := data[:40]
+	binary.LittleEndian.PutUint32(header[0:], 40)
+	binary.LittleEndian.PutUint32(header[4:], uint32(width))
+	binary.LittleEndian.PutUint32(header[8:], uint32(height*2))
+	binary.LittleEndian.PutUint16(header[12:], 1)
+	binary.LittleEndian.PutUint16(header[14:], 32)
+	binary.LittleEndian.PutUint32(header[20:], uint32(width*height*4+maskStride*height))
+
+	offset := 40
+	for y := height - 1; y >= 0; y-- {
+		for x := 0; x < width; x++ {
+			r, g, b, a := img.At(x, y).RGBA()
+			data[offset+0] = byte(b >> 8)
+			data[offset+1] = byte(g >> 8)
+			data[offset+2] = byte(r >> 8)
+			data[offset+3] = byte(a >> 8)
+			offset += 4
+		}
+	}
+
+	return data
 }

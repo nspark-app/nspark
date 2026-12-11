@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
 	"slices"
@@ -122,6 +123,28 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
 	})
+}
+
+// pluginIconPNG 后台读取已安装插件图标的 PNG 字节，供任务栏窗口图标使用。
+// 只在分离时调用；失败返回错误，由调用方忽略并保留宿主默认图标。
+func (h *launcherHost) pluginIconPNG(ctx context.Context, id string) ([]byte, error) {
+	if h.installer == nil {
+		return nil, errors.New("app: plugin installer unavailable")
+	}
+	record, ok := h.lookup(id)
+	if !ok {
+		return nil, errors.New("app: plugin record unavailable")
+	}
+	uri, err := h.installer.LoadInstalledIcon(ctx, record)
+	if err != nil {
+		return nil, err
+	}
+	const prefix = "data:image/png;base64,"
+	if !strings.HasPrefix(uri, prefix) {
+		return nil, errors.New("app: unexpected plugin icon format")
+	}
+
+	return base64.StdEncoding.DecodeString(uri[len(prefix):])
 }
 
 // lookup 返回已安装记录；测试可替换 Application 的入口。
@@ -321,8 +344,10 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 		return
 	}
 	inst.panel.detachChrome(inst.runner.Title())
-	// 独立插件窗口使用自己的任务栏身份，避免与宿主或其它插件合并。
-	applyPluginTaskbarIdentity(h.cx, inst.panel.view, inst.runner.CurrentID())
+	// 独立插件窗口使用自己的任务栏身份与图标，避免与宿主或其它插件合并。
+	pluginID := inst.runner.CurrentID()
+	applyPluginTaskbarIdentity(h.cx, inst.panel.view, pluginID,
+		func(ctx context.Context) ([]byte, error) { return h.pluginIconPNG(ctx, pluginID) })
 	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.current = nil

@@ -112,6 +112,7 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 		view.Cleanup(session.dispose)
 		view.OnKeyWith("ctrl+q", core.KeyOptions{When: core.KeyAlways}, end)
 		view.OnBackPress(options.Back.Handle)
+		pinned := core.NewSignal(view, false)
 		options.Size = func() core.Size {
 			size := view.Env().Window()
 			return core.Size{
@@ -134,6 +135,7 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 					Title: "设置", Icon: brand,
 					Center:          settingsview.TitleSearchNode(options.TitleSearch, session.searchOwner),
 					DetachedActions: settingsPanelActions(brand, options, nil, end, nil, true),
+					Pinned:          pinned,
 				}),
 				// 正文内部已响应主题、分组与快照；初始化不能订阅 KV 后重跑并误结束实例。
 				core.Func(settingsview.Content(owner, options)),

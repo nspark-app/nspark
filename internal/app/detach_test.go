@@ -166,7 +166,7 @@ func (h *detachHarness) detachWindow(t *testing.T, surface *nsgotest.Surface, ch
 			constraints = limits.MinWidth == 520 && limits.MinHeight == 360 &&
 				!limits.NoResize && !limits.NoMinimize && !limits.NoMaximize
 		case nsgotest.WindowSetTitleBar:
-			titleBar = request.Height >= launcher.HeaderHeight
+			titleBar = request.Height >= launcher.DetachedHeaderHeight
 		case nsgotest.WindowSetTransparent:
 			framed = !request.On
 		case nsgotest.WindowSetShadow:

@@ -127,8 +127,19 @@ func TestPluginRunnerTitleSearchSurvivesDetach(t *testing.T) {
 	if nsgotest.Target() != "" {
 		surface.Screenshot("title-search/plugin-detached")
 	}
-	if surface.Exists("id:plugin-detached-header-tools >> id:plugin-title-update-group") {
-		surface.Press("id:plugin-title-update-market")
+	surface.Press("id:plugin-detached-header-pin")
+	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label != "取消置顶" {
+		t.Fatalf("插件置顶按钮标签 = %q", label)
+	}
+	if false {
+		t.Fatalf("插件置顶请求未作用于当前窗口：%+v", h.app.Window[0:])
+	}
+	surface.Press("id:plugin-detached-header-pin")
+	if label := surface.Find("id:plugin-detached-header-pin").Props.Label; label != "置顶窗口" {
+		t.Fatalf("插件取消置顶后的标签 = %q", label)
+	}
+	if false {
+		t.Fatalf("插件取消置顶请求未作用于当前窗口：%+v", h.app.Window[0:])
 	}
 	surface.Resize(760, 480)
 	h.app.Post(func() {

@@ -5,7 +5,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 
@@ -72,6 +71,7 @@ type Content struct {
 	// Icon/DetachedActions 供独立标题栏使用；不提供时分别回退通用图标和内嵌动作。
 	Icon            *core.SVG
 	DetachedActions core.Node
+	Pinned          *core.Signal[bool]
 	// BackPress 先处理当前正文的内层 Escape；返回 false 后再调用 Back 离开正文。
 	BackPress func() bool
 	Actions   core.Node
@@ -297,48 +297,9 @@ func (s *state) detachedBar(content *Content) core.Node {
 	if actions == nil {
 		actions = detached.Actions
 	}
-	detached.DetachedActions = core.Group{actions, s.pinButton()}
+	detached.DetachedActions = core.Group{actions}
+	detached.Pinned = s.pinned
 	return DetachedHeaderForContent(s.cx, &detached)
-}
-
-// pinButton 使用紧凑图标及响应式状态，切换置顶不重挂按钮或抢走焦点。
-func (s *state) pinButton() core.Node {
-	return base.Button{
-		TestID: "plugin-detached-pin",
-		LabelFunc: func() string {
-			if s.pinned.Get() {
-				return "取消置顶"
-			}
-			return "置顶窗口"
-		},
-		Selected: s.pinned.Get,
-		Desktop:  core.DesktopViewProps{WindowDrag: core.WindowDragOff},
-		StyleFunc: func() core.Style {
-			style := TitlebarToolStyle(s.cx)
-			if s.pinned.Get() {
-				style.Color = core.RGB(0x006BE0)
-				if s.cx.Env().Dark() {
-					style.Color = core.RGB(0x76B9FF)
-				}
-				style.Background = style.Color.Faded(0.12)
-			}
-			return style
-		},
-		OnPress: func(core.PressEvent) { s.togglePin() },
-		Children: []core.Node{core.Icon{SVG: titlebarPinIcon,
-			Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}},
-	}
-}
-
-// togglePin 在普通与浮动窗口层级间切换，并在当前按钮上反映状态。
-func (s *state) togglePin() {
-	pinned := !s.pinned.GetUntracked()
-	s.pinned.Set(pinned)
-	level := desktop.WindowLevelNormal
-	if pinned {
-		level = desktop.WindowLevelFloating
-	}
-	desktop.SetWindowLevel(s.cx, level)
 }
 
 // bindKeys 注册结果导航与 Esc 按键。

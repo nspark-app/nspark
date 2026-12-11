@@ -1,12 +1,13 @@
 package launcher
 
 import (
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 )
 
-// DetachedHeaderHeight 与 ZTools 的普通独立窗口标题栏高度一致。
-const DetachedHeaderHeight core.Points = 52
+// DetachedHeaderHeight 是独立窗口标题栏的紧凑设计高度。
+const DetachedHeaderHeight core.Points = 38
 
 // DetachedHeaderOptions 只承载已实现的标题和工具，不绘制虚假的插件输入/开发者按钮。
 type DetachedHeaderOptions struct {
@@ -17,6 +18,8 @@ type DetachedHeaderOptions struct {
 	// Extra 位于标题与右侧工具之间（例如设置搜索框）；nil 时不占位。
 	Extra   core.Node
 	Actions []core.Node
+	Pinned  *core.Signal[bool]
+	Window  *core.Scope
 }
 
 // DetachedHeaderForContent 从宿主正文描述构造独立窗口标题栏；设置与插件可复用同一装配路径。
@@ -35,7 +38,8 @@ func DetachedHeaderForContent(cx *core.Scope, content *Content) core.Node {
 	}
 	return DetachedHeader(cx, DetachedHeaderOptions{
 		TestID: testID, TitleTestID: titleTestID,
-		Title: content.Title, Icon: content.Icon, Extra: content.Center, Actions: []core.Node{actions},
+		Title: content.Title, Icon: content.Icon, Extra: content.Center,
+		Actions: []core.Node{actions}, Pinned: content.Pinned, Window: cx,
 	})
 }
 
@@ -48,13 +52,16 @@ func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {
 	}
 	children := []core.Node{
 		core.SVGView{SVG: icon, Style: core.Style{
-			Width: core.Pt(35), Height: core.Pt(35), FlexShrink: core.NoShrink,
+			Width: core.Pt(28), Height: core.Pt(28), FlexShrink: core.NoShrink,
 		}},
 		core.Text{TestID: options.TitleTestID, Content: options.Title, Label: options.Title,
 			MaxLines: 1, Style: core.Style{
 				MaxWidth: core.Pt(120), FontSize: 13, FontWeight: core.FontWeightMedium,
 				FlexShrink: core.Shrink(1),
 			}},
+	}
+	if options.Pinned != nil {
+		options.Actions = append(options.Actions, pinButton(options.Window, options.TestID+"-pin", options.Pinned))
 	}
 	children = append(children,
 		core.View{Style: core.Style{Direction: core.Row, FlexGrow: 1, FlexShrink: core.Shrink(1)},
@@ -116,6 +123,41 @@ func TitlebarToolStyle(cx *core.Scope) core.Style {
 		Direction: core.Row, AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
 		CornerRadius: 4, Color: color, Hover: &core.Style{Background: hover},
 		FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: color},
+	}
+}
+
+func pinButton(cx *core.Scope, testID string, pinned *core.Signal[bool]) core.Node {
+	return base.Button{
+		TestID: testID,
+		LabelFunc: func() string {
+			if pinned.Get() {
+				return "取消置顶"
+			}
+			return "置顶窗口"
+		},
+		Selected: pinned.Get,
+		Desktop:  core.DesktopViewProps{WindowDrag: core.WindowDragOff},
+		StyleFunc: func() core.Style {
+			style := TitlebarToolStyle(cx)
+			if pinned.Get() {
+				style.Color = core.RGB(0x006BE0)
+				if cx.Env().Dark() {
+					style.Color = core.RGB(0x76B9FF)
+				}
+				style.Background = style.Color.Faded(0.12)
+			}
+			return style
+		},
+		OnPress: func(core.PressEvent) {
+			value := !pinned.GetUntracked()
+			pinned.Set(value)
+			level := core.WindowLevelNormal
+			if value {
+				level = core.WindowLevelFloating
+			}
+			cx.SetWindowLevel(level)
+		},
+		Children: []core.Node{core.Icon{SVG: titlebarPinIcon, Style: core.Style{Width: core.Pt(16), Height: core.Pt(16)}}},
 	}
 }
 

@@ -56,9 +56,14 @@ func TestSettingsDetachPreservesTitleSearch(t *testing.T) {
 		t.Fatal("分离后查询值或列表过滤丢失")
 	}
 	window.Find("id:settings-detached-header-tools")
-	window.Find("id:settings-detached-header-tools")
-	// operation menu is exercised after the transfer-state assertions below.
-	// 已验证独立标题栏 action menu 可打开；其命令由 settingsPanelActions 现有测试覆盖。
+	window.Press("id:settings-detached-header-pin")
+	if label := window.Find("id:settings-detached-header-pin").Props.Label; label != "取消置顶" {
+		t.Fatalf("设置置顶按钮标签 = %q", label)
+	}
+	window.Press("id:settings-detached-header-pin")
+	if label := window.Find("id:settings-detached-header-pin").Props.Label; label != "置顶窗口" {
+		t.Fatalf("设置取消置顶后的标签 = %q", label)
+	}
 	var newSearch *titlesearch.Search
 	var oldErr error
 	h.app.Post(func() {

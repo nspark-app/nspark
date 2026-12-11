@@ -78,8 +78,10 @@ func TestDetachedHeaderKeepsToolsVisible(t *testing.T) {
 		t.Skip("此用例显式报告系统按钮占用")
 	}
 	var detached *core.Signal[bool]
+	var pinned *core.Signal[bool]
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		detached = core.NewSignal(cx, true)
+		pinned = core.NewSignal(cx, false)
 		return launcher.View(cx, launcher.Options{
 			Detached: detached.Get,
 			Content: func() *launcher.Content {
@@ -87,6 +89,7 @@ func TestDetachedHeaderKeepsToolsVisible(t *testing.T) {
 					Title:           "用于验证长标题不挤占系统按钮和置顶操作的测试插件",
 					Body:            core.View{Style: core.Style{FlexGrow: 1}},
 					DetachedActions: core.View{TestID: "fixture-action", Style: core.Style{Width: core.Pt(28), Height: core.Pt(28)}},
+					Pinned:          pinned,
 				}
 			},
 		})
@@ -94,8 +97,8 @@ func TestDetachedHeaderKeepsToolsVisible(t *testing.T) {
 		OS: core.OSWindows, Idiom: core.IdiomDesktop, TitleBar: core.Edges{Top: 52, Right: 138},
 	}))
 	bar, title := app.Find("id:plugin-detached-header"), app.Find("id:plugin-detached-title")
-	pin, action := app.Find("id:plugin-detached-pin"), app.Find("id:fixture-action")
-	if bar.Bounds().Size.Height != launcher.DetachedHeaderHeight || title.Bounds().Size.Width > 121 {
+	pin, action := app.Find("id:plugin-detached-header-pin"), app.Find("id:fixture-action")
+	if bar.Bounds().Size.Height != 52 || title.Bounds().Size.Width > 121 {
 		t.Fatalf("长标题布局没有收紧：bar=%+v title=%+v", bar.Bounds(), title.Bounds())
 	}
 	for _, tool := range []*nsgotest.View{pin, action} {
@@ -108,10 +111,22 @@ func TestDetachedHeaderKeepsToolsVisible(t *testing.T) {
 		t.Fatal("未置顶工具应使用透明底色")
 	}
 	id := pin.ID
-	app.Press("id:plugin-detached-pin")
-	pin = app.Find("id:plugin-detached-pin")
+	app.Press("id:plugin-detached-header-pin")
+	pin = app.Find("id:plugin-detached-header-pin")
 	if pin.ID != id || pin.Props.Label != "取消置顶" {
 		t.Fatal("置顶切换重挂了按钮或未更新状态")
+	}
+}
+
+// TestDetachedHeaderUsesCompactHeight 验证常规系统标题栏占用较小时使用 38 pt 设计高度。
+func TestDetachedHeaderUsesCompactHeight(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return launcher.DetachedHeader(cx, launcher.DetachedHeaderOptions{TestID: "compact-header", Title: "设置"})
+	}, nsgotest.Size(520, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, TitleBar: core.Edges{Top: 24, Right: 138},
+	}))
+	if got := app.Find("id:compact-header").Bounds().Size.Height; got != 38 {
+		t.Fatalf("紧凑标题栏高度 = %v，期望 38 pt", got)
 	}
 }
 

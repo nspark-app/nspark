@@ -65,3 +65,17 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 		t.Fatalf("文件输入被改写：%+v", fileEntries[0].Input.Files)
 	}
 }
+
+// TestClipboardPreviewIncludesText 验证文字剪贴板也生成搜索栏预览。
+func TestClipboardPreviewIncludesText(t *testing.T) {
+	h := startDetachHarnessWithSettings(t, nil)
+	var preview *search.Input
+	h.app.Post(func() {
+		h.host.setClipboardContext(launcherClipboard{Text: "报告当前是否处于剪贴板…"})
+		preview = h.host.clipboardPreview()
+	})
+	h.app.Settle()
+	if preview == nil || preview.Text == "" {
+		t.Fatalf("文字预览 = %+v", preview)
+	}
+}

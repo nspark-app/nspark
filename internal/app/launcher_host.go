@@ -577,8 +577,8 @@ func (h *launcherHost) clipboardPreview() *search.Input {
 		return nil
 	}
 	snapshot := h.clipboard.Get()
-	if snapshot == nil || (len(snapshot.ImagePNG) == 0 && len(snapshot.Files) == 0) {
+	if snapshot == nil || (len(snapshot.ImagePNG) == 0 && len(snapshot.Files) == 0 && strings.TrimSpace(snapshot.Text) == "") {
 		return nil
 	}
-	return &search.Input{ImagePNG: snapshot.ImagePNG, Files: snapshot.Files}
+	return &search.Input{Text: snapshot.Text, ImagePNG: snapshot.ImagePNG, Files: snapshot.Files}
 }

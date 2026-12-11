@@ -1,6 +1,8 @@
 package market
 
 import (
+	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -8,6 +10,25 @@ import (
 	"testing"
 	"time"
 )
+
+func thirdPartyCacheFixture(t *testing.T) (*Cache, Snapshot) {
+	t.Helper()
+	catalog, err := ParseCatalog([]byte(validCatalogJSON))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for index := range catalog.Plugins {
+		catalog.Plugins[index].Source = SourceThirdParty
+	}
+	snapshot := Snapshot{
+		Catalog: catalog, Source: SourceThirdParty, FetchedAt: "2026-12-09T00:00:00Z",
+	}
+	cache := &Cache{Path: t.TempDir() + "/third-party.json"}
+	if err := cache.Save(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	return cache, snapshot
+}
 
 func TestDiscoverThirdPartyRequiresMetadataAndRelease(t *testing.T) {
 	manifest := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件","description":"第三方","releaseAsset":"community.nspp","platforms":["windows"],"permissions":["clipboard.read"]}`
@@ -103,5 +124,88 @@ func TestDiscoverThirdPartySkipsDraftPrereleaseAndInvalidAssets(t *testing.T) {
 	}
 	if len(snapshot.Plugins) != 0 {
 		t.Fatalf("invalid releases discovered: %+v", snapshot.Plugins)
+	}
+}
+
+func TestDiscoverThirdPartyPreservesCacheOnRepositoryRequestFailure(t *testing.T) {
+	cache, want := thirdPartyCacheFixture(t)
+	readme := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件","releaseAsset":"community.nspp"}`
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/search":
+			writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+		case "/community/example/HEAD/README.md":
+			fmt.Fprintf(writer, "```nspark-plugin\n%s\n```\n", readme)
+		case "/repos/community/example/releases":
+			http.Error(writer, "rate limited", http.StatusTooManyRequests)
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := &Client{
+		ThirdPartySearchURL:  server.URL + "/search",
+		ThirdPartyRawBaseURL: server.URL,
+		GitHubAPIBaseURL:     server.URL,
+		ThirdPartyCache:      cache,
+	}
+	if _, err := client.DiscoverThirdParty(t.Context()); !errors.Is(err, ErrDiscovery) {
+		t.Fatalf("DiscoverThirdParty() error = %v, want ErrDiscovery", err)
+	}
+	got, err := cache.Load()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("repository request failure replaced cache: got=%+v err=%v want=%+v", got, err, want)
+	}
+}
+
+func TestDiscoverThirdPartyCancellationPreservesCache(t *testing.T) {
+	cache, want := thirdPartyCacheFixture(t)
+	readmeStarted := make(chan struct{})
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/search":
+			writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+		case "/community/example/HEAD/README.md":
+			close(readmeStarted)
+			<-request.Context().Done()
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := &Client{
+		ThirdPartySearchURL:  server.URL + "/search",
+		ThirdPartyRawBaseURL: server.URL,
+		GitHubAPIBaseURL:     server.URL,
+		ThirdPartyCache:      cache,
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	type result struct {
+		snapshot Snapshot
+		err      error
+	}
+	completed := make(chan result, 1)
+	go func() {
+		snapshot, err := client.DiscoverThirdParty(ctx)
+		completed <- result{snapshot: snapshot, err: err}
+	}()
+	select {
+	case <-readmeStarted:
+	case <-time.After(3 * time.Second):
+		cancel()
+		t.Fatal("discovery did not request repository metadata")
+	}
+	cancel()
+	select {
+	case result := <-completed:
+		if !errors.Is(result.err, context.Canceled) {
+			t.Fatalf("DiscoverThirdParty() error = %v, want cancellation", result.err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("canceled discovery did not finish")
+	}
+	got, err := cache.Load()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("canceled discovery replaced cache: got=%+v err=%v want=%+v", got, err, want)
 	}
 }

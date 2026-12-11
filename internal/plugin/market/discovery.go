@@ -5,6 +5,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -30,7 +31,8 @@ const (
 
 var (
 	// ErrDiscovery 表示第三方发现请求或发现数据无法使用。
-	ErrDiscovery = errors.New("market: third-party discovery failed")
+	ErrDiscovery         = errors.New("market: third-party discovery failed")
+	errThirdPartyRequest = errors.New("market: third-party repository request failed")
 )
 
 // ThirdPartyManifest 是仓库根目录 README 中 `nspark-plugin` fence 的 JSON 数据。
@@ -107,10 +109,21 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 	limit := client.maxThirdPartyRepositories()
 	entries := make([]Entry, 0, min(len(search.Items), limit))
 	for _, repository := range search.Items[:min(len(search.Items), limit)] {
-		entry, ok, _ := client.discoverRepository(ctx, repository)
+		entry, ok, err := client.discoverRepository(ctx, repository)
+		if err != nil {
+			if ctx.Err() != nil {
+				return Snapshot{}, ctx.Err()
+			}
+			if errors.Is(err, errThirdPartyRequest) {
+				return Snapshot{}, fmt.Errorf("%w: %w", ErrDiscovery, err)
+			}
+		}
 		if ok {
 			entries = append(entries, entry)
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, err
 	}
 	snapshot := Snapshot{
 		Catalog:   Catalog{FormatVersion: CatalogFormatVersion, Plugins: entries},
@@ -118,6 +131,9 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 		FetchedAt: client.now().UTC().Format(time.RFC3339),
 	}
 	if client.ThirdPartyCache != nil {
+		if err := ctx.Err(); err != nil {
+			return Snapshot{}, err
+		}
 		_ = client.ThirdPartyCache.Save(snapshot)
 	}
 	return snapshot, nil
@@ -135,7 +151,10 @@ func (client *Client) discoverRepository(ctx context.Context, repository reposit
 	if err != nil {
 		return Entry{}, false, fmt.Errorf("%s: parse metadata: %w", repository.FullName, err)
 	}
-	release, asset, ok := client.fetchThirdPartyRelease(ctx, repository.FullName, metadata.ReleaseAsset)
+	release, asset, ok, err := client.fetchThirdPartyRelease(ctx, repository.FullName, metadata.ReleaseAsset)
+	if err != nil {
+		return Entry{}, false, fmt.Errorf("%s: read releases: %w", repository.FullName, err)
+	}
 	if !ok {
 		return Entry{}, false, nil
 	}
@@ -162,16 +181,23 @@ func (client *Client) fetchThirdPartyManifest(ctx context.Context, repository st
 	endpoint := strings.TrimSuffix(base, "/") + "/" + repository + "/HEAD/" + ThirdPartyManifestPath
 	response, err := client.doGet(ctx, endpoint, "application/json")
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%w: read README: %w", errThirdPartyRequest, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
+		if thirdPartyRequestFailure(response.StatusCode) {
+			return nil, fmt.Errorf("%w: README status %s", errThirdPartyRequest, response.Status)
+		}
 		return nil, fmt.Errorf("manifest status %s", response.Status)
 	}
-	return readLimited(response.Body, maxThirdPartyManifestSize)
+	data, err := readLimited(response.Body, maxThirdPartyManifestSize)
+	if err != nil {
+		return nil, fmt.Errorf("%w: read README: %w", errThirdPartyRequest, err)
+	}
+	return data, nil
 }
 
-func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wantedAsset string) (githubRelease, releaseAsset, bool) {
+func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wantedAsset string) (githubRelease, releaseAsset, bool, error) {
 	base := client.GitHubAPIBaseURL
 	if base == "" {
 		base = DefaultGitHubAPIBaseURL
@@ -179,19 +205,22 @@ func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wa
 	endpoint := strings.TrimSuffix(base, "/") + "/repos/" + repository + "/releases?per_page=20"
 	response, err := client.doGet(ctx, endpoint, "application/vnd.github+json")
 	if err != nil {
-		return githubRelease{}, releaseAsset{}, false
+		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: fetch releases: %w", errThirdPartyRequest, err)
 	}
 	defer response.Body.Close()
 	if response.StatusCode != 200 {
-		return githubRelease{}, releaseAsset{}, false
+		if thirdPartyRequestFailure(response.StatusCode) {
+			return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: release status %s", errThirdPartyRequest, response.Status)
+		}
+		return githubRelease{}, releaseAsset{}, false, nil
 	}
 	data, err := readLimited(response.Body, client.maxCatalogBytes())
 	if err != nil {
-		return githubRelease{}, releaseAsset{}, false
+		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: read releases: %w", errThirdPartyRequest, err)
 	}
 	var releases []githubRelease
 	if err := json.Unmarshal(data, &releases); err != nil {
-		return githubRelease{}, releaseAsset{}, false
+		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: parse releases: %w", errThirdPartyRequest, err)
 	}
 	for _, release := range releases {
 		if release.Draft || release.Prerelease || release.PublishedAt == "" || !isStrictVersion(strings.TrimPrefix(release.TagName, "v")) {
@@ -200,12 +229,17 @@ func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wa
 		for _, asset := range release.Assets {
 			if (wantedAsset == "" && strings.HasSuffix(asset.Name, ".nspp")) || asset.Name == wantedAsset {
 				if err := validateAssetName(asset.Name); err == nil {
-					return release, asset, true
+					return release, asset, true, nil
 				}
 			}
 		}
 	}
-	return githubRelease{}, releaseAsset{}, false
+	return githubRelease{}, releaseAsset{}, false, nil
+}
+
+func thirdPartyRequestFailure(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden ||
+		status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= http.StatusInternalServerError
 }
 
 func parseThirdPartyManifest(readme []byte) (ThirdPartyManifest, error) {

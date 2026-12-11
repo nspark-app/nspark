@@ -71,6 +71,9 @@ type pluginRunnerOptions struct {
 	Recovery func() time.Duration
 	// Visible 返回主面板真实可见状态；nil 时在 Bind 后读取宿主窗口。
 	Visible func() bool
+	// OnError 在插件进入失败状态时收到固定错误文案（含稳定错误码），供宿主
+	// 记录最近一次错误并在诊断信息中展示；不包含脚本原文或本地路径。
+	OnError func(string)
 	// Update 返回当前插件在市场中的更高版本；nil 或 false 时不显示更新入口。
 	Update func(id string) (market.Entry, bool)
 	// OpenUpdate 打开独立设置中的市场；InstallUpdate 只开始下载/预览，仍需确认安装。
@@ -96,6 +99,7 @@ type pluginRunner struct {
 	openUpdate    func()
 	installUpdate func(market.Entry)
 	updateAllowed func(market.Entry) bool
+	onError       func(string)
 
 	phase   *core.Signal[pluginPhase]
 	title   *core.Signal[string]
@@ -128,9 +132,18 @@ func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner 
 		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
 		update: options.Update, openUpdate: options.OpenUpdate,
 		installUpdate: options.InstallUpdate, updateAllowed: options.UpdateAllowed,
+		onError: options.OnError,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
+	}
+}
+
+// fail 发布固定错误文案，并把最近一次错误交给宿主诊断记录。
+func (r *pluginRunner) fail(message string) {
+	r.message.Set(message)
+	if r.onError != nil {
+		r.onError(message)
 	}
 }
 
@@ -266,7 +279,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 				r.cx.Batch(func() {
 					r.invalidate()
 					r.phase.Set(pluginPhaseFailed)
-					r.message.Set(pluginMessageTimeout)
+					r.fail(pluginMessageTimeout)
 				})
 			})
 			go func() {
@@ -298,7 +311,7 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 		r.cx.Batch(func() {
 			r.invalidate()
 			r.phase.Set(pluginPhaseFailed)
-			r.message.Set(pluginMessageOpenFailed)
+			r.fail(pluginMessageOpenFailed)
 		})
 		return
 	}
@@ -311,7 +324,7 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 			session.Close()
 			r.invalidate()
 			r.phase.Set(pluginPhaseFailed)
-			r.message.Set(pluginMessageOpenFailed)
+			r.fail(pluginMessageOpenFailed)
 			return
 		}
 	}
@@ -321,7 +334,7 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 		r.cx.Batch(func() {
 			r.invalidate()
 			r.phase.Set(pluginPhaseFailed)
-			r.message.Set(pluginMessageOpenFailed)
+			r.fail(pluginMessageOpenFailed)
 		})
 		return
 	}
@@ -358,7 +371,7 @@ func (r *pluginRunner) sessionClosed(generation uint64, session pluginSession) {
 	}
 	if state.Err != nil {
 		r.phase.Set(pluginPhaseFailed)
-		r.message.Set(pluginMessageCrashed)
+		r.fail(pluginMessageCrashed)
 	} else {
 		r.phase.Set(pluginPhaseStopped)
 		r.message.Set(pluginMessageStopped)

@@ -64,7 +64,8 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		openSettingsTestContent(t, cx, Content(cx, Options{
 			Section: core.NewSignal(cx, SectionAbout),
-			About:   AboutOptions{Version: func() string { return "9.9.9" }},
+			About: AboutOptions{Version: func() string { return "9.9.9" },
+				LastPluginError: func() string { return "插件运行出错，已结束。(NSP-PLUGIN-003)" }},
 			Plugins: InstallViewOptions{State: func() installflow.State {
 				return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
 			}},
@@ -87,7 +88,10 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 		t.Fatalf("诊断导出文件信息 = %+v", save)
 	}
 	text := string(save.Data)
-	for _, want := range []string{"v9.9.9", "NSGo: 0.5.0", record.Manifest.ID, "能力: clipboard.read"} {
+	if got := surface.Find("id:app-settings-about-last-plugin-error").Text; !strings.Contains(got, "NSP-PLUGIN-003") {
+		t.Fatalf("关于页最近插件错误 = %q", got)
+	}
+	for _, want := range []string{"v9.9.9", "NSGo: 0.5.0", record.Manifest.ID, "能力: clipboard.read", "最近插件错误: 插件运行出错", "NSP-PLUGIN-003"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("诊断内容缺少 %q：%q", want, text)
 		}

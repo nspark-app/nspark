@@ -47,6 +47,13 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 		core.Text{Content: runtime.Version() + "   NSGo " + nsgoVersionLabel, Style: core.Style{Color: colors.subtle, FontSize: 12}},
 		core.Text{TestID: "app-settings-about-update-status", ContentFunc: func() string { return aboutUpdateStatus(scope) },
 			Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		core.Show{When: func() bool {
+			return settings.About.LastPluginError != nil && settings.About.LastPluginError() != ""
+		}, Then: func(*core.Scope) core.Node {
+			return core.Text{TestID: "app-settings-about-last-plugin-error",
+				Content: "最近插件错误：" + settings.About.LastPluginError(),
+				Style:   core.Style{Color: colors.subtle, FontSize: 12}}
+		}},
 		base.Button{TestID: "app-settings-about-check-updates", Label: "检查 NSpark 更新",
 			Style: core.Style{Height: core.Pt(38), Direction: core.Row, AlignItems: core.AlignCenter,
 				JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(0, 24), CornerRadius: 8,
@@ -173,6 +180,11 @@ func aboutDiagnosticsText(settings Options) string {
 	fmt.Fprintf(&b, "Go 运行时: %s %s/%s\n", runtime.Version(), runtime.GOOS, runtime.GOARCH)
 	fmt.Fprintf(&b, "NSGo: %s\n", nsgoVersionLabel)
 	b.WriteString("插件错误 ID: NSP-PLUGIN-001..003（见插件错误提示）\n")
+	if settings.About.LastPluginError != nil {
+		if message := settings.About.LastPluginError(); message != "" {
+			fmt.Fprintf(&b, "最近插件错误: %s\n", message)
+		}
+	}
 
 	if settings.Plugins.State == nil {
 		b.WriteString("插件状态: 不可用\n")

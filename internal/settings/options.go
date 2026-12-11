@@ -133,6 +133,9 @@ type AboutOptions struct {
 	Version      func() string
 	Icon         *core.SVG
 	CheckUpdates func()
+	// LastPluginError 返回最近一次插件失败的固定文案（含错误码）；nil 或空值
+	// 时不显示，避免把未发生的错误写进关于页或诊断导出。
+	LastPluginError func() string
 }
 
 // MarketViewOptions 传递官方目录快照与用户动作；nil State 表示市场未接线。

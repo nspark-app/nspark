@@ -56,14 +56,15 @@ func (f *fakePluginSession) crash(err error) {
 }
 
 type runnerHarness struct {
-	app      *nsgotest.App
-	surface  *nsgotest.Surface
-	panel    *mainPanel
-	mode     *core.Signal[string]
-	visible  *core.Signal[bool]
-	runner   *pluginRunner
-	sessions chan pluginSession
-	errors   chan error
+	app       *nsgotest.App
+	surface   *nsgotest.Surface
+	panel     *mainPanel
+	mode      *core.Signal[string]
+	visible   *core.Signal[bool]
+	runner    *pluginRunner
+	sessions  chan pluginSession
+	errors    chan error
+	lastError *core.Signal[string]
 }
 
 // startRunnerHarness 复用生产主面板与正文切换，只把会话创建替换为假实现。
@@ -105,6 +106,7 @@ func startRunnerHarnessMode(
 	h.app = nsgotest.StartApp(t, func(cx *core.Scope) {
 		h.mode = core.NewSignal(cx, panelModeLauncher)
 		h.visible = core.NewSignal(cx, true)
+		h.lastError = core.NewSignal(cx, "")
 		brand := core.MustParseSVG(brandSVG)
 		var panel *mainPanel
 		showSettings := func() { showPanelMode(panel, h.mode, panelModeSettings) }
@@ -119,6 +121,7 @@ func startRunnerHarnessMode(
 				return pluginSearchRecord(t, runnerTestID, true), true
 			},
 			Mode: h.mode, Brand: brand, Recovery: recovery,
+			OnError: func(message string) { h.lastError.Set(message) },
 		}
 		if !nativeVisible {
 			options.Visible = func() bool { return h.visible.Get() }
@@ -257,6 +260,9 @@ func TestPluginRunnerOpenFailureStaysInContent(t *testing.T) {
 		strings.Contains(visible, "secret/path") {
 		t.Fatalf("failure content = %q", visible)
 	}
+	if got := h.lastError.Get(); !strings.Contains(got, "NSP-PLUGIN-001") {
+		t.Fatalf("最近插件错误 = %q", got)
+	}
 	h.surface.Key("Escape")
 	h.surface.WaitFor("id:launcher-query", time.Second)
 }
@@ -270,6 +276,9 @@ func TestPluginRunnerCrashShowsFixedMessage(t *testing.T) {
 	if !strings.Contains(visible, "插件运行出错") || !strings.Contains(visible, "NSP-PLUGIN-003") ||
 		strings.Contains(visible, "script boom") {
 		t.Fatalf("crash content = %q", visible)
+	}
+	if got := h.lastError.Get(); !strings.Contains(got, "NSP-PLUGIN-003") {
+		t.Fatalf("最近插件错误 = %q", got)
 	}
 	// 普通脚本错误不终止宿主；用户仍可返回搜索。
 	h.surface.Key("Escape")

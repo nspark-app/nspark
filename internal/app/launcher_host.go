@@ -42,9 +42,11 @@ type launcherHost struct {
 	recovery func() time.Duration
 
 	// recent 不归属任一窗口；分离后新建启动器仍保留本次运行的成功打开记录。
-	recent  *core.Signal[[]search.Entry]
-	current *launcherInstance
-	live    []*launcherInstance
+	recent *core.Signal[[]search.Entry]
+	// lastPluginError 记录最近一次插件失败文案（含稳定错误码），供诊断导出。
+	lastPluginError *core.Signal[string]
+	current         *launcherInstance
+	live            []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
 }
@@ -54,6 +56,9 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 	if h.recent == nil {
 		h.cx.Run(func() { h.recent = core.NewSignalFunc[[]search.Entry](h.cx, nil, nil) })
 	}
+	if h.lastPluginError == nil {
+		h.cx.Run(func() { h.lastPluginError = core.NewSignal(h.cx, "") })
+	}
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,
@@ -61,6 +66,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		Mode:   inst.mode, Brand: h.brand, Log: h.log, Recovery: h.recovery,
 		Update: h.latestUpdate, OpenUpdate: h.showPluginUpdates,
 		InstallUpdate: h.installPluginUpdate, UpdateAllowed: h.pluginUpdateAllowed,
+		OnError: func(message string) { h.lastPluginError.Set(message) },
 	})
 	content := h.app.panelContent(
 		h.index, h.brand, inst.mode, h.settings, inst.runner,

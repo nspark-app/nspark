@@ -1430,3 +1430,32 @@ func TestViewClipboardWithoutPluginsShowsEmptyHint(t *testing.T) {
 		t.Fatal("剪贴板内容存在时仍回落到最近使用")
 	}
 }
+
+// TestViewEscapeDismissesClipboard 验证 Esc 先退出剪贴板粘贴态，且不隐藏窗口。
+func TestViewEscapeDismissesClipboard(t *testing.T) {
+	active := true
+	hidden := 0
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return launcher.View(cx, launcher.Options{
+			Index: staticIndex(nil),
+			ContextEntries: func() []search.Entry {
+				if active {
+					return []search.Entry{{ID: "plugin:x#ocr", Title: "识别", Kind: search.Plugin}}
+				}
+				return nil
+			},
+			ClipboardActive:  func() bool { return active },
+			DismissClipboard: func() { active = false },
+			Hide:             func() { hidden++ },
+		})
+	}, nsgotest.Size(launcher.PanelOuterWidth, 360), nsgotest.Environment(core.Environment{
+		OS: core.OSWindows, Idiom: core.IdiomDesktop, WindowTransparent: true,
+	}))
+	app.Key("Escape")
+	if active {
+		t.Fatal("Esc 没有退出剪贴板粘贴态")
+	}
+	if hidden != 0 {
+		t.Fatalf("退出粘贴态时隐藏了窗口 %d 次", hidden)
+	}
+}

@@ -404,6 +404,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 					},
 					launchAtLoginRow(scope, settings.LaunchAtLogin, colors),
 					pluginRecoveryRow(scope, settings.PluginRecovery, colors),
+					autoPasteRow(scope, settings.AutoPaste, colors),
 					pluginUpdateCheckRow(scope, settings.PluginUpdates, colors),
 				},
 			},

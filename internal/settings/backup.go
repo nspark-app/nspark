@@ -55,6 +55,7 @@ var backupKeys = []string{
 	windowMaterialStorageKey,
 	hotkeyStorageKey,
 	pluginRecoveryStorageKey,
+	autoPasteStorageKey,
 	pluginUpdateCheckStorageKey,
 }
 
@@ -274,6 +275,9 @@ func validBackupValue(key, value string) bool {
 		return ok
 	case pluginRecoveryStorageKey:
 		_, ok := parsePluginRecovery(value)
+		return ok
+	case autoPasteStorageKey:
+		_, ok := parseAutoPaste(value)
 		return ok
 	case pluginUpdateCheckStorageKey:
 		return value == "0" || value == "1"

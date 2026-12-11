@@ -171,8 +171,10 @@ func (s *state) searchBar(colors palette) core.Node {
 						}
 						return "搜索应用和设置"
 					},
-					AutoFocus:           true,
-					Value:               s.editing.Get,
+					AutoFocus: true,
+					Value:     s.editing.Get,
+					// 空输入时回退键退出剪贴板粘贴态，不删除任何字符。
+					OnKeyPress:          func(key string) { s.backspaceDismiss(key) },
 					OnChange:            func(text string) { s.inputChanged(input, text) },
 					OnCompositionChange: func(value core.Composition) { s.compositionChanged(input, value) },
 					OnSubmit:            func(string) { s.openSelected() },
@@ -249,6 +251,23 @@ func clipboardChip(preview *search.Input, colors palette) core.Node {
 		}
 	}
 	if len(preview.Files) == 0 {
+		if text := strings.TrimSpace(preview.Text); text != "" {
+			if len([]rune(text)) > 20 {
+				text = string([]rune(text)[:20]) + "…"
+			}
+			return core.View{
+				TestID: "launcher-clipboard-text",
+				Style: core.Style{
+					Direction: core.Row, AlignItems: core.AlignCenter, Gap: 6,
+					Height: core.Pt(32), Padding: core.Symmetric(0, 8), CornerRadius: 6,
+					BorderWidth: 1, BorderColor: colors.border, FlexShrink: core.NoShrink,
+				},
+				Children: []core.Node{
+					core.Text{TestID: "launcher-clipboard-text-value", Content: text, MaxLines: 1,
+						Style: core.Style{Color: colors.text, FontSize: 12, MaxWidth: core.Pt(160)}},
+				},
+			}
+		}
 		return nil
 	}
 	children := []core.Node{
@@ -284,7 +303,7 @@ func clipboardChipWidth(preview *search.Input) core.Points {
 	if len(preview.Files) > 0 {
 		return 210
 	}
-	return 0
+	return 180
 }
 
 // errorLine 展示打开失败提示；没有错误时不占布局空间。

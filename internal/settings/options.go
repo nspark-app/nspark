@@ -68,6 +68,13 @@ type PluginRecoveryOptions struct {
 	Change func(time.Duration)
 }
 
+// AutoPasteOptions 传递唤起启动器时自动带入剪贴板内容的时间窗口。
+// 保存由设置页完成；Change 只在写入成功后通知宿主应用新值。
+type AutoPasteOptions struct {
+	Value  func() time.Duration
+	Change func(time.Duration)
+}
+
 // PluginUpdateOptions 传递自动检查插件更新的开关。
 // 保存由设置页完成；Change 只在写入成功后通知宿主应用新值。
 type PluginUpdateOptions struct {
@@ -164,6 +171,7 @@ type Options struct {
 	Hotkey         HotkeyOptions
 	LaunchAtLogin  LaunchAtLoginOptions
 	PluginRecovery PluginRecoveryOptions
+	AutoPaste      AutoPasteOptions
 	PluginUpdates  PluginUpdateOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions

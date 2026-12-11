@@ -52,14 +52,19 @@ type launcherHost struct {
 	// clipboard 保存最近一次显示的剪贴板内容；contextEntries 是据此匹配的插件入口。
 	clipboard      *core.Signal[*launcherClipboard]
 	contextEntries *core.Signal[*[]search.Entry]
-	current        *launcherInstance
-	live           []*launcherInstance
+	// autoPaste 返回自动粘贴窗口；nil 或 0 表示关闭。
+	autoPaste func() time.Duration
+	// lastClipboardChange 是轮询观察到的最近一次剪贴板变化时间，仅图线程读写。
+	lastClipboardChange time.Time
+	current             *launcherInstance
+	live                []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
 }
 
 // launcherClipboard 是启动器用于内容匹配的剪贴板快照；不包含文本正文。
 type launcherClipboard struct {
+	Text     string
 	ImagePNG []byte
 	Files    []search.InputFile
 }
@@ -92,7 +97,10 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 			return false
 		}
 		snapshot := h.clipboard.Get()
-		return snapshot != nil && (len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0)
+		return snapshot != nil && (len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0 || strings.TrimSpace(snapshot.Text) != "")
+	}
+	h.app.dismissClipboard = func() {
+		h.setClipboardContext(launcherClipboard{})
 	}
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
@@ -412,13 +420,28 @@ func (h *launcherHost) remove(inst *launcherInstance) {
 	}
 }
 
-// refreshClipboard 重新读取剪贴板图片与文件，并更新内容匹配入口。
-// 文本不参与内容匹配；回调都属于图线程，文件类型判断放到后台。
+// refreshClipboard 重新读取剪贴板，并更新内容匹配入口。
+//
+// 与 ZTools 一致：唤起时只带入最近 autoPaste 窗口内复制的内容；窗口为 0
+// 时不自动带入。文本只在没有图片/文件时作为 over 匹配上下文，不写入查询词。
 func (h *launcherHost) refreshClipboard() {
 	if h == nil || h.cx == nil || h.clipboard == nil || h.cx.Disposed() {
 		return
 	}
+	window := time.Duration(0)
+	if h.autoPaste != nil {
+		window = h.autoPaste()
+	}
+	if window <= 0 {
+		h.setClipboardContext(launcherClipboard{})
+		return
+	}
 	cx := h.cx
+	fresh := !h.lastClipboardChange.IsZero() && time.Since(h.lastClipboardChange) <= window
+	if !fresh {
+		h.setClipboardContext(launcherClipboard{})
+		return
+	}
 	cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
 		var imagePNG []byte
 		if ok && err == nil {
@@ -445,11 +468,57 @@ func (h *launcherHost) refreshClipboard() {
 					if cx.Disposed() {
 						return
 					}
-					h.setClipboardContext(launcherClipboard{ImagePNG: imagePNG, Files: files})
+					if len(imagePNG) > 0 || len(files) > 0 {
+						h.setClipboardContext(launcherClipboard{ImagePNG: imagePNG, Files: files})
+						return
+					}
+					cx.ReadClipboard(func(text string) {
+						if cx.Disposed() {
+							return
+						}
+						if strings.TrimSpace(text) == "" {
+							h.setClipboardContext(launcherClipboard{})
+							return
+						}
+						h.setClipboardContext(launcherClipboard{Text: text})
+					})
 				})
 			}()
 		})
 	})
+}
+
+// watchClipboard 每秒轮询剪贴板序列号，记录最近一次复制的时间。
+//
+// NSGo 0.5.0 没有剪贴板变更订阅，只能轮询；计数相同表示内容未变。轮询归
+// 应用根作用域，退出时随 owner 停止。序列号不可用时不清空已有时间。
+func (h *launcherHost) watchClipboard() {
+	if h == nil || h.cx == nil {
+		return
+	}
+	cx := h.cx
+	observed := int64(-2)
+	var tick func()
+	tick = func() {
+		cx.AfterFunc(time.Second, func() {
+			if cx.Disposed() {
+				return
+			}
+			cx.ClipboardChangeCount(func(count int64) {
+				if cx.Disposed() {
+					return
+				}
+				if count >= 0 && observed >= 0 && count != observed {
+					h.lastClipboardChange = time.Now()
+				}
+				if count >= 0 {
+					observed = count
+				}
+				tick()
+			})
+		})
+	}
+	tick()
 }
 
 // setClipboardContext 保存快照并按当前已安装记录重算内容入口。
@@ -469,7 +538,8 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 				continue
 			}
 			if !feature.MatchesImage(len(snapshot.ImagePNG) > 0) &&
-				!feature.MatchesFiles(fileInfos(snapshot.Files)) {
+				!feature.MatchesFiles(fileInfos(snapshot.Files)) &&
+				!feature.MatchesText(snapshot.Text) {
 				continue
 			}
 			keywords := slices.Clone(feature.Keywords)
@@ -482,6 +552,7 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 				Keywords:  keywords,
 				Singleton: record.Manifest.Singleton,
 				Input: &search.Input{
+					Text:     snapshot.Text,
 					ImagePNG: snapshot.ImagePNG,
 					Files:    snapshot.Files,
 				},

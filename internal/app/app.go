@@ -71,6 +71,7 @@ type Application struct {
 	launcherShown    func()
 	clipboardPreview func() *search.Input
 	clipboardActive  func() bool
+	dismissClipboard func()
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -172,6 +173,12 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.PluginRecovery = settingsview.PluginRecoveryOptions{
 		Value: recovery.Get, Change: recovery.Set,
 	}
+	// 自动粘贴窗口来自设置；宿主在每次唤起时读取最新值。
+	autoPaste := core.NewSignal(cx, settingsview.ReadSavedAutoPaste(cx))
+	settings.AutoPaste = settingsview.AutoPasteOptions{
+		Value: autoPaste.Get, Change: autoPaste.Set,
+	}
+	host.autoPaste = autoPaste.Get
 	// 自动检查开关只影响启动后的市场查询；手动打开市场仍可刷新。
 	updates := core.NewSignal(cx, settingsview.ReadSavedPluginUpdateCheck(cx))
 	settings.PluginUpdates = settingsview.PluginUpdateOptions{
@@ -207,6 +214,8 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	}
 
 	// 选项与安装器就绪后再创建首个启动器，正文读取的插件状态保持完整。
+	// 剪贴板序列号轮询只在应用级启动一次，供自动粘贴判断新鲜度。
+	host.watchClipboard()
 	host.current = host.newLauncher()
 
 	desktop.NewTray(cx, desktop.TrayOptions{
@@ -286,6 +295,11 @@ func (a *Application) launcherContent(
 					return false
 				}
 				return a.clipboardActive()
+			},
+			DismissClipboard: func() {
+				if a.dismissClipboard != nil {
+					a.dismissClipboard()
+				}
 			},
 			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
 			Hide:          window.Hide,

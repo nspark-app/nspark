@@ -66,6 +66,8 @@ type Options struct {
 	// ClipboardActive 报告剪贴板是否持有可匹配的图片或文件；为真时即使没有
 	// 匹配插件也不回落到最近使用。
 	ClipboardActive func() bool
+	// DismissClipboard 清除当前剪贴板粘贴态，回到普通搜索/最近使用。
+	DismissClipboard func()
 	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
 	OnShown func()
 }
@@ -442,9 +444,41 @@ func (s *state) escape() {
 		return
 	}
 
+	// 输入为空时，先退出剪贴板粘贴态，再由下一次 Esc 隐藏窗口。
+	if s.clipboardActive() && s.dismissClipboard() {
+		return
+	}
+
 	if s.opts.Hide != nil {
 		s.opts.Hide()
 	}
+}
+
+// clipboardActive 报告当前是否处于剪贴板粘贴态。
+func (s *state) clipboardActive() bool {
+	return s.opts.ClipboardActive != nil && s.opts.ClipboardActive()
+}
+
+// dismissClipboard 清除剪贴板粘贴态并回到最近使用；宿主未接线时返回 false。
+func (s *state) dismissClipboard() bool {
+	if s.opts.DismissClipboard == nil {
+		return false
+	}
+	s.opts.DismissClipboard()
+	s.selected.Set(firstItemID(s.recent.GetUntracked()))
+	return true
+}
+
+// backspaceDismiss 在空输入下把回退键用于退出粘贴态。
+// OnKeyPress 在文本插入前报告 "Backspace"，此时不能依赖编辑值已改变。
+func (s *state) backspaceDismiss(key string) {
+	if key != "Backspace" || !s.clipboardActive() {
+		return
+	}
+	if s.editing.GetUntracked() != "" || s.query.GetUntracked() != "" {
+		return
+	}
+	s.dismissClipboard()
 }
 
 // currentItems 为显示帧之前到达的导航/提交键同步最新已确认编辑，不能打开旧查询的结果。
@@ -520,7 +554,7 @@ func (s *state) matchItems() []search.Entry {
 			return search.NewIndex(entries).Match(query)
 		}
 		// 有内容但没有声明该类型的插件：保持粘贴态，不退回最近使用。
-		if strings.TrimSpace(query) == "" && s.opts.ClipboardActive != nil && s.opts.ClipboardActive() {
+		if strings.TrimSpace(query) == "" && s.clipboardActive() {
 			return nil
 		}
 	}

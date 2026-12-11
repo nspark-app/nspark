@@ -54,6 +54,7 @@ const (
 	maxParamKeyLength   = 64
 	maxParamValueLength = 256
 	maxExtensions       = 32
+	maxExcludeLength    = 512
 	maxExtensionLength  = 16
 	maxFilesCount       = 10000
 )
@@ -122,9 +123,11 @@ type Entry struct {
 	// Extensions/FileType/MinLength/MaxLength 只用于 files 类型入口，
 	// 语义与 ZTools 一致：扩展名不带点，目录跳过扩展名过滤。
 	Extensions []string `json:"extensions,omitempty"`
-	FileType   string   `json:"fileType,omitempty"`
-	MinLength  int      `json:"minLength,omitempty"`
-	MaxLength  int      `json:"maxLength,omitempty"`
+	// Exclude 只用于 over（任意文本）入口：匹配该正则的文本不进入结果。
+	Exclude   string `json:"exclude,omitempty"`
+	FileType  string `json:"fileType,omitempty"`
+	MinLength int    `json:"minLength,omitempty"`
+	MaxLength int    `json:"maxLength,omitempty"`
 }
 
 // Runtime 描述插件对 NSGo 运行时的兼容要求。
@@ -396,7 +399,7 @@ func validateEntries(entries []Entry) error {
 			return &ParseError{Field: field + ".title", Err: fmt.Errorf("%w: entry title is empty or too long", ErrInvalidManifest)}
 		}
 		switch entry.Type {
-		case "", "text", "img", "files":
+		case "", "text", "img", "files", "over":
 		default:
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
 		}
@@ -406,6 +409,12 @@ func validateEntries(entries []Entry) error {
 			}
 		} else if err := validateFileRules(entry); err != nil {
 			return &ParseError{Field: field, Err: err}
+		}
+		if entry.Type != "over" && entry.Exclude != "" {
+			return &ParseError{Field: field + ".exclude", Err: fmt.Errorf("%w: exclude requires type over", ErrInvalidManifest)}
+		}
+		if entry.Type == "over" && len(entry.Exclude) > maxExcludeLength {
+			return &ParseError{Field: field + ".exclude", Err: fmt.Errorf("%w: exclude is too long", ErrInvalidManifest)}
 		}
 		if len(entry.Params) > maxEntryParams {
 			return &ParseError{Field: field + ".params", Err: fmt.Errorf("%w: more than %d params", ErrInvalidManifest, maxEntryParams)}
@@ -580,4 +589,22 @@ func (e Entry) MatchesFiles(files []FileInfo) bool {
 	}
 
 	return true
+}
+
+// MatchesText 报告 over 入口是否接收当前文本上下文。
+//
+// exclude 是可选的排除正则；无效表达式按不匹配处理，失败关闭。
+func (e Entry) MatchesText(text string) bool {
+	if e.Type != "over" || e.MainPush || strings.TrimSpace(text) == "" {
+		return false
+	}
+	if e.Exclude == "" {
+		return true
+	}
+	pattern, err := regexp.Compile(e.Exclude)
+	if err != nil {
+		return false
+	}
+
+	return !pattern.MatchString(text)
 }

@@ -138,6 +138,35 @@ export interface FilesystemRequests {
 // path 是用户文件系统绝对路径；该能力不构成逐路径 ACL 或 OS 沙箱。
 `
 
+// WindowDeclarations 描述宿主管理的原生子窗口 raw Host DTO。
+const WindowDeclarations = `// NSpark 宿主管理的原生子窗口 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
+export type WindowMethod = "window.create" | "window.manage";
+export type WindowOperation = "show" | "hide" | "focus" | "close";
+export interface WindowCreateRequest {
+  version: 1;
+  title?: string;
+  width?: number;
+  height?: number;
+  parentId?: string;
+  hidden?: boolean;
+  /** bundle 中导出的 TSX 组件名；必须提供以避免重复执行整包入口。 */
+  export: string;
+  props?: Record<string, unknown>;
+}
+export interface WindowCreateResponse { version: 1; windowId: string }
+export interface WindowManageRequest {
+  version: 1;
+  windowId: string;
+  operation: WindowOperation;
+}
+export interface WindowManageResponse { version: 1; windowId: string; closed: boolean }
+export interface WindowRequests {
+  "window.create": WindowCreateRequest;
+  "window.manage": WindowManageRequest;
+}
+// windowId 是宿主生成的不透明 ID；插件不能访问 NSGo Window 或 OS 句柄。
+`
+
 // Sync writes .nsgo/types and .nsgo/tsconfig.json, and creates the project
 // tsconfig.json when absent. It returns whether the project config was created.
 func Sync(directory string) (created bool, err error) {
@@ -160,6 +189,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "filesystem.d.ts"), []byte(FilesystemDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write filesystem types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "window.d.ts"), []byte(WindowDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write window types: %w", err)
 	}
 
 	config := filepath.Join(root, "tsconfig.json")

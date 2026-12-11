@@ -86,17 +86,18 @@ type filesystemBridge struct {
 	life     context.Context
 	ioMu     sync.RWMutex
 	slots    chan struct{}
-	attached *core.Host
+	attached map[*core.Host]struct{}
 	read     bool
 	write    bool
 }
 
 func newFilesystemBridge(life context.Context, granted []string) *filesystemBridge {
 	return &filesystemBridge{
-		life:  life,
-		slots: make(chan struct{}, filesystemMaxConcurrentOperations),
-		read:  containsCapability(granted, capability.FilesystemRead),
-		write: containsCapability(granted, capability.FilesystemWrite),
+		life:     life,
+		slots:    make(chan struct{}, filesystemMaxConcurrentOperations),
+		attached: make(map[*core.Host]struct{}),
+		read:     containsCapability(granted, capability.FilesystemRead),
+		write:    containsCapability(granted, capability.FilesystemWrite),
 	}
 }
 
@@ -132,24 +133,23 @@ func (b *filesystemBridge) attach(host *core.Host) {
 		return
 	}
 	b.mu.Lock()
-	if b.closed || b.attached == host {
+	if b.closed {
 		b.mu.Unlock()
 		return
 	}
-	previous := b.attached
-	b.attached = host
-	read, write := b.read, b.write
-	b.mu.Unlock()
-
-	if previous != nil {
-		b.removeFrom(previous, read, write)
+	if _, exists := b.attached[host]; exists {
+		b.mu.Unlock()
+		return
 	}
+	b.attached[host] = struct{}{}
+	read, write := b.read, b.write
 	if read {
 		host.Handle(FilesystemReadMethod, b.handleRead)
 	}
 	if write {
 		host.Handle(FilesystemWriteMethod, b.handleWrite)
 	}
+	b.mu.Unlock()
 }
 
 func (b *filesystemBridge) removeFrom(host *core.Host, read, write bool) {
@@ -162,6 +162,24 @@ func (b *filesystemBridge) removeFrom(host *core.Host, read, write bool) {
 	if write {
 		host.RemoveHandler(FilesystemWriteMethod)
 	}
+}
+
+// detach removes handlers for a view that has been disposed while the session
+// remains alive. This keeps child-window Hosts from being retained until the
+// whole plugin session closes.
+func (b *filesystemBridge) detach(host *core.Host) {
+	if b == nil || host == nil {
+		return
+	}
+	b.mu.Lock()
+	if _, exists := b.attached[host]; !exists {
+		b.mu.Unlock()
+		return
+	}
+	delete(b.attached, host)
+	read, write := b.read, b.write
+	b.removeFrom(host, read, write)
+	b.mu.Unlock()
 }
 
 func (b *filesystemBridge) handleRead(call *core.HostCall) {
@@ -248,11 +266,16 @@ func (b *filesystemBridge) close() {
 		return
 	}
 	b.closed = true
-	host := b.attached
-	b.attached = nil
+	hosts := make([]*core.Host, 0, len(b.attached))
+	for host := range b.attached {
+		hosts = append(hosts, host)
+	}
+	b.attached = make(map[*core.Host]struct{})
 	read, write := b.read, b.write
+	for _, host := range hosts {
+		b.removeFrom(host, read, write)
+	}
 	b.mu.Unlock()
-	b.removeFrom(host, read, write)
 }
 
 func (b *filesystemBridge) readFile(ctx context.Context, path string, requestedLimit int64) (data []byte, retErr error) {

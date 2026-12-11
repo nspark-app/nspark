@@ -28,6 +28,7 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nspark", "title-search.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "dynamic-search.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "filesystem.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "window.d.ts"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)

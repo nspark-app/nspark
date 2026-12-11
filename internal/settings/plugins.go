@@ -1330,6 +1330,8 @@ func pluginCapabilityLabel(name string) string {
 		return "读取文件"
 	case capability.FilesystemWrite:
 		return "写入文件"
+	case capability.WindowCreateManage:
+		return "创建和管理子窗口"
 	default:
 		return name
 	}

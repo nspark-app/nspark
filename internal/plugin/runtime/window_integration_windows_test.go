@@ -1,0 +1,106 @@
+//go:build windows && integration
+
+package runtime
+
+import (
+	"encoding/json/v2"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+)
+
+const windowPluginSource = `import { mount, signal, Text, View, host } from "nsgo";
+export function Child(props) { return <Text testID="plugin-child-window">{props.label}</Text>; }
+const output = signal("waiting");
+async function createWindow() {
+  try {
+    const created = await host.call("window.create", {
+      version: 1, title: "NSpark 子窗口 Host API", export: "Child", props: {label: "子窗口内容"}
+    });
+    const focused = await host.call("window.manage", {
+      version: 1, windowId: created.windowId, operation: "focus"
+    });
+    output.set(JSON.stringify({created, focused}));
+  } catch (error) {
+    output.set(JSON.stringify({code: error.code, message: error.message}));
+  }
+}
+mount(() => <View>
+  <Text testID="create-plugin-window" onPress={createWindow}>创建子窗口</Text>
+  <Text testID="plugin-window-result">{output()}</Text>
+</View>);`
+
+func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生窗口")
+	}
+	code := compileSessionSource(t, windowPluginSource)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.WindowCreateManage}
+	})
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "NSpark 主测试窗口", Width: 480, Height: 320}, func(windowScope *core.Scope) core.Node {
+			node, err := session.Mount(windowScope)
+			if err != nil {
+				panic(err)
+			}
+			return node
+		})
+	})
+	main := app.Surface("title:NSpark 主测试窗口")
+	main.WaitFor("id:create-plugin-window", 5*time.Second)
+	main.Press("id:create-plugin-window")
+	main.WaitUntil(5*time.Second, func() bool {
+		return main.Find("id:plugin-window-result").Text != "waiting"
+	})
+	result := main.Find("id:plugin-window-result").Text
+	if strings.Contains(result, "ERR_") {
+		t.Fatalf("window host error = %q", result)
+	}
+	var decoded struct {
+		Created struct {
+			WindowID string `json:"windowId"`
+		} `json:"created"`
+		Focused struct {
+			WindowID string `json:"windowId"`
+			Closed   bool   `json:"closed"`
+		} `json:"focused"`
+	}
+	if err := json.Unmarshal([]byte(result), &decoded); err != nil || decoded.Created.WindowID == "" {
+		t.Fatalf("window host result = %q, decode error = %v", result, err)
+	}
+	if decoded.Focused.WindowID != decoded.Created.WindowID || decoded.Focused.Closed {
+		t.Fatalf("window manage focus result = %+v, create result = %+v", decoded.Focused, decoded.Created)
+	}
+	child := app.Surface("title:NSpark 子窗口 Host API")
+	child.WaitFor("id:plugin-child-window", 5*time.Second)
+	if got := child.Find("id:plugin-child-window").Text; got != "子窗口内容" {
+		t.Fatalf("child window text = %q", got)
+	}
+	if state := child.WindowState(); !state.Visible {
+		t.Fatalf("created child window is not visible: %+v", state)
+	}
+	session.Close()
+	app.WaitUntil(3*time.Second, func() bool {
+		if !sessionDone(session) {
+			return false
+		}
+		for _, surface := range app.Surfaces() {
+			if surface.Config().Title == "NSpark 子窗口 Host API" {
+				return false
+			}
+		}
+		return true
+	})
+	if state := session.State(); state.Err != nil {
+		t.Fatalf("normal window session close = %+v", state)
+	}
+}

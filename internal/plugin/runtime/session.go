@@ -1,9 +1,10 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
 // 只接收已启用、固定事务的版本；支持清单声明并经用户授予的 plugin.storage、
-// network、system.openURL、filesystem.read 和 filesystem.write，其余能力仍拒绝。
+// network、system.openURL、filesystem.read、filesystem.write 和
+// window.create/manage，其余能力仍拒绝。
 // 标题栏搜索 UI 桥按需绑定，不允许继承宿主的其它 Host 方法。
-// 不提供启用、敏感授权或独立窗口。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
+// 不提供启用或敏感授权。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
 // 全局字体注册和未限流的 console 日志，原生组件或字体解析漏洞仍可能影响宿主。
 // 按产品 D-30 接受这些残余风险，只运行用户信任的插件，不据此声称可安全执行
@@ -21,6 +22,7 @@ import (
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/tsx"
 	"github.com/nsgo-dev/nsgo/tsx/pkg"
 
@@ -133,15 +135,16 @@ type State struct {
 // 生命周期 context 专属于本会话，故与 cancel 一起持有；不复用为后续请求 context。
 // 没有常驻 worker、后台队列或轮询任务，只有一个可停止的 context 取消回调。
 type Session struct {
-	mu       sync.Mutex
-	identity Identity
-	state    State
-	source   string
-	life     context.Context
-	cancel   context.CancelCauseFunc
-	stop     func() bool
-	done     chan struct{}
-	isBound  bool
+	mu           sync.Mutex
+	identity     Identity
+	state        State
+	source       string
+	bundleSource string
+	life         context.Context
+	cancel       context.CancelCauseFunc
+	stop         func() bool
+	done         chan struct{}
+	isBound      bool
 
 	// owner 只用于线程安全的 Post；Dispose 一律在其图线程执行。
 	owner       *core.Scope
@@ -162,6 +165,19 @@ type Session struct {
 	entryCapabilities *pkg.Capabilities
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
 	filesystem *filesystemBridge
+	// windows 仅在普通会话具有 window.create/manage 能力时创建；动态搜索
+	// 隐藏会话不能创建宿主窗口。
+	windows *windowBridge
+}
+
+func (s *Session) detachFilesystemHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	filesystem := s.filesystem
+	s.mu.Unlock()
+	filesystem.detach(host)
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
@@ -212,7 +228,7 @@ func New(
 			PluginID: bundle.Record.Manifest.ID, InstanceID: rand.Text(),
 			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
 		},
-		state: State{Phase: PhaseReady}, source: bundle.Source,
+		state: State{Phase: PhaseReady}, source: bundle.Source, bundleSource: bundle.Source,
 		storageEnabled: slices.Contains(granted, capability.Storage),
 		capabilities:   granted,
 		life:           life, cancel: cancel, done: make(chan struct{}),
@@ -220,6 +236,9 @@ func New(
 	if !options.DynamicSearch && (slices.Contains(granted, capability.FilesystemRead) ||
 		slices.Contains(granted, capability.FilesystemWrite)) {
 		s.filesystem = newFilesystemBridge(life, granted)
+	}
+	if !options.DynamicSearch && slices.Contains(granted, capability.WindowCreateManage) {
+		s.windows = newWindowBridge(s.identity.InstanceID, s)
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
@@ -327,11 +346,15 @@ func (s *Session) render(cx *core.Scope) core.Node {
 		s.mu.Unlock()
 		return nil
 	}
-	source, life := s.source, s.life
+	source, life, windows := s.source, s.life, s.windows
 	s.source = ""
 	s.mu.Unlock()
 
-	content := tsx.Sandboxed(s.identity.PluginID+"/"+s.identity.InstanceID, source, s.sandbox())(cx)
+	sandbox := s.sandbox()
+	if windows != nil {
+		windows.attach(sandbox.Host, cx, desktop.CurrentWindow(cx))
+	}
+	content := tsx.Sandboxed(s.identity.PluginID+"/"+s.identity.InstanceID, source, sandbox)(cx)
 	if life.Err() != nil {
 		s.requestClose(context.Cause(life))
 	}
@@ -399,7 +422,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = s.entryCapabilities
 	}
 	if dynamic == nil {
-		if s.filesystem != nil {
+		if s.filesystem != nil || s.windows != nil {
 			if sandbox.Host == nil {
 				sandbox.Host = core.NewHost()
 			}
@@ -412,6 +435,11 @@ func (s *Session) sandbox() tsx.Sandbox {
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
 		if s.filesystem != nil {
 			methods := s.filesystem.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
+		if s.windows != nil {
+			methods := s.windows.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
@@ -478,6 +506,7 @@ func (s *Session) requestClose(reason error) {
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	filesystem := s.filesystem
+	windows := s.windows
 	s.mu.Unlock()
 
 	bridge.close()
@@ -485,6 +514,7 @@ func (s *Session) requestClose(reason error) {
 		dynamic.close()
 	}
 	filesystem.close()
+	windows.close()
 	cause := diagnostic
 	if cause == nil {
 		cause = ErrClosed
@@ -532,11 +562,12 @@ func (s *Session) finish() {
 		s.state.Err = diagnostic
 	}
 	s.state.Phase = PhaseClosed
-	s.owner, s.view, s.source = nil, nil, ""
+	s.owner, s.view, s.source, s.bundleSource = nil, nil, "", ""
 	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
 	dynamic := s.dynamicSearch
 	filesystem := s.filesystem
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem = nil, nil, nil, nil, nil, nil
+	windows := s.windows
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem, s.windows = nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
@@ -544,6 +575,7 @@ func (s *Session) finish() {
 		dynamic.close()
 	}
 	filesystem.close()
+	windows.close()
 	if stop != nil {
 		stop()
 	}

@@ -127,8 +127,8 @@ host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文�
 隔离的持久化分区；network 允许 fetch 访问网络；system.openURL 允许用系统默认
 处理程序打开 http、https 和 mailto 链接；filesystem.read 与 filesystem.write
 分别允许按绝对路径读取或原子写入普通文件。文件 API 单次最多 32 MiB，每个会话
-最多 4 项并发操作；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
-当前只支持上述五项，其它名称在安装时拒绝。安装预览会展示声明并要求确认；用户
+最多 4 项并发操作；window.create/manage 允许宿主创建并管理插件子窗口；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
+当前只支持上述六项，其它名称在安装时拒绝。安装预览会展示声明并要求确认；用户
 可在设置中查看、撤销或重新授权，重启插件后生效。未声明或已撤销时运行时拒绝
 对应调用，但这不构成操作系统级隔离。
 

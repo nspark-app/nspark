@@ -33,6 +33,23 @@ type Entry struct {
 	// Singleton 表示插件清单显式声明的单例入口；宿主据此复用已有实例。
 	// 其他来源的条目保持 false，默认多实例。
 	Singleton bool
+	// Input 是打开该入口时交给插件的内容上下文（图片/文件/文本）；不参与匹配，
+	// 只为剪贴板内容结果携带最小载荷。普通搜索条目为 nil。
+	Input *Input
+}
+
+// Input 是随入口打开交给插件的内容上下文；ImagePNG 可为空。
+type Input struct {
+	Text     string
+	ImagePNG []byte
+	Files    []InputFile
+}
+
+// InputFile 是文件上下文中的一个文件或目录。
+type InputFile struct {
+	Name      string
+	Path      string
+	Directory bool
 }
 
 // Match 返回标题、关键词或拼音匹配 query 的条目。

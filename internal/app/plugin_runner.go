@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"maps"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -65,6 +66,9 @@ type entryCodeContextKey struct{}
 
 // entryParamsContextKey 把所选入口的静态参数传给后台会话构造。
 type entryParamsContextKey struct{}
+
+// entryInputContextKey 把剪贴板内容匹配的最小输入传给后台会话构造。
+type entryInputContextKey struct{}
 
 // pluginSessionOpener 在后台读取固定已安装版本并建立会话。
 // 实现必须在返回后继续遵守 ctx 的取消，调用方不会在成功时立即取消它。
@@ -301,6 +305,16 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			break
 		}
 	}
+	var entryInput *pluginruntime.EntryInput
+	if entry.Input != nil {
+		files := make([]pluginruntime.EntryInputFile, len(entry.Input.Files))
+		for i, file := range entry.Input.Files {
+			files[i] = pluginruntime.EntryInputFile{Name: file.Name, Path: file.Path, Directory: file.Directory}
+		}
+		entryInput = &pluginruntime.EntryInput{
+			Text: entry.Input.Text, ImagePNG: slices.Clone(entry.Input.ImagePNG), Files: files,
+		}
+	}
 
 	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
 	// 使生命周期 context 和加载期限归属应用级 owner，不随结果列表重建被取消。
@@ -319,6 +333,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
 			ctx = context.WithValue(ctx, entryCodeContextKey{}, entryCode)
 			ctx = context.WithValue(ctx, entryParamsContextKey{}, entryParams)
+			ctx = context.WithValue(ctx, entryInputContextKey{}, entryInput)
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
 			r.message.Set("")

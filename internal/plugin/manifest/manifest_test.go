@@ -586,7 +586,7 @@ func TestParseEntries(t *testing.T) {
 	}{
 		{name: "重复 code", entry: `{"code":"clock","title":"重复"}`, invalid: true},
 		{name: "非法 code", entry: `{"code":"Clock X","title":"大写"}`, invalid: true},
-		{name: "未知类型", entry: `{"code":"files","title":"文件","type":"files"}`, invalid: true},
+		{name: "未知类型", entry: `{"code":"window","title":"窗口","type":"window"}`, invalid: true},
 		{name: "标题为空", entry: `{"code":"empty","title":"  "}`, invalid: true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -617,5 +617,75 @@ func TestParseEntryParams(t *testing.T) {
 		`"format": "nspark-plugin", "entries": [{"code":"clock","title":"时钟","params":{"mode":"`+long+`"}}],`, 1)
 	if _, err := Parse([]byte(data)); err == nil {
 		t.Fatal("超长参数未被拒绝")
+	}
+}
+
+// TestParseEntryMainPush 验证入口可声明动态搜索标记。
+func TestParseEntryMainPush(t *testing.T) {
+	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [{"code":"quick","title":"快速结果","mainPush":true}],`, 1)
+	parsed, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse(mainPush) error = %v", err)
+	}
+	if len(parsed.Entries) != 1 || !parsed.Entries[0].MainPush {
+		t.Fatalf("entries = %+v", parsed.Entries)
+	}
+}
+
+// TestParseImageAndFilesEntries 验证 img/files 入口及文件规则边界。
+func TestParseImageAndFilesEntries(t *testing.T) {
+	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+		`"format": "nspark-plugin", "entries": [
+			{"code":"ocr","title":"识别截图","type":"img"},
+			{"code":"archive","title":"压缩文件","type":"files","extensions":["zip","tar"],"minLength":1,"maxLength":3}
+		],`, 1)
+	parsed, err := Parse([]byte(data))
+	if err != nil {
+		t.Fatalf("Parse(img/files) error = %v", err)
+	}
+	if len(parsed.Entries) != 2 || parsed.Entries[0].Type != "img" ||
+		len(parsed.Entries[1].Extensions) != 2 || parsed.Entries[1].MaxLength != 3 {
+		t.Fatalf("entries = %+v", parsed.Entries)
+	}
+
+	for _, bad := range []string{
+		`{"code":"bad","title":"x","type":"files","extensions":["zip","zip"]}`,
+		`{"code":"bad","title":"x","type":"files","extensions":[".zip"]}`,
+		`{"code":"bad","title":"x","type":"files","fileType":"link"}`,
+		`{"code":"bad","title":"x","type":"files","minLength":5,"maxLength":2}`,
+		`{"code":"bad","title":"x","type":"img","extensions":["png"]}`,
+		`{"code":"bad","title":"x","type":"regex"}`,
+	} {
+		data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
+			`"format": "nspark-plugin", "entries": [`+bad+`],`, 1)
+		if _, err := Parse([]byte(data)); err == nil {
+			t.Fatalf("非法入口未被拒绝：%s", bad)
+		}
+	}
+}
+
+// TestEntryContentMatching 验证图片与文件上下文匹配语义。
+func TestEntryContentMatching(t *testing.T) {
+	if !(Entry{Type: "img"}).MatchesImage(true) || (Entry{Type: "img"}).MatchesImage(false) {
+		t.Fatal("图片入口匹配错误")
+	}
+	if !(Entry{Type: "files"}).MatchesFiles([]FileInfo{{Name: "a.txt"}, {Name: "b"}}) {
+		t.Fatal("默认 files 应接受普通文件")
+	}
+	if (Entry{Type: "files", FileType: "directory"}).MatchesFiles([]FileInfo{{Name: "a.txt"}}) {
+		t.Fatal("directory 入口不应接受文件")
+	}
+	if (Entry{Type: "files", Extensions: []string{"zip"}}).MatchesFiles([]FileInfo{{Name: "a.txt"}}) {
+		t.Fatal("扩展名不匹配仍被接受")
+	}
+	if !(Entry{Type: "files", Extensions: []string{"zip"}}).MatchesFiles([]FileInfo{{Name: "A.ZIP"}}) {
+		t.Fatal("扩展名应大小写不敏感")
+	}
+	if (Entry{Type: "files", Extensions: []string{"zip"}}).MatchesFiles([]FileInfo{{Name: "folder", IsDirectory: true}}) != true {
+		t.Fatal("目录应跳过扩展名过滤")
+	}
+	if (Entry{Type: "files", MaxLength: 1}).MatchesFiles([]FileInfo{{Name: "a"}, {Name: "b"}}) {
+		t.Fatal("数量上限未生效")
 	}
 }

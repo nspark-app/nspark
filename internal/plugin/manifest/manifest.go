@@ -53,7 +53,15 @@ const (
 	maxEntryParams      = 16
 	maxParamKeyLength   = 64
 	maxParamValueLength = 256
+	maxExtensions       = 32
+	maxExtensionLength  = 16
+	maxFilesCount       = 10000
 )
+
+// extensionPattern 约定文件入口的扩展名：小写、无点，允许数字与少数连接符。
+const extensionPattern = `^[a-z0-9][a-z0-9_+-]{0,15}$`
+
+var extensionRegexp = regexp.MustCompile(extensionPattern)
 
 // entryCodePattern 约定包内入口 code：小写字母开头，可含数字、下划线和连字符。
 const entryCodePattern = `^[a-z][a-z0-9_-]{0,63}$`
@@ -101,13 +109,22 @@ type Manifest struct {
 // 当前只支持静态文本入口（Type 为空或 text）；文件/图片匹配与进入参数随
 // 动态搜索阶段扩展。Code 稳定且包内唯一，不随显示名称变化。
 type Entry struct {
-	Code     string            `json:"code"`
-	Title    string            `json:"title"`
-	Type     string            `json:"type,omitempty"`
-	Keywords []string          `json:"keywords,omitempty"`
+	Code     string   `json:"code"`
+	Title    string   `json:"title"`
+	Type     string   `json:"type,omitempty"`
+	Keywords []string `json:"keywords,omitempty"`
 	// Params 是随入口传入插件的静态参数，例如模式或初始视图；只允许短字符串，
 	// 不作为文件路径或敏感数据通道。
 	Params map[string]string `json:"params,omitempty"`
+	// MainPush 表示该入口参与动态搜索：静态列表不直接展示，宿主预加载隐藏
+	// 会话并按输入查询结果。声明它不授予能力，运行仍受 enabled/授权约束。
+	MainPush bool `json:"mainPush,omitempty"`
+	// Extensions/FileType/MinLength/MaxLength 只用于 files 类型入口，
+	// 语义与 ZTools 一致：扩展名不带点，目录跳过扩展名过滤。
+	Extensions []string `json:"extensions,omitempty"`
+	FileType   string   `json:"fileType,omitempty"`
+	MinLength  int      `json:"minLength,omitempty"`
+	MaxLength  int      `json:"maxLength,omitempty"`
 }
 
 // Runtime 描述插件对 NSGo 运行时的兼容要求。
@@ -245,6 +262,7 @@ func (m Manifest) Clone() Manifest {
 	m.Entries = slices.Clone(m.Entries)
 	for i := range m.Entries {
 		m.Entries[i].Keywords = slices.Clone(m.Entries[i].Keywords)
+		m.Entries[i].Extensions = slices.Clone(m.Entries[i].Extensions)
 		if m.Entries[i].Params != nil {
 			params := make(map[string]string, len(m.Entries[i].Params))
 			for key, value := range m.Entries[i].Params {
@@ -329,6 +347,35 @@ func validateSemantics(m Manifest) error {
 	return nil
 }
 
+// validateFileRules 校验 files 类型的扩展名、文件/目录类型与数量范围。
+func validateFileRules(entry Entry) error {
+	if len(entry.Extensions) > maxExtensions {
+		return fmt.Errorf("%w: more than %d extensions", ErrInvalidManifest, maxExtensions)
+	}
+	seen := make(map[string]struct{}, len(entry.Extensions))
+	for _, extension := range entry.Extensions {
+		if !extensionRegexp.MatchString(extension) {
+			return fmt.Errorf("%w: invalid extension %q", ErrInvalidManifest, extension)
+		}
+		if _, ok := seen[extension]; ok {
+			return fmt.Errorf("%w: duplicate extension %q", ErrInvalidManifest, extension)
+		}
+		seen[extension] = struct{}{}
+	}
+	if entry.FileType != "" && entry.FileType != "file" && entry.FileType != "directory" {
+		return fmt.Errorf("%w: invalid fileType %q", ErrInvalidManifest, entry.FileType)
+	}
+	if entry.MinLength < 0 || entry.MaxLength < 0 ||
+		entry.MinLength > maxFilesCount || entry.MaxLength > maxFilesCount {
+		return fmt.Errorf("%w: file count out of range", ErrInvalidManifest)
+	}
+	if entry.MinLength > 0 && entry.MaxLength > 0 && entry.MaxLength < entry.MinLength {
+		return fmt.Errorf("%w: maxLength is below minLength", ErrInvalidManifest)
+	}
+
+	return nil
+}
+
 // validateEntries 检查多入口的 code 唯一性、标题与当前支持的静态文本类型。
 func validateEntries(entries []Entry) error {
 	if len(entries) > maxEntries {
@@ -348,8 +395,17 @@ func validateEntries(entries []Entry) error {
 		if title == "" || utf8.RuneCountInString(title) > maxEntryTitleLength {
 			return &ParseError{Field: field + ".title", Err: fmt.Errorf("%w: entry title is empty or too long", ErrInvalidManifest)}
 		}
-		if entry.Type != "" && entry.Type != "text" {
+		switch entry.Type {
+		case "", "text", "img", "files":
+		default:
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
+		}
+		if entry.Type != "files" {
+			if len(entry.Extensions) > 0 || entry.FileType != "" || entry.MinLength != 0 || entry.MaxLength != 0 {
+				return &ParseError{Field: field, Err: fmt.Errorf("%w: file rules require type files", ErrInvalidManifest)}
+			}
+		} else if err := validateFileRules(entry); err != nil {
+			return &ParseError{Field: field, Err: err}
 		}
 		if len(entry.Params) > maxEntryParams {
 			return &ParseError{Field: field + ".params", Err: fmt.Errorf("%w: more than %d params", ErrInvalidManifest, maxEntryParams)}
@@ -470,3 +526,58 @@ func validateIcon(icon string) error {
 var resolveManifestSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 	return buildManifestSchema().Resolve(nil)
 })
+
+// FileInfo 是文件上下文匹配所需的最小输入，不包含路径之外的数据。
+type FileInfo struct {
+	Name        string
+	IsDirectory bool
+}
+
+// MatchesImage 报告入口是否接收当前图片上下文。
+func (e Entry) MatchesImage(hasImage bool) bool {
+	return e.Type == "img" && !e.MainPush && hasImage
+}
+
+// MatchesFiles 报告入口是否接收当前文件上下文，语义与 ZTools files 规则一致。
+//
+// 目录跳过扩展名过滤；每个文件都必须满足文件/目录类型与扩展名规则；
+// 数量默认 1..10000。未声明 files 类型时返回 false。
+func (e Entry) MatchesFiles(files []FileInfo) bool {
+	if e.Type != "files" || e.MainPush || len(files) == 0 {
+		return false
+	}
+	minLength := e.MinLength
+	if minLength <= 0 {
+		minLength = 1
+	}
+	maxLength := e.MaxLength
+	if maxLength <= 0 {
+		maxLength = maxFilesCount
+	}
+	if len(files) < minLength || len(files) > maxLength {
+		return false
+	}
+	for _, file := range files {
+		switch e.FileType {
+		case "file":
+			if file.IsDirectory {
+				return false
+			}
+		case "directory":
+			if !file.IsDirectory {
+				return false
+			}
+		}
+		if len(e.Extensions) > 0 && !file.IsDirectory {
+			extension := ""
+			if index := strings.LastIndexByte(file.Name, '.'); index >= 0 && index < len(file.Name)-1 {
+				extension = strings.ToLower(file.Name[index+1:])
+			}
+			if !slices.Contains(e.Extensions, extension) {
+				return false
+			}
+		}
+	}
+
+	return true
+}

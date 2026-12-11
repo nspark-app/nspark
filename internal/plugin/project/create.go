@@ -111,10 +111,13 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 实例，而不是创建新窗口。缺省为 false，保持默认多实例。
 
 可选数组 entries 在一个包内声明多个功能入口：每项包含包内唯一的 code、
-title，以及可选的 type（当前仅支持 text）和 keywords。宿主为每个入口生成
-独立搜索结果，打开的是同一插件包。每项还可带 params 字符串映射；以具体入口
-打开时，插件可通过 host.call("plugin.entry") 读取 { code, params }；整包入口
-不注入 Host。
+title，以及可选的 type、keywords 和 params。type 支持 text（默认）、img
+（接收剪贴板图片）、files（接收文件/目录，可配 extensions、fileType、
+minLength、maxLength）。宿主为每个入口生成独立搜索结果，打开的是同一插件包。
+以具体入口打开时，插件可通过 host.call("plugin.entry") 读取
+{ code, params, input }；input 在图片/文件匹配打开时包含 Base64 图片或文件
+列表。整包入口不注入 Host。入口可声明 mainPush: true 参与动态搜索：静态
+列表不展示，宿主预加载隐藏会话并按输入查询（当前仅保留协议标记）。
 
 ## 编辑器类型提示
 

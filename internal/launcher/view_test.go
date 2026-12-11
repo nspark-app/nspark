@@ -1356,3 +1356,32 @@ func requireSelected(t *testing.T, app *nsgotest.App, want string) {
 		t.Fatalf("selected options = %q, want only %q", got, want)
 	}
 }
+
+// TestViewShowsClipboardContextEntries 验证剪贴板内容匹配入口在空查询下优先展示，
+// 并把输入上下文随打开请求交给宿主。
+func TestViewShowsClipboardContextEntries(t *testing.T) {
+	contextEntries := []search.Entry{{
+		ID: "plugin:dev.example.ocr#ocr", Title: "识别截图", Kind: search.Plugin,
+		Input: &search.Input{ImagePNG: []byte{1, 2, 3}},
+	}}
+	opened := make(chan search.Entry, 1)
+	shown := 0
+	app := startView(t, launcher.Options{
+		Index:          staticIndex(nil),
+		ContextEntries: func() []search.Entry { return contextEntries },
+		WindowVisible:  func() bool { return true },
+		OnShown:        func() { shown++ },
+		Open:           func(entry search.Entry) error { opened <- entry; return nil },
+	})
+	app.WaitUntil(time.Second, func() bool { return shown > 0 })
+	requireSection(t, app, "可用插件")
+	app.Press(resultOptions + " " + `"识别截图"`)
+	select {
+	case entry := <-opened:
+		if entry.Input == nil || len(entry.Input.ImagePNG) != 3 {
+			t.Fatalf("打开请求丢失剪贴板输入：%+v", entry.Input)
+		}
+	case <-time.After(time.Second):
+		t.Fatal("剪贴板匹配入口没有打开")
+	}
+}

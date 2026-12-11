@@ -66,6 +66,9 @@ type Application struct {
 	// openPluginEntry 由宿主设置，负责按清单单例标记复用或新建插件实例；
 	// nil 时直接交给当前启动器运行器。
 	openPluginEntry func(search.Entry) error
+	// contextEntries 返回剪贴板内容匹配的入口；launcherShown 在窗口显示时刷新内容。
+	contextEntries func() []search.Entry
+	launcherShown  func()
 }
 
 // EnableAutomaticUpdateCheck 允许启动后按用户设置检查插件更新。
@@ -256,13 +259,20 @@ func (a *Application) launcherContent(
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
 		return launcher.View(view, launcher.Options{
-			Index:         index,
-			Recent:        recent,
-			Brand:         brand,
-			OpenSettings:  openSettings,
-			Content:       content,
-			SearchMode:    searchMode,
-			CardLayout:    cardLayout,
+			Index:        index,
+			Recent:       recent,
+			Brand:        brand,
+			OpenSettings: openSettings,
+			Content:      content,
+			SearchMode:   searchMode,
+			CardLayout:   cardLayout,
+			ContextEntries: func() []search.Entry {
+				if a.contextEntries == nil {
+					return nil
+				}
+				return a.contextEntries()
+			},
+			OnShown:       a.launcherShown,
 			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
 			Hide:          window.Hide,
 			WindowVisible: window.Visible,

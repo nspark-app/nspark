@@ -489,6 +489,7 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 	record.Manifest.Entries = []manifest.Entry{
 		{Code: "clock", Title: "时钟面板", Keywords: []string{"时间"}},
 		{Code: "countdown", Title: "倒计时", Keywords: []string{"计时"}},
+		{Code: "dynamic", Title: "动态入口", MainPush: true},
 	}
 	entries, err := pluginSearchEntries([]catalog.Record{record})
 	if err != nil {

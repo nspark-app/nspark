@@ -58,6 +58,10 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
+			if feature.MainPush || feature.Type == "img" || feature.Type == "files" {
+				// 动态与内容入口不进入静态文本列表；由隐藏会话或剪贴板上下文处理。
+				continue
+			}
 			keywords := slices.Clone(feature.Keywords)
 			keywords = append(keywords, baseKeywords...)
 			entries = append(entries, search.Entry{

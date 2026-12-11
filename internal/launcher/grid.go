@@ -285,6 +285,9 @@ func (s *state) results(cx *core.Scope) core.Node {
 	title, label := "最佳搜索结果", "搜索结果"
 	if idle {
 		title, label = "最近使用", "最近使用"
+		if s.opts.ContextEntries != nil && len(s.opts.ContextEntries()) > 0 {
+			title, label = "可用插件", "匹配剪贴板内容"
+		}
 	}
 
 	return core.View{

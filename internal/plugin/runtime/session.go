@@ -87,6 +87,8 @@ type Options struct {
 	EntryCode string
 	// EntryParams 是所选入口声明的静态参数，只读展示给插件。
 	EntryParams map[string]string
+	// EntryInput 是剪贴板内容匹配打开时交给插件的最小输入上下文。
+	EntryInput *EntryInput
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -143,6 +145,7 @@ type Session struct {
 	// entryCode 非空时提供只读 plugin.entry Host 方法；其余 Host 能力仍不可达。
 	entryCode         string
 	entryParams       map[string]string
+	entryInput        *EntryInput
 	entryHost         *core.Host
 	entryCapabilities *pkg.Capabilities
 }
@@ -191,10 +194,11 @@ func New(
 			(options.GrantedCapabilities == nil || slices.Contains(options.GrantedCapabilities, capability.Storage)),
 		life: life, cancel: cancel, done: make(chan struct{}),
 	}
-	if options.EntryCode != "" {
+	if options.EntryCode != "" || options.EntryInput != nil {
 		s.entryCode = options.EntryCode
 		s.entryParams = options.EntryParams
-		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode, options.EntryParams)
+		s.entryInput = options.EntryInput
+		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode, options.EntryParams, options.EntryInput)
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -335,8 +339,8 @@ func (s *Session) sandbox() tsx.Sandbox {
 	}
 	if bridge != nil {
 		// 多入口 code 与标题栏搜索共用本次会话的 Host；入口方法只读自身身份。
-		if s.entryCode != "" {
-			bridge.addEntryMethod(s.entryCode, s.entryParams)
+		if s.entryCode != "" || s.entryInput != nil {
+			bridge.addEntryMethod(s.entryCode, s.entryParams, s.entryInput)
 		}
 		sandbox.Host = bridge.host
 		sandbox.Capabilities = bridge.capabilities()

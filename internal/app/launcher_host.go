@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"log/slog"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
@@ -47,10 +49,19 @@ type launcherHost struct {
 	recent *core.Signal[[]search.Entry]
 	// lastPluginError 记录最近一次插件失败文案（含稳定错误码），供诊断导出。
 	lastPluginError *core.Signal[string]
-	current         *launcherInstance
-	live            []*launcherInstance
+	// clipboard 保存最近一次显示的剪贴板内容；contextEntries 是据此匹配的插件入口。
+	clipboard      *core.Signal[*launcherClipboard]
+	contextEntries *core.Signal[*[]search.Entry]
+	current        *launcherInstance
+	live           []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
+}
+
+// launcherClipboard 是启动器用于内容匹配的剪贴板快照；不包含文本正文。
+type launcherClipboard struct {
+	ImagePNG []byte
+	Files    []search.InputFile
 }
 
 // newLauncher 创建一个隐藏的启动器窗口；窗口与其运行器由此实例独占。
@@ -61,6 +72,20 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 	if h.lastPluginError == nil {
 		h.cx.Run(func() { h.lastPluginError = core.NewSignal(h.cx, "") })
 	}
+	if h.clipboard == nil {
+		h.cx.Run(func() {
+			h.clipboard = core.NewSignal(h.cx, &launcherClipboard{})
+			empty := []search.Entry(nil)
+			h.contextEntries = core.NewSignal(h.cx, &empty)
+		})
+	}
+	h.app.contextEntries = func() []search.Entry {
+		if ptr := h.contextEntries.Get(); ptr != nil {
+			return *ptr
+		}
+		return nil
+	}
+	h.app.launcherShown = h.refreshClipboard
 	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
 	inst.runner = newPluginRunner(h.cx, pluginRunnerOptions{
 		Open:   h.openSession,
@@ -120,12 +145,14 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 	granted, _ := ctx.Value(grantedCapabilitiesContextKey{}).([]string)
 	entryCode, _ := ctx.Value(entryCodeContextKey{}).(string)
 	entryParams, _ := ctx.Value(entryParamsContextKey{}).(map[string]string)
+	entryInput, _ := ctx.Value(entryInputContextKey{}).(*pluginruntime.EntryInput)
 	return pluginruntime.New(ctx, h.installer, id, transactionID, pluginruntime.Options{
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
 		EntryCode:           entryCode,
 		EntryParams:         entryParams,
+		EntryInput:          entryInput,
 	})
 }
 
@@ -375,4 +402,92 @@ func (h *launcherHost) remove(inst *launcherInstance) {
 	if h.current == inst {
 		h.current = nil
 	}
+}
+
+// refreshClipboard 重新读取剪贴板图片与文件，并更新内容匹配入口。
+// 文本不参与内容匹配；回调都属于图线程，文件类型判断放到后台。
+func (h *launcherHost) refreshClipboard() {
+	if h == nil || h.cx == nil || h.clipboard == nil || h.cx.Disposed() {
+		return
+	}
+	cx := h.cx
+	cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
+		var imagePNG []byte
+		if ok && err == nil {
+			imagePNG = slices.Clone(img.PNG)
+		}
+		cx.ReadClipboardFiles(func(uris []string) {
+			go func() {
+				files := make([]search.InputFile, 0, min(len(uris), 256))
+				for _, uri := range uris {
+					if len(files) >= 256 {
+						break
+					}
+					file, err := core.FileFromURL(uri)
+					if err != nil || file.Path == "" {
+						continue
+					}
+					directory := false
+					if info, err := os.Stat(file.Path); err == nil {
+						directory = info.IsDir()
+					}
+					files = append(files, search.InputFile{Name: file.Name, Path: file.Path, Directory: directory})
+				}
+				cx.Post(func() {
+					if cx.Disposed() {
+						return
+					}
+					h.setClipboardContext(launcherClipboard{ImagePNG: imagePNG, Files: files})
+				})
+			}()
+		})
+	})
+}
+
+// setClipboardContext 保存快照并按当前已安装记录重算内容入口。
+func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
+	h.clipboard.Set(&snapshot)
+	var records []catalog.Record
+	if h.settings.Plugins.State != nil {
+		records = h.settings.Plugins.State().Records
+	}
+	entries := make([]search.Entry, 0)
+	for _, record := range records {
+		if !record.Enabled {
+			continue
+		}
+		for _, feature := range record.Manifest.Entries {
+			if feature.MainPush {
+				continue
+			}
+			if !feature.MatchesImage(len(snapshot.ImagePNG) > 0) &&
+				!feature.MatchesFiles(fileInfos(snapshot.Files)) {
+				continue
+			}
+			keywords := slices.Clone(feature.Keywords)
+			keywords = append(keywords, record.Manifest.Name, record.Manifest.ID)
+			entries = append(entries, search.Entry{
+				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:     feature.Title,
+				Kind:      search.Plugin,
+				Icon:      "apps",
+				Keywords:  keywords,
+				Singleton: record.Manifest.Singleton,
+				Input: &search.Input{
+					ImagePNG: snapshot.ImagePNG,
+					Files:    snapshot.Files,
+				},
+			})
+		}
+	}
+	h.contextEntries.Set(&entries)
+}
+
+// fileInfos 把剪贴板文件转换为清单匹配所需的最小结构。
+func fileInfos(files []search.InputFile) []manifest.FileInfo {
+	infos := make([]manifest.FileInfo, len(files))
+	for i, file := range files {
+		infos[i] = manifest.FileInfo{Name: file.Name, IsDirectory: file.Directory}
+	}
+	return infos
 }

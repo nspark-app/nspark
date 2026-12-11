@@ -58,6 +58,11 @@ type Options struct {
 	// Detached 返回窗口是否已从启动器转为独立正文窗口。
 	// 独立模式沿用同一棵树和正文节点，只替换窗口外壳。
 	Detached func() bool
+	// ContextEntries 返回剪贴板内容匹配的入口；空查询且非空时优先展示。
+	// 读取其中的信号可在内容变化时让结果区更新。
+	ContextEntries func() []search.Entry
+	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
+	OnShown func()
 }
 
 // Content 描述宿主或插件提供的正文及其标题栏内容；嵌入与独立窗口共用该契约。
@@ -332,6 +337,8 @@ func (s *state) watchVisibility() {
 			if !visible {
 				s.inputGeneration.Set(s.inputGeneration.GetUntracked() + 1)
 				s.resetForHide()
+			} else if s.opts.OnShown != nil {
+				s.opts.OnShown()
 			}
 			return
 		}
@@ -342,6 +349,8 @@ func (s *state) watchVisibility() {
 		s.inputGeneration.Set(s.inputGeneration.GetUntracked() + 1)
 		if !visible {
 			s.resetForHide()
+		} else if s.opts.OnShown != nil {
+			s.opts.OnShown()
 		}
 	})
 }
@@ -497,6 +506,12 @@ func (s *state) remember(entry search.Entry) {
 func (s *state) matchItems() []search.Entry {
 	query := s.query.Get()
 	if strings.TrimSpace(query) == "" {
+		// 剪贴板里有图片/文件时，优先展示声明接收该内容的插件入口。
+		if s.opts.ContextEntries != nil {
+			if entries := s.opts.ContextEntries(); len(entries) > 0 {
+				return entries
+			}
+		}
 		return s.recent.Get()
 	}
 	if s.opts.Index == nil {

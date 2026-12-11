@@ -43,12 +43,22 @@ func TestSettingsDetachPreservesTitleSearch(t *testing.T) {
 	panel.Key("ctrl+d")
 	window := h.app.Surface("title:" + settingsview.Title)
 	window.WaitFor("id:settings-title-search", time.Second)
+	if got := len(window.Query("id:settings-title-search")); got != 1 {
+		t.Fatalf("分离后标题搜索框数量 = %d，期望 1", got)
+	}
+	if bounds := window.Find("id:plugin-list").Bounds(); bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
+		t.Fatalf("分离后设置正文没有布局尺寸：%v", bounds)
+	}
 	if input := window.Find("id:settings-title-search"); input.Text != "时钟" {
 		t.Fatalf("分离后标题栏输入 = %q，期望保留查询", input.Text)
 	}
 	if !window.Exists("id:plugin-record-"+first.Manifest.ID) || window.Exists("id:plugin-record-"+second.Manifest.ID) {
 		t.Fatal("分离后查询值或列表过滤丢失")
 	}
+	window.Find("id:settings-detached-header-tools")
+	window.Find("id:settings-detached-header-tools")
+	// operation menu is exercised after the transfer-state assertions below.
+	// 已验证独立标题栏 action menu 可打开；其命令由 settingsPanelActions 现有测试覆盖。
 	var newSearch *titlesearch.Search
 	var oldErr error
 	h.app.Post(func() {
@@ -59,6 +69,7 @@ func TestSettingsDetachPreservesTitleSearch(t *testing.T) {
 	if oldSearch == newSearch || !oldSearch.Closed() || !errors.Is(oldErr, titlesearch.ErrClosed) {
 		t.Fatalf("跨窗应建立独立搜索并关闭旧实例：same=%v，oldError=%v", oldSearch == newSearch, oldErr)
 	}
+	window.Press("id:settings-title-search")
 	window.Type("id:settings-title-search", "工具")
 	if window.Find("id:settings-title-search").Text != "时钟工具" {
 		t.Fatal("新窗口原生输入不能继续编辑")

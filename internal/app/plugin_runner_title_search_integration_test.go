@@ -84,6 +84,12 @@ func TestPluginRunnerTitleSearchSurvivesDetach(t *testing.T) {
 	surface := windowSurfaces(h.app)[0]
 	surface.WaitFor("text:ready", 5*time.Second)
 	surface.WaitFor("id:plugin-title-search", time.Second)
+	if got := len(surface.Query("id:plugin-title-search")); got != 1 {
+		t.Fatalf("分离前插件标题搜索框数量 = %d，期望 1", got)
+	}
+	if bounds := surface.Find("id:plugin-body-input").Bounds(); bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
+		t.Fatalf("分离前插件正文没有布局尺寸：%v", bounds)
+	}
 	h.app.Post(func() {
 		firstSession = runner.session.(*pluginruntime.Session)
 		firstSearch = runner.titleSearch
@@ -108,12 +114,21 @@ func TestPluginRunnerTitleSearchSurvivesDetach(t *testing.T) {
 
 	surface.Key("ctrl+d")
 	surface.WaitFor("id:plugin-detached-header", time.Second)
+	if got := len(surface.Query("id:plugin-title-search")); got != 1 {
+		t.Fatalf("分离后插件标题搜索框数量 = %d，期望 1", got)
+	}
+	if bounds := surface.Find("id:plugin-body-input").Bounds(); bounds.Size.Width <= 0 || bounds.Size.Height <= 0 {
+		t.Fatalf("分离后插件正文没有布局尺寸：%v", bounds)
+	}
 	current := surface.Find("id:plugin-title-search")
 	if surface.Config().ID != windowID || current.ID != inputID || current.Text != "alpha" || current.Selection != selection {
 		t.Fatalf("原地分离丢失窗口或输入状态：input=%+v", current)
 	}
 	if nsgotest.Target() != "" {
 		surface.Screenshot("title-search/plugin-detached")
+	}
+	if surface.Exists("id:plugin-detached-header-tools >> id:plugin-title-update-group") {
+		surface.Press("id:plugin-title-update-market")
 	}
 	surface.Resize(760, 480)
 	h.app.Post(func() {

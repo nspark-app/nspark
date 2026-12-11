@@ -67,6 +67,8 @@ type Options struct {
 type Content struct {
 	Title string
 	Body  core.Node
+	// DetachedTestID 与 DetachedTitleTestID 保持各宿主正文的无头测试选择器。
+	DetachedTestID, DetachedTitleTestID string
 	// Icon/DetachedActions 供独立标题栏使用；不提供时分别回退通用图标和内嵌动作。
 	Icon            *core.SVG
 	DetachedActions core.Node
@@ -290,19 +292,13 @@ func (s *state) bindContentKeys(cx *core.Scope) {
 
 // detachedBar 沿用统一独立标题栏；只有已实现的正文操作与置顶工具。
 func (s *state) detachedBar(content *Content) core.Node {
-	actions := content.DetachedActions
+	detached := *content
+	actions := detached.DetachedActions
 	if actions == nil {
-		actions = content.Actions
+		actions = detached.Actions
 	}
-	tools := make([]core.Node, 0, 2)
-	if actions != nil {
-		tools = append(tools, actions)
-	}
-	tools = append(tools, s.pinButton())
-	return DetachedHeader(s.cx, DetachedHeaderOptions{
-		TestID: "plugin-detached-header", TitleTestID: "plugin-detached-title",
-		Title: content.Title, Icon: content.Icon, Extra: content.Center, Actions: tools,
-	})
+	detached.DetachedActions = core.Group{actions, s.pinButton()}
+	return DetachedHeaderForContent(s.cx, &detached)
 }
 
 // pinButton 使用紧凑图标及响应式状态，切换置顶不重挂按钮或抢走焦点。

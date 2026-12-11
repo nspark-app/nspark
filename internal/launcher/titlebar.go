@@ -19,6 +19,26 @@ type DetachedHeaderOptions struct {
 	Actions []core.Node
 }
 
+// DetachedHeaderForContent 从宿主正文描述构造独立窗口标题栏；设置与插件可复用同一装配路径。
+// 页面正文、生命周期和能力仍由各自宿主模块持有。
+func DetachedHeaderForContent(cx *core.Scope, content *Content) core.Node {
+	if content == nil {
+		return nil
+	}
+	actions := content.DetachedActions
+	if actions == nil {
+		actions = content.Actions
+	}
+	testID, titleTestID := content.DetachedTestID, content.DetachedTitleTestID
+	if testID == "" {
+		testID, titleTestID = "plugin-detached-header", "plugin-detached-title"
+	}
+	return DetachedHeader(cx, DetachedHeaderOptions{
+		TestID: testID, TitleTestID: titleTestID,
+		Title: content.Title, Icon: content.Icon, Extra: content.Center, Actions: []core.Node{actions},
+	})
+}
+
 // DetachedHeader 统一插件和内置设置的独立标题栏：左侧图标与单行标题、右侧工具，
 // 最右保留 NSGo 系统三按钮。尺寸/材质只更新样式，不影响正文生命周期。
 func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {

@@ -129,11 +129,11 @@ func openDetachedSettings(owner *core.Scope, brand *core.SVG, session *settingsS
 				return core.Style{Background: launcher.WindowSurfaceBackground(view, background)}
 			},
 			Children: []core.Node{
-				launcher.DetachedHeader(view, launcher.DetachedHeaderOptions{
-					TestID: "settings-detached-header", TitleTestID: "settings-detached-title",
+				launcher.DetachedHeaderForContent(view, &launcher.Content{
+					DetachedTestID: "settings-detached-header", DetachedTitleTestID: "settings-detached-title",
 					Title: "设置", Icon: brand,
-					Extra:   settingsview.TitleSearchNode(options.TitleSearch, session.searchOwner),
-					Actions: []core.Node{settingsPanelActions(brand, options, nil, end, nil, true)},
+					Center:          settingsview.TitleSearchNode(options.TitleSearch, session.searchOwner),
+					DetachedActions: settingsPanelActions(brand, options, nil, end, nil, true),
 				}),
 				// 正文内部已响应主题、分组与快照；初始化不能订阅 KV 后重跑并误结束实例。
 				core.Func(settingsview.Content(owner, options)),

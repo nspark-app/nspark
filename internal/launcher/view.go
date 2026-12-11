@@ -505,13 +505,17 @@ func (s *state) remember(entry search.Entry) {
 // matchItems 订阅查询正在使用的数据源：入口索引或最近使用。
 func (s *state) matchItems() []search.Entry {
 	query := s.query.Get()
-	if strings.TrimSpace(query) == "" {
-		// 剪贴板里有图片/文件时，优先展示声明接收该内容的插件入口。
-		if s.opts.ContextEntries != nil {
-			if entries := s.opts.ContextEntries(); len(entries) > 0 {
+	// 剪贴板里有图片/文件时，内容入口构成当前匹配上下文：空查询全部展示，
+	// 输入后只在该上下文中按名称/关键词过滤，和 ZTools 的粘贴态一致。
+	if s.opts.ContextEntries != nil {
+		if entries := s.opts.ContextEntries(); len(entries) > 0 {
+			if strings.TrimSpace(query) == "" {
 				return entries
 			}
+			return search.NewIndex(entries).Match(query)
 		}
+	}
+	if strings.TrimSpace(query) == "" {
 		return s.recent.Get()
 	}
 	if s.opts.Index == nil {

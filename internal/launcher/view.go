@@ -61,8 +61,8 @@ type Options struct {
 	Detached func() bool
 }
 
-// Content 是主面板当前展示的正文及其顶部导航；正文可以由宿主嵌入，
-// 也可以来自已启用的插件会话，启动器本身不拥有这些资源。
+// Content 描述宿主或插件提供的正文及其标题栏内容；嵌入与独立窗口共用该契约。
+// 启动器只装配统一外壳，不拥有正文资源、宿主能力或插件权限。
 // Body 可使用宿主稳定 Scope 中的 Holder，返回搜索不会销毁正文状态。
 type Content struct {
 	Title string

@@ -382,7 +382,7 @@ func TestSettingsDetachKeyboardAndMenu(t *testing.T) {
 	if len(settingsWindows(t, h.app)) != 1 || h.canceled.Load() != 0 {
 		t.Fatal("重复打开不能创建新设置或取消原预览")
 	}
-	first.Press("id:panel-content-actions")
+	first.Press("id:settings-detached-header-tools >> id:panel-content-actions")
 	first.Find("id:panel-action-end")
 	if first.Exists("id:panel-action-back") || first.Exists("id:panel-action-detach") {
 		t.Fatal("独立设置不应显示无效的返回或再次分离操作")

@@ -317,6 +317,8 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 		return
 	}
 	inst.panel.detachChrome(inst.runner.Title())
+	// 独立插件窗口使用自己的任务栏身份，避免与宿主或其它插件合并。
+	applyPluginTaskbarIdentity(h.cx, inst.panel.view, inst.runner.CurrentID())
 	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.current = nil

@@ -240,6 +240,14 @@ func (r *pluginRunner) exitOrClose() {
 	r.Exit()
 }
 
+// CurrentID 返回当前加载/运行的插件 ID；没有会话时为空。仅图线程调用。
+func (r *pluginRunner) CurrentID() string {
+	if r == nil {
+		return ""
+	}
+	return r.currentID
+}
+
 // RunsPlugin 报告当前是否正在加载或运行指定插件；供显式单例复用判断。
 // 失败或已结束的会话不算可复用实例。
 func (r *pluginRunner) RunsPlugin(id string) bool {

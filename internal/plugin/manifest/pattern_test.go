@@ -1,6 +1,9 @@
 package manifest
 
-import "testing"
+import (
+	"sync"
+	"testing"
+)
 
 // TestCompilePattern 验证裸表达式与 /表达式/标志 两种写法及标志映射。
 func TestCompilePattern(t *testing.T) {
@@ -96,5 +99,45 @@ func TestCompilePatternReusesCompiledResult(t *testing.T) {
 	}
 	if first != second {
 		t.Fatal("相同模式应复用已编译的正则")
+	}
+}
+
+// TestCompilePatternConcurrent 验证并发首次编译同一模式仍返回可用结果，
+// 缓存读写受互斥保护。
+func TestCompilePatternConcurrent(t *testing.T) {
+	t.Parallel()
+
+	var wg sync.WaitGroup
+	for range 8 {
+		wg.Go(func() {
+			for range 64 {
+				pattern, err := compilePattern(`/concurrent-\d+/i`)
+				if err != nil || !pattern.MatchString("CONCURRENT-42") {
+					t.Errorf("并发编译结果异常: %v", err)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
+}
+
+// BenchmarkEntryMatchesRegexCached 衡量实际入口匹配路径的重复调用开销。
+func BenchmarkEntryMatchesRegexCached(b *testing.B) {
+	entry := Entry{Type: "regex", Regex: `/^https?:\/\/[^\s/]+/i`}
+	text := "HTTPS://example.com/path"
+	for b.Loop() {
+		if !entry.MatchesRegex(text) {
+			b.Fatal("regex entry should match")
+		}
+	}
+}
+
+// BenchmarkParsePattern 衡量不经过缓存的完整编译开销，作为对照。
+func BenchmarkParsePattern(b *testing.B) {
+	for b.Loop() {
+		if _, err := parsePattern(`/^https?:\/\/[^\s/]+/i`); err != nil {
+			b.Fatal(err)
+		}
 	}
 }

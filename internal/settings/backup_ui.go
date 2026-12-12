@@ -1,28 +1,52 @@
 package settings
 
 import (
+	"context"
 	"errors"
-	"os"
+	"sync"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
-// backupUI 管理本地加密备份的口令、导出与导入交互；不持有文件内容或密钥。
+// backupUI 由设置正文的稳定 Scope 拥有；图线程只捕获/应用设置，后台独占加解密输入。
+// 单次操作结束前不接受下一次；离页取消结果交付，销毁时取消并等待后台退出。
 type backupUI struct {
 	scope      *core.Scope
+	ctx        context.Context
 	status     *core.Signal[string]
 	mode       *core.Signal[string] // ""、"export"、"import"
 	passphrase *core.Signal[string]
+	busy       *core.Signal[bool]
+	request    *backupRequest
+	workers    sync.WaitGroup
+	encrypt    func(context.Context, string, map[string]string) ([]byte, error)
+	decrypt    func(context.Context, string, []byte) (map[string]string, error)
+}
+
+// backupRequest 的上下文只代表一次用户操作；口令仅在文件选择器待答复时暂存。
+type backupRequest struct {
+	ctx        context.Context
+	cancel     context.CancelFunc
+	passphrase string
 }
 
 func newBackupUI(scope *core.Scope) *backupUI {
-	return &backupUI{
+	backup := &backupUI{
 		scope:      scope,
+		ctx:        scope.Context(),
 		status:     core.NewSignal(scope, ""),
 		mode:       core.NewSignal(scope, ""),
 		passphrase: core.NewSignal(scope, ""),
+		busy:       core.NewSignal(scope, false),
+		encrypt:    encryptBackupValues,
+		decrypt:    decryptBackupValues,
 	}
+	scope.Cleanup(func() {
+		backup.cancel()
+		backup.workers.Wait()
+	})
+	return backup
 }
 
 // section 绘制“备份与恢复”卡片；口令只在弹层内输入，不写入状态文本。
@@ -48,13 +72,15 @@ func (b *backupUI) section(colors settingsTheme) core.Node {
 			core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 				base.Button{
 					TestID: "app-settings-backup-export", Label: "导出加密备份",
-					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: buttonStyle,
+					Disabled: b.busy.Get,
+					Style:    pluginSettingsSecondaryButtonStyle(colors), StyleFunc: buttonStyle,
 					OnPress:  func(core.PressEvent) { b.begin("export") },
 					Children: []core.Node{core.Text{Content: "导出备份"}},
 				},
 				base.Button{
 					TestID: "app-settings-backup-import", Label: "导入加密备份",
-					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: buttonStyle,
+					Disabled: b.busy.Get,
+					Style:    pluginSettingsSecondaryButtonStyle(colors), StyleFunc: buttonStyle,
 					OnPress:  func(core.PressEvent) { b.begin("import") },
 					Children: []core.Node{core.Text{Content: "导入备份"}},
 				},
@@ -67,15 +93,52 @@ func (b *backupUI) section(colors settingsTheme) core.Node {
 				return core.Text{TestID: "app-settings-backup-status", Content: message,
 					Style: core.Style{Color: colors.subtle, FontSize: 12}}
 			}),
+			core.Dynamic(func(*core.Scope) core.Node {
+				if !b.busy.Get() {
+					return nil
+				}
+				return base.Button{
+					TestID: "app-settings-backup-stop", Label: "取消当前备份操作",
+					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: buttonStyle,
+					OnPress: func(core.PressEvent) { b.cancel() }, Children: []core.Node{core.Text{Content: "取消操作"}},
+				}
+			}),
 		},
 	}
 }
 
 // begin 打开口令弹层并清空上一次输入与状态。
-func (b *backupUI) begin(mode string) {
-	b.passphrase.Set("")
-	b.status.Set("")
-	b.mode.Set(mode)
+func (backup *backupUI) begin(mode string) {
+	if backup.scope.Disposed() || backup.busy.GetUntracked() || backup.mode.GetUntracked() != "" {
+		return
+	}
+	if mode != "export" && mode != "import" {
+		return
+	}
+	backup.passphrase.Set("")
+	backup.status.Set("")
+	backup.mode.Set(mode)
+}
+
+func (backup *backupUI) closePrompt() {
+	backup.mode.Set("")
+	backup.passphrase.Set("")
+}
+
+// cancel 不等待 KDF；其返回前仍保留 busy，防止反复取消叠加内存成本。
+// 系统文件对话框由平台关闭；晚到的选择结果仍须检查请求上下文。
+func (backup *backupUI) cancel() {
+	if backup.request != nil {
+		backup.request.cancel()
+		backup.request.passphrase = ""
+	}
+	if backup.scope.Disposed() {
+		return
+	}
+	backup.closePrompt()
+	if backup.request != nil {
+		backup.status.Set("已请求取消，正在结束备份操作")
+	}
 }
 
 // dialog 是口令输入弹层；确认后按模式导出或选择文件导入。
@@ -84,8 +147,7 @@ func (b *backupUI) dialog(colors settingsTheme) core.Node {
 		Open: func() bool { return b.mode.Get() != "" },
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
-				b.mode.Set("")
-				b.passphrase.Set("")
+				b.closePrompt()
 			}
 		},
 		TestID:         "app-settings-backup-dialog",
@@ -122,7 +184,7 @@ func (b *backupUI) dialog(colors settingsTheme) core.Node {
 				base.Button{
 					TestID: "app-settings-backup-cancel", Label: "取消备份",
 					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
-					OnPress:  func(core.PressEvent) { b.mode.Set(""); b.passphrase.Set("") },
+					OnPress:  func(core.PressEvent) { b.closePrompt() },
 					Children: []core.Node{core.Text{Content: "取消"}},
 				},
 				base.Button{
@@ -137,73 +199,149 @@ func (b *backupUI) dialog(colors settingsTheme) core.Node {
 }
 
 // confirm 校验口令后开始导出或选择导入文件。
-func (b *backupUI) confirm() {
-	mode := b.mode.Get()
-	passphrase := b.passphrase.Get()
+func (backup *backupUI) confirm() {
+	if backup.scope.Disposed() || backup.busy.GetUntracked() {
+		return
+	}
+	mode := backup.mode.GetUntracked()
+	if mode != "export" && mode != "import" {
+		return
+	}
+	passphrase := backup.passphrase.GetUntracked()
+	backup.closePrompt()
 	if err := validateBackupPassphrase(passphrase); err != nil {
-		b.status.Set("口令至少需要 8 个字符")
-		b.mode.Set("")
+		backup.status.Set(backupErrorMessage(err))
 		return
 	}
-	b.mode.Set("")
-	b.passphrase.Set("")
+	// Scope.Context 跟随当前计算所有者，必须使用构建时捕获的上下文，不能绑定到将关闭的弹层。
+	ctx, cancel := context.WithCancel(backup.ctx)
+	request := &backupRequest{ctx: ctx, cancel: cancel, passphrase: passphrase}
+	backup.request = request
+	backup.busy.Set(true)
 	if mode == "export" {
-		b.export(passphrase)
+		backup.export(request)
 		return
 	}
-	b.importFile(passphrase)
+	backup.importFile(request)
 }
 
-// export 加密当前设置并交给宿主保存；不在图线程做文件 IO。
-func (b *backupUI) export(passphrase string) {
-	data, err := EncryptSettingsBackup(b.scope, passphrase)
-	if err != nil {
-		b.status.Set("生成备份失败，请稍后重试")
+// finish 仅在图线程释放当前操作，晚到的旧请求不能覆盖新状态。
+func (backup *backupUI) finish(request *backupRequest, message string) {
+	request.cancel()
+	request.passphrase = ""
+	if backup.scope.Disposed() || backup.request != request {
 		return
 	}
-	b.scope.SaveFile(core.SaveOptions{
-		Name: "nspark-settings-backup.json", MIME: "application/json", Data: data,
-	}, func(saved bool, _ string, err error) {
-		switch {
-		case err != nil:
-			b.status.Set("备份保存失败，请稍后重试")
-		case saved:
-			b.status.Set("加密备份已保存")
-		}
+	backup.request = nil
+	backup.busy.Set(false)
+	backup.status.Set(message)
+}
+
+func (backup *backupUI) cancelled(request *backupRequest) bool {
+	if backup.scope.Disposed() || backup.request != request {
+		return true
+	}
+	if request.ctx.Err() != nil {
+		backup.finish(request, "备份操作已取消")
+		return true
+	}
+	return false
+}
+
+// export 在图线程捕获快照，在后台加密；保存目标的预检再次拒绝已取消请求。
+func (backup *backupUI) export(request *backupRequest) {
+	values, err := captureBackupValues(backup.scope)
+	if err != nil {
+		backup.finish(request, "生成备份失败，请稍后重试")
+		return
+	}
+	passphrase := request.passphrase
+	request.passphrase = ""
+	encrypt := backup.encrypt
+	backup.status.Set("正在生成加密备份…")
+	backup.workers.Go(func() {
+		data, err := encrypt(request.ctx, passphrase, values)
+		backup.scope.Post(func() {
+			if backup.cancelled(request) {
+				return
+			}
+			if err != nil {
+				backup.finish(request, "生成备份失败，请稍后重试")
+				return
+			}
+			backup.status.Set("请选择备份保存位置")
+			backup.scope.SaveFile(core.SaveOptions{
+				Name: "nspark-settings-backup.json", MIME: "application/json", Data: data,
+				Accept: func(string) error { return request.ctx.Err() },
+			}, func(saved bool, _ string, err error) {
+				switch {
+				case saved:
+					backup.finish(request, "加密备份已保存")
+				case request.ctx.Err() != nil:
+					backup.finish(request, "备份操作已取消")
+				case err != nil:
+					backup.finish(request, "备份保存失败，请稍后重试")
+				default:
+					backup.finish(request, "")
+				}
+			})
+		})
 	})
 }
 
-// importFile 选择备份文件，在后台读取并恢复。
-func (b *backupUI) importFile(passphrase string) {
-	b.scope.PickFiles(core.PickFilesOptions{
+// importFile 在后台有界读取并解密；完整校验成功且未取消才回图线程恢复。
+func (backup *backupUI) importFile(request *backupRequest) {
+	backup.status.Set("请选择加密备份文件")
+	backup.scope.PickFiles(core.PickFilesOptions{
 		Multiple: false, Limit: 1, Types: []string{".json"},
 		TypesName: "NSpark 设置备份", Title: "导入加密备份", Button: "导入",
 	}, func(files []core.File, err error) {
+		if backup.cancelled(request) {
+			return
+		}
 		if err != nil {
-			b.status.Set("无法选择备份文件，请稍后重试")
+			backup.finish(request, "无法选择备份文件，请稍后重试")
 			return
 		}
 		if len(files) != 1 || files[0].Path == "" {
+			backup.finish(request, "")
 			return
 		}
 		path := files[0].Path
-		go func() {
-			data, readErr := os.ReadFile(path)
-			b.scope.Post(func() {
-				if b.scope.Disposed() {
+		passphrase := request.passphrase
+		request.passphrase = ""
+		decrypt := backup.decrypt
+		backup.status.Set("正在读取并解密备份…")
+		backup.workers.Go(func() {
+			data, readErr := readBackupFile(request.ctx, path)
+			var values map[string]string
+			var decryptErr error
+			if readErr == nil {
+				values, decryptErr = decrypt(request.ctx, passphrase, data)
+			}
+			backup.scope.Post(func() {
+				if backup.cancelled(request) {
 					return
 				}
 				if readErr != nil {
-					b.status.Set("读取备份失败，请稍后重试")
+					message := "读取备份失败，请稍后重试"
+					if errors.Is(readErr, ErrBackupFormat) {
+						message = backupErrorMessage(readErr)
+					}
+					backup.finish(request, message)
 					return
 				}
-				if err := DecryptSettingsBackup(b.scope, passphrase, data); err != nil {
-					b.status.Set(backupErrorMessage(err))
+				if decryptErr != nil {
+					backup.finish(request, backupErrorMessage(decryptErr))
 					return
 				}
-				b.status.Set("设置已恢复；快捷键等启动期设置将在重启后生效")
+				if err := restoreBackupValues(backup.scope, values); err != nil {
+					backup.finish(request, backupErrorMessage(err))
+					return
+				}
+				backup.finish(request, "设置已恢复；快捷键等启动期设置将在重启后生效")
 			})
-		}()
+		})
 	})
 }
 

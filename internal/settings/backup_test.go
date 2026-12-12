@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
@@ -12,6 +13,20 @@ import (
 )
 
 const testBackupPassphrase = "correct horse battery"
+
+func TestSettingsBackupCancelledCodecReturnsNoResult(test *testing.T) {
+	test.Parallel()
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	data, err := encryptBackupValues(ctx, testBackupPassphrase, map[string]string{})
+	if !errors.Is(err, context.Canceled) || data != nil {
+		test.Fatalf("cancelled encryption = %x, %v", data, err)
+	}
+	values, err := decryptBackupValues(ctx, testBackupPassphrase, nil)
+	if !errors.Is(err, context.Canceled) || values != nil {
+		test.Fatalf("cancelled decryption = %v, %v", values, err)
+	}
+}
 
 func startBackupApp(t *testing.T, seed map[string]string) (*nsgotest.App, *core.Scope) {
 	t.Helper()

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"context"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/rand"
@@ -28,7 +29,7 @@ const (
 	backupMaxCiphertextBytes = backupMaxPlaintextBytes + 16
 	backupBase64Pattern      = `^[A-Za-z0-9+/]+={0,2}$`
 	// Argon2id 参数：64 MiB 内存、3 轮、4 线程，32 字节密钥。
-	// 参数写入文件头，后续调整仍可解密旧备份。
+	// v1 仅接受原导出器的固定配置；新增配置须显式定义兼容版本，不能信任文件自选成本。
 	backupArgonTime    uint32 = 3
 	backupArgonMemory  uint32 = 64 * 1024
 	backupArgonThreads uint8  = 4
@@ -86,7 +87,8 @@ type backupEnvelope struct {
 // EncryptSettingsBackup 导出口令加密的设置快照。
 //
 // 只包含已知的主应用设置键，不包含插件数据、秘密、令牌或搜索内容；
-// 口令不写入文件，忘记口令无法恢复旧备份。
+// 口令不写入文件，忘记口令无法恢复旧备份。本同步接口须在图线程调用；
+// 交互入口另行捕获快照，将昂贵的加密步骤交给后台任务。
 func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	if cx == nil {
 		return nil, errors.New("settings: nil scope")
@@ -94,7 +96,15 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	if err := validateBackupPassphrase(passphrase); err != nil {
 		return nil, err
 	}
+	values, err := captureBackupValues(cx)
+	if err != nil {
+		return nil, err
+	}
+	return encryptBackupValues(cx.Context(), passphrase, values)
+}
 
+// captureBackupValues 仅在图线程读取存储，返回后台任务独占的设置快照。
+func captureBackupValues(cx *core.Scope) (map[string]string, error) {
 	values := make(map[string]string, len(backupKeys))
 	storage := cx.Storage()
 	for _, key := range backupKeys {
@@ -104,6 +114,17 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	}
 	if err := storage.Err(); err != nil {
 		return nil, fmt.Errorf("settings: read settings: %w", err)
+	}
+	return validateBackupValues(values)
+}
+
+// encryptBackupValues 不访问 Scope；取消只能在固定成本 KDF 的前后生效。
+func encryptBackupValues(ctx context.Context, passphrase string, values map[string]string) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateBackupPassphrase(passphrase); err != nil {
+		return nil, err
 	}
 	values, err := validateBackupValues(values)
 	if err != nil {
@@ -126,6 +147,9 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	}
 	key := deriveBackupKey(passphrase, salt, backupArgonTime, backupArgonMemory, backupArgonThreads)
 	defer clear(key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("settings: backup cipher: %w", err)
@@ -160,68 +184,86 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 // DecryptSettingsBackup 校验口令并恢复备份中的设置值。
 //
 // 先完整校验所有键值，再逐项写入；备份中缺失的键保持当前值不变。口令错误、
-// 密文被改动或备份版本不符时不会写入任何设置。
+// 密文被改动或备份版本不符时不会写入任何设置。本同步接口须在图线程调用；
+// 交互入口在后台解密，只把已经验证的值送回图线程写入。
 func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error {
 	if cx == nil {
 		return errors.New("settings: nil scope")
 	}
-	if err := validateBackupPassphrase(passphrase); err != nil {
-		return err
-	}
-
-	envelope, err := decodeBackupEnvelope(data)
+	values, err := decryptBackupValues(cx.Context(), passphrase, data)
 	if err != nil {
 		return err
+	}
+	return restoreBackupValues(cx, values)
+}
+
+// decryptBackupValues 只解密和校验，不写入设置，也不访问 UI 状态。
+func decryptBackupValues(ctx context.Context, passphrase string, data []byte) (map[string]string, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if err := validateBackupPassphrase(passphrase); err != nil {
+		return nil, err
+	}
+	envelope, err := decodeBackupEnvelope(data)
+	if err != nil {
+		return nil, err
 	}
 	salt, err := base64.StdEncoding.DecodeString(envelope.Salt)
 	if err != nil || len(salt) != backupSaltBytes {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 	nonce, err := base64.StdEncoding.DecodeString(envelope.Nonce)
 	if err != nil || len(nonce) != backupNonceBytes {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 	ciphertext, err := base64.StdEncoding.Strict().DecodeString(envelope.Ciphertext)
 	if err != nil {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 
 	key := deriveBackupKey(passphrase, salt, envelope.Time, envelope.Memory, envelope.Threads)
 	defer clear(key)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	block, err := aes.NewCipher(key)
 	if err != nil {
-		return fmt.Errorf("settings: backup cipher: %w", err)
+		return nil, fmt.Errorf("settings: backup cipher: %w", err)
 	}
 	aead, err := cipher.NewGCM(block)
 	if err != nil {
-		return fmt.Errorf("settings: backup aead: %w", err)
+		return nil, fmt.Errorf("settings: backup aead: %w", err)
 	}
 	plain, err := aead.Open(nil, nonce, ciphertext, nil)
 	if err != nil {
-		return ErrBackupPassphrase
+		return nil, ErrBackupPassphrase
 	}
 	defer clear(plain)
 
 	var raw any
 	if err := json.Unmarshal(plain, &raw); err != nil {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 	payloadSchema, err := resolveBackupPayloadSchema()
 	if err != nil || payloadSchema.Validate(raw) != nil {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 	var payload backupPayload
 	if err := json.Unmarshal(plain, &payload, json.RejectUnknownMembers(true)); err != nil {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
 	if payload.Format != backupFormat || payload.Version != backupVersion {
-		return ErrBackupFormat
+		return nil, ErrBackupFormat
 	}
-	validated, err := validateBackupValues(payload.Values)
-	if err != nil {
-		return err
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
+	return validateBackupValues(payload.Values)
+}
 
+// restoreBackupValues 在图线程应用完整校验过的值；逐键存储不承诺事务原子性。
+func restoreBackupValues(cx *core.Scope, validated map[string]string) error {
 	storage := cx.Storage()
 	var errs []error
 	for key, value := range validated {

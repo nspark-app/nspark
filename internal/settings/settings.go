@@ -240,6 +240,8 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 	}
 
 	return func(view *core.Scope) core.Node {
+		// 同一构建函数可能挂载到不同正文；各自持有任务所有者，不共享临时 UI 控制器。
+		settings := settings
 		// Section 属于应用作用域时直接复用；未给出时建立窗口内稳定信号。
 		section := settings.Section
 		if section == nil {
@@ -247,8 +249,12 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		}
 		// 所有一级导航共用这一分组信号，包括更新提示和市场入口。
 		settings.Section = section
+		settings.backup = newBackupUI(view)
 		diagnostics := newDiagnosticsUI(view)
 		view.Effect(func() {
+			if section.Get() != SectionGeneral {
+				settings.backup.cancel()
+			}
 			if section.Get() != SectionAbout {
 				diagnostics.close()
 			}

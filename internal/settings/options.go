@@ -174,6 +174,8 @@ type MarketViewOptions struct {
 // Options 由应用注入分组信号和安装动作；本包不反向依赖应用组合层。
 // Section 属于应用作用域时，文件接收入口可切换已展示的设置分组。
 type Options struct {
+	// backup 只由本包组合层设置，让主题重绘复用同一备份任务所有者。
+	backup         *backupUI
 	Section        *core.Signal[string]
 	Hotkey         HotkeyOptions
 	LaunchAtLogin  LaunchAtLoginOptions

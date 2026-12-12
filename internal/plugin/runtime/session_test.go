@@ -268,6 +268,23 @@ func TestNewRejectsIneligibleInstallations(t *testing.T) {
 	}
 }
 
+func TestNewRejectsDataMigrationEntry(t *testing.T) {
+	t.Parallel()
+
+	store, record, _ := sessionFixture(t, "throw new Error('migration entry must not run');", func(r *catalog.Record) {
+		r.Manifest.DataSchemaVersion = 1
+		r.Manifest.DataMigrationEntry = "migrate"
+		r.Manifest.Entries = []manifest.Entry{{Code: "migrate", Title: "数据迁移", Mode: manifest.EntryModeNone}}
+	})
+	options := sessionOptions()
+	options.Storage = store
+	options.EntryCode = "migrate"
+	options.RunWithoutUI = true
+	if _, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options); !errors.Is(err, ErrInvalidEntryMode) {
+		t.Fatalf("New(migration entry) error = %v, want ErrInvalidEntryMode", err)
+	}
+}
+
 func TestNewRejectsInvalidInputs(t *testing.T) {
 	t.Parallel()
 	s, err := New(nil, nil, sessionTestID, sessionTestTransaction, sessionOptions())

@@ -203,6 +203,56 @@ func TestParseValid(t *testing.T) {
 	})
 }
 
+func TestPlanMigration(t *testing.T) {
+	t.Parallel()
+
+	tests := []struct {
+		name      string
+		current   uint32
+		candidate Manifest
+		want      MigrationPlan
+		wantErr   error
+	}{
+		{
+			name:      "same version",
+			current:   2,
+			candidate: Manifest{DataSchemaVersion: 2},
+			want:      MigrationPlan{FromVersion: 2, ToVersion: 2},
+		},
+		{
+			name:      "upgrade with entry",
+			current:   1,
+			candidate: Manifest{DataSchemaVersion: 3, DataMigrationEntry: "migrate"},
+			want:      MigrationPlan{FromVersion: 1, ToVersion: 3, Entry: "migrate", Required: true},
+		},
+		{
+			name:      "upgrade without entry",
+			current:   1,
+			candidate: Manifest{DataSchemaVersion: 2},
+			wantErr:   ErrMigrationRequired,
+		},
+		{
+			name:      "downgrade",
+			current:   2,
+			candidate: Manifest{DataSchemaVersion: 1, DataMigrationEntry: "migrate"},
+			wantErr:   ErrMigrationDowngrade,
+		},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+
+			got, err := PlanMigration(Manifest{DataSchemaVersion: test.current}, test.candidate)
+			if !errors.Is(err, test.wantErr) {
+				t.Fatalf("PlanMigration() error = %v, want %v", err, test.wantErr)
+			}
+			if test.wantErr == nil && got != test.want {
+				t.Fatalf("PlanMigration() = %+v, want %+v", got, test.want)
+			}
+		})
+	}
+}
+
 // TestParseCategory 约束可选分类的类型、Unicode 字符边界和原值往返。
 func TestParseCategory(t *testing.T) {
 	t.Parallel()

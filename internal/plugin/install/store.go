@@ -72,6 +72,8 @@ var (
 	ErrRecovery = errors.New("install: store recovery failed")
 	// ErrUncertainCommit 表示无法确定 current 是否已经发布。
 	ErrUncertainCommit = errors.New("install: commit result is uncertain")
+	// ErrDataMigrationUnavailable 表示更新需要迁移，但迁移执行尚未接入提交事务。
+	ErrDataMigrationUnavailable = errors.New("install: data migration is not available")
 )
 
 // CommitState 描述安装或启用状态提交在发布点前后的确定状态。
@@ -364,6 +366,15 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 	// 3. 同版本重复安装拒绝，不静默覆盖。
 	if hasCurrent && current.Manifest.Version == parsed.Version {
 		return CommitResult{}, fmt.Errorf("%w: %s", ErrVersionExists, parsed.Version)
+	}
+	if hasCurrent {
+		plan, err := manifest.PlanMigration(current.Manifest, parsed)
+		if err != nil {
+			return CommitResult{}, err
+		}
+		if plan.Required {
+			return CommitResult{}, ErrDataMigrationUnavailable
+		}
 	}
 	installed, err := s.versionInstalled(id, parsed.Version)
 	if err != nil {

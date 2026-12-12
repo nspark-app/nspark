@@ -3,6 +3,7 @@ package install
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -28,10 +29,30 @@ func storeManifest(version string) string {
 	return strings.Replace(validManifest(), `"version": "1.0.0"`, `"version": "`+version+`"`, 1)
 }
 
+// storeManifestWithSchema 返回带数据版本声明的测试清单。
+func storeManifestWithSchema(version string, schema uint32, migrationEntry string) string {
+	data := storeManifest(version)
+	fields := fmt.Sprintf(`"dataSchemaVersion": %d`, schema)
+	if migrationEntry != "" {
+		fields += fmt.Sprintf(`, "dataMigrationEntry": %q, "entries": [{"code": %q, "title": "数据迁移", "mode": "none"}]`, migrationEntry, migrationEntry)
+	}
+	return strings.Replace(data, `"capabilities":`, fields+`, "capabilities":`, 1)
+}
+
 // storeEntries 返回指定版本的小型合法包内容。
 func storeEntries(version string) []zipEntry {
 	return []zipEntry{
 		{name: "manifest.json", data: []byte(storeManifest(version))},
+		{name: "bundle.js", data: []byte("console.log('" + version + "');")},
+		{name: "assets/icon.png", data: []byte("PNG-" + version)},
+	}
+}
+
+func storePackageEntries(t *testing.T, manifestJSON, version string) []zipEntry {
+	t.Helper()
+
+	return []zipEntry{
+		{name: "manifest.json", data: []byte(manifestJSON)},
 		{name: "bundle.js", data: []byte("console.log('" + version + "');")},
 		{name: "assets/icon.png", data: []byte("PNG-" + version)},
 	}
@@ -453,6 +474,49 @@ func TestStoreRejectsStaleExpectedAndSameVersion(t *testing.T) {
 		if err := duplicate.Close(); err != nil {
 			t.Fatalf("duplicate Close() error = %v", err)
 		}
+	}
+}
+
+func TestStoreRejectsUnplannedDataMigrationBeforePublishing(t *testing.T) {
+	t.Parallel()
+
+	ctx := context.Background()
+	root := t.TempDir()
+	sourceDir := t.TempDir()
+	store := openStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Close() error = %v", err)
+		}
+	}()
+
+	initial := writePackage(t, sourceDir, "initial.nspp", storePackageEntries(t,
+		storeManifestWithSchema("1.0.0", 1, ""), "1.0.0")...)
+	first := mustCommit(t, store, mustPrepare(t, store, initial), "")
+
+	withoutEntry := writePackage(t, sourceDir, "without-entry.nspp", storePackageEntries(t,
+		storeManifestWithSchema("2.0.0", 2, ""), "2.0.0")...)
+	prepared := mustPrepare(t, store, withoutEntry)
+	if _, err := store.Commit(ctx, prepared, first.Record.TransactionID); !errors.Is(err, manifest.ErrMigrationRequired) {
+		t.Fatalf("Commit(without migration entry) error = %v, want ErrMigrationRequired", err)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("prepared.Close() error = %v", err)
+	}
+
+	withEntry := writePackage(t, sourceDir, "with-entry.nspp", storePackageEntries(t,
+		storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...)
+	prepared = mustPrepare(t, store, withEntry)
+	if _, err := store.Commit(ctx, prepared, first.Record.TransactionID); !errors.Is(err, ErrDataMigrationUnavailable) {
+		t.Fatalf("Commit(with migration entry) error = %v, want ErrDataMigrationUnavailable", err)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("prepared.Close() error = %v", err)
+	}
+
+	current, ok := store.Lookup(storeTestID)
+	if !ok || current.TransactionID != first.Record.TransactionID || current.Manifest.DataSchemaVersion != 1 {
+		t.Fatalf("migration rejection changed current record: %+v, %v", current, ok)
 	}
 }
 

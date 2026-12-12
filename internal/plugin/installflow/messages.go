@@ -16,32 +16,34 @@ import (
 // 这些文本只描述用户可理解的类别，不包含源包路径、安装根、用户名或底层
 // 错误串；底层错误只用于 errors.Is/As 分类，不直接回显。
 const (
-	MessageUnavailable       = "本地插件安装暂不可用"
-	MessageInstallConfig     = "本地插件安装依赖或策略未配置完成"
-	MessageInstallPlatform   = "当前系统不支持本地插件安装"
-	MessageInstallDirectory  = "插件安装目录无效或无法访问"
-	MessageInstallLocked     = "插件安装目录正被其他实例占用"
-	MessageInstallClosed     = "本地插件安装会话已关闭"
-	MessageInstallRecovery   = "插件安装目录恢复失败，已停止导入"
-	MessageInstallMetadata   = "插件安装记录或事务日志无效，已停止导入"
-	MessageFileAccess        = "无法访问插件包或安装文件，请检查文件是否存在及读写权限"
-	MessageBusy              = "请先完成或取消当前安装操作"
-	MessageNoPreview         = "当前没有可确认的安装预览"
-	MessageManyFiles         = "一次只能导入一个插件包"
-	MessageFile              = "请选择一个本地 .nspp 插件包"
-	MessageIdentityMismatch  = "插件包与目录条目的 ID 或版本不一致，已拒绝安装"
-	MessageCanceled          = "安装操作已取消"
-	MessageTimeout           = "安装操作超时，请重试"
-	MessageConflict          = "插件在预览后已发生变化，请重新预览并确认"
-	MessageVersionExists     = "该插件版本已安装，未覆盖现有版本"
-	MessageCleanup           = "安装暂存清理失败，请重试取消"
-	MessageCommitted         = "插件安装登记已完成，但未授权或运行插件"
-	MessageCommittedFinalize = "安装登记已提交，但收尾失败，请重启后检查"
-	MessageUncertain         = "安装状态不确定，需要重启后恢复"
-	MessageCompatibility     = "插件包与当前宿主版本不兼容"
-	MessageInvalidPackage    = "插件包格式或内容无效"
-	MessagePreviewTimeout    = "预览已超时，安装已取消"
-	MessageFailure           = "插件安装失败"
+	MessageUnavailable          = "本地插件安装暂不可用"
+	MessageInstallConfig        = "本地插件安装依赖或策略未配置完成"
+	MessageInstallPlatform      = "当前系统不支持本地插件安装"
+	MessageInstallDirectory     = "插件安装目录无效或无法访问"
+	MessageInstallLocked        = "插件安装目录正被其他实例占用"
+	MessageInstallClosed        = "本地插件安装会话已关闭"
+	MessageInstallRecovery      = "插件安装目录恢复失败，已停止导入"
+	MessageInstallMetadata      = "插件安装记录或事务日志无效，已停止导入"
+	MessageFileAccess           = "无法访问插件包或安装文件，请检查文件是否存在及读写权限"
+	MessageBusy                 = "请先完成或取消当前安装操作"
+	MessageNoPreview            = "当前没有可确认的安装预览"
+	MessageManyFiles            = "一次只能导入一个插件包"
+	MessageFile                 = "请选择一个本地 .nspp 插件包"
+	MessageIdentityMismatch     = "插件包与目录条目的 ID 或版本不一致，已拒绝安装"
+	MessageCanceled             = "安装操作已取消"
+	MessageTimeout              = "安装操作超时，请重试"
+	MessageConflict             = "插件在预览后已发生变化，请重新预览并确认"
+	MessageVersionExists        = "该插件版本已安装，未覆盖现有版本"
+	MessageMigrationRequired    = "插件数据 schema 已变化，但未声明可用的迁移入口"
+	MessageMigrationUnavailable = "插件数据迁移尚未接入，已保留当前版本和数据"
+	MessageCleanup              = "安装暂存清理失败，请重试取消"
+	MessageCommitted            = "插件安装登记已完成，但未授权或运行插件"
+	MessageCommittedFinalize    = "安装登记已提交，但收尾失败，请重启后检查"
+	MessageUncertain            = "安装状态不确定，需要重启后恢复"
+	MessageCompatibility        = "插件包与当前宿主版本不兼容"
+	MessageInvalidPackage       = "插件包格式或内容无效"
+	MessagePreviewTimeout       = "预览已超时，安装已取消"
+	MessageFailure              = "插件安装失败"
 )
 
 // 启用状态使用独立用语，避免把状态登记误报为安装、授权或运行。
@@ -282,6 +284,12 @@ func failureState(err error) (Phase, string, bool, bool) {
 		return Idle, MessageCanceled, false, false
 	case errors.Is(err, install.ErrVersionExists):
 		return Idle, MessageVersionExists, true, false
+	case errors.Is(err, manifest.ErrMigrationRequired):
+		return Idle, MessageMigrationRequired, true, false
+	case errors.Is(err, install.ErrDataMigrationUnavailable):
+		return Idle, MessageMigrationUnavailable, true, false
+	case errors.Is(err, manifest.ErrMigrationDowngrade):
+		return Idle, MessageMigrationRequired, true, false
 	case errors.Is(err, install.ErrTransactionConflict),
 		errors.Is(err, install.ErrManifestMismatch):
 		return Idle, MessageConflict, true, false

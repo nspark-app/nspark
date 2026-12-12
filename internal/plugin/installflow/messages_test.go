@@ -40,6 +40,9 @@ func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 		},
 		{name: "manifest changed", err: install.ErrManifestMismatch, want: MessageConflict},
 		{name: "version exists", err: install.ErrVersionExists, want: MessageVersionExists},
+		{name: "migration required", err: manifest.ErrMigrationRequired, want: MessageMigrationRequired},
+		{name: "migration unavailable", err: install.ErrDataMigrationUnavailable, want: MessageMigrationUnavailable},
+		{name: "migration downgrade", err: manifest.ErrMigrationDowngrade, want: MessageMigrationRequired},
 		{
 			name: "committed with error",
 			err: &install.CommitError{

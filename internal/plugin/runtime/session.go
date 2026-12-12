@@ -259,6 +259,9 @@ func New(
 		return nil, err
 	}
 	if options.EntryCode != "" {
+		if bundle.Record.Manifest.IsDataMigrationEntry(options.EntryCode) {
+			return nil, ErrInvalidEntryMode
+		}
 		found := false
 		for _, entry := range bundle.Record.Manifest.Entries {
 			if entry.Code == options.EntryCode {

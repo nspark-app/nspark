@@ -491,10 +491,13 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 		{Code: "countdown", Title: "倒计时", Keywords: []string{"计时"}},
 		{Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone},
 		{Code: "dynamic", Title: "动态入口", MainPush: true},
+		{Code: "migrate", Title: "数据迁移", Mode: manifest.EntryModeNone},
 		{Code: "url", Title: "打开网址", Type: "regex", Regex: `^https?://`},
 		{Code: "text", Title: "处理文本", Type: "over"},
 		{Code: "image", Title: "识别截图", Type: "img"},
 	}
+	record.Manifest.DataSchemaVersion = 1
+	record.Manifest.DataMigrationEntry = "migrate"
 	entries, err := pluginSearchEntries([]catalog.Record{record})
 	if err != nil {
 		t.Fatal(err)

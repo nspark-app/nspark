@@ -59,6 +59,9 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
+			if record.Manifest.IsDataMigrationEntry(feature.Code) {
+				continue
+			}
 			if feature.MainPush {
 				// 动态入口由隐藏会话查询，不进入静态文本列表。
 				continue

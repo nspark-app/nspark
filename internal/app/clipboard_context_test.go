@@ -18,8 +18,11 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 	record := pluginSearchRecord(t, runnerTestID, true)
 	record.Manifest.Entries = []manifest.Entry{
 		{Code: "ocr", Title: "识别截图", Type: "img", Mode: manifest.EntryModeNone},
+		{Code: "migrate", Title: "数据迁移", Type: "img", Mode: manifest.EntryModeNone},
 		{Code: "zip", Title: "压缩文件", Type: "files", Extensions: []string{"zip"}},
 	}
+	record.Manifest.DataSchemaVersion = 1
+	record.Manifest.DataMigrationEntry = "migrate"
 	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
 		host.settings.Plugins.State = func() installflow.State {
 			return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
@@ -73,7 +76,10 @@ func TestClipboardContextMatchesRegexAndOver(t *testing.T) {
 	record.Manifest.Entries = []manifest.Entry{
 		{Code: "url", Title: "打开网址", Type: "regex", Regex: `/^https?:\/\//i`, Mode: manifest.EntryModeNone},
 		{Code: "text", Title: "处理文本", Type: "over", Exclude: `/password/i`},
+		{Code: "migrate", Title: "数据迁移", Type: "over", Mode: manifest.EntryModeNone},
 	}
+	record.Manifest.DataSchemaVersion = 1
+	record.Manifest.DataMigrationEntry = "migrate"
 	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
 		host.settings.Plugins.State = func() installflow.State {
 			return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}

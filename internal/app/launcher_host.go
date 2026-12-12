@@ -653,6 +653,9 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
+			if record.Manifest.IsDataMigrationEntry(feature.Code) {
+				continue
+			}
 			if feature.MainPush {
 				continue
 			}
@@ -707,6 +710,9 @@ func (h *launcherHost) queryEntries(query string) []search.Entry {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
+			if record.Manifest.IsDataMigrationEntry(feature.Code) {
+				continue
+			}
 			if feature.MainPush || (!feature.MatchesText(query) && !feature.MatchesRegex(query)) {
 				continue
 			}

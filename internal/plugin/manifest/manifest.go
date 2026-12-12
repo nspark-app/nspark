@@ -102,6 +102,10 @@ type Manifest struct {
 	HostAPIVersion uint32   `json:"hostApiVersion"`
 	Runtime        Runtime  `json:"runtime"`
 	Capabilities   []string `json:"capabilities,omitempty"`
+	// DataSchemaVersion 是插件持久化数据的目标 schema 版本；省略按 0 处理。
+	DataSchemaVersion uint32 `json:"dataSchemaVersion,omitempty"`
+	// DataMigrationEntry 指向 entries 中受控执行的数据迁移入口；普通启动路径必须隐藏并拒绝它。
+	DataMigrationEntry string `json:"dataMigrationEntry,omitempty"`
 	// Singleton 声明插件为单例：再次打开时聚焦已有实例，而不是创建新实例。
 	// 默认 false 保持多实例；真正的实例复用由宿主按插件 ID 实现。
 	Singleton bool `json:"singleton,omitempty"`
@@ -304,6 +308,11 @@ func (m Manifest) Clone() Manifest {
 	return m
 }
 
+// IsDataMigrationEntry 报告 code 是否是清单指定的数据迁移入口。
+func (m Manifest) IsDataMigrationEntry(code string) bool {
+	return code != "" && code == m.DataMigrationEntry
+}
+
 // CheckCompatibility 检查清单与调用方传入的宿主支持信息是否匹配。
 //
 // 应传入 Parse 返回的清单。当前按临时精确匹配处理：Host API 和 NSGo 版本
@@ -372,11 +381,35 @@ func validateSemantics(m Manifest) error {
 	if err := validateEntries(m.Entries); err != nil {
 		return err
 	}
+	if err := validateDataMigrationEntry(m); err != nil {
+		return err
+	}
 	if err := validateProcesses(m.Processes); err != nil {
 		return err
 	}
 
 	return nil
+}
+
+// validateDataMigrationEntry 确认迁移入口指向一个无界面且非动态的已声明入口。
+func validateDataMigrationEntry(m Manifest) error {
+	if m.DataMigrationEntry == "" {
+		return nil
+	}
+	if m.DataSchemaVersion == 0 {
+		return &ParseError{Field: "dataSchemaVersion", Err: fmt.Errorf("%w: migration entry requires a non-zero schema version", ErrInvalidManifest)}
+	}
+	for _, entry := range m.Entries {
+		if entry.Code != m.DataMigrationEntry {
+			continue
+		}
+		if entry.Mode != EntryModeNone || entry.MainPush {
+			return &ParseError{Field: "dataMigrationEntry", Err: fmt.Errorf("%w: migration entry must use mode none and cannot use mainPush", ErrInvalidManifest)}
+		}
+		return nil
+	}
+
+	return &ParseError{Field: "dataMigrationEntry", Err: fmt.Errorf("%w: migration entry %q is not declared in entries", ErrInvalidManifest, m.DataMigrationEntry)}
 }
 
 // validateProcesses 检查辅助程序登记项的唯一标识与包内路径。

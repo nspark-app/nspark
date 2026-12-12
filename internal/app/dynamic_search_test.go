@@ -161,6 +161,11 @@ func dynamicRecord(t *testing.T) catalog.Record {
 // TestDynamicSearchCandidates 验证只收集启用插件的 mainPush 入口。
 func TestDynamicSearchCandidates(t *testing.T) {
 	record := dynamicRecord(t)
+	record.Manifest.DataSchemaVersion = 1
+	record.Manifest.DataMigrationEntry = "migrate"
+	record.Manifest.Entries = append(record.Manifest.Entries, manifest.Entry{
+		Code: "migrate", Title: "天气迁移", Mode: manifest.EntryModeNone, MainPush: true,
+	})
 	disabled := record.Clone()
 	disabled.Enabled = false
 	host := &dynamicSearchHost{records: func() []catalog.Record {

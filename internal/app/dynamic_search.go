@@ -509,7 +509,8 @@ func (d *dynamicSearchHost) candidates(query string) []dynamicCandidate {
 			continue
 		}
 		for _, feature := range record.Manifest.Entries {
-			if !feature.MainPush || !dynamicCommandMatches(feature, lower) {
+			if record.Manifest.IsDataMigrationEntry(feature.Code) ||
+				!feature.MainPush || !dynamicCommandMatches(feature, lower) {
 				continue
 			}
 			candidates = append(candidates, dynamicCandidate{record: record.Clone(), feature: feature})

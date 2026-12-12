@@ -298,6 +298,9 @@ func pluginEntryData(record catalog.Record, entry search.Entry) (pluginEntryPayl
 	var params map[string]string
 	var runWithoutUI bool
 	if code != "" {
+		if record.Manifest.IsDataMigrationEntry(code) {
+			return pluginEntryPayload{}, errPluginNotRunnable
+		}
 		found := false
 		for _, feature := range record.Manifest.Entries {
 			if feature.Code == code {

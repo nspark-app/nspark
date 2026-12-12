@@ -140,7 +140,7 @@ func recordHasNoUIEntry(record catalog.Record, code string) bool {
 	}
 	for _, entry := range record.Manifest.Entries {
 		if entry.Code == code {
-			return entry.Mode == manifest.EntryModeNone
+			return entry.Mode == manifest.EntryModeNone && !record.Manifest.IsDataMigrationEntry(code)
 		}
 	}
 	return false

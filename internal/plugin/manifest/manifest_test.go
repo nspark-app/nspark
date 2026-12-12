@@ -162,6 +162,26 @@ func TestParseValid(t *testing.T) {
 		}
 	})
 
+	t.Run("migration entry contract", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.DataSchemaVersion = 2
+		m.DataMigrationEntry = "migrate"
+		m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone}}
+		data, err := json.Marshal(m)
+		if err != nil {
+			t.Fatalf("json.Marshal() error = %v", err)
+		}
+		parsed, err := Parse(data)
+		if err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+		if parsed.DataSchemaVersion != 2 || !parsed.IsDataMigrationEntry("migrate") || parsed.IsDataMigrationEntry("other") {
+			t.Fatalf("迁移清单字段未正确往返：%+v", parsed)
+		}
+	})
+
 	t.Run("capability naming is not frozen", func(t *testing.T) {
 		t.Parallel()
 
@@ -264,6 +284,8 @@ func TestParseStrictJSON(t *testing.T) {
 		{name: "wrong type formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": "1"`, 1))},
 		{name: "null required name", data: []byte(strings.Replace(minimalManifestJSON, `"name": "Minimal"`, `"name": null`, 1))},
 		{name: "negative formatVersion", data: []byte(strings.Replace(minimalManifestJSON, `"formatVersion": 1`, `"formatVersion": -1`, 1))},
+		{name: "negative data schema version", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "dataSchemaVersion": -1,`, 1))},
+		{name: "data schema version overflow", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "dataSchemaVersion": 4294967296,`, 1))},
 		{name: "host api version negative", data: []byte(strings.Replace(minimalManifestJSON, `"hostApiVersion": 1`, `"hostApiVersion": -1`, 1))},
 		{name: "unknown runtime field", data: []byte(strings.Replace(minimalManifestJSON, `"nsgo": "0.5.0"`, `"nsgo": "0.5.0", "extra": true`, 1))},
 		{name: "empty description is valid", data: []byte(strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`, `"format": "nspark-plugin", "description": "",`, 1))},
@@ -346,6 +368,24 @@ func TestParseSemanticErrors(t *testing.T) {
 		}, want: ErrInvalidManifest, field: "entries[0].mode"},
 		{name: "none mode cannot use dynamic search", mutate: func(m *Manifest) {
 			m.Entries = []Entry{{Code: "quick", Title: "快速处理", Mode: EntryModeNone, MainPush: true}}
+		}, want: ErrInvalidManifest, field: "entries[0].mode"},
+		{name: "migration entry requires a schema version", mutate: func(m *Manifest) {
+			m.DataMigrationEntry = "migrate"
+			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone}}
+		}, want: ErrInvalidManifest, field: "dataSchemaVersion"},
+		{name: "migration entry must be declared", mutate: func(m *Manifest) {
+			m.DataSchemaVersion = 1
+			m.DataMigrationEntry = "migrate"
+		}, want: ErrInvalidManifest, field: "dataMigrationEntry"},
+		{name: "migration entry must be no-ui", mutate: func(m *Manifest) {
+			m.DataSchemaVersion = 1
+			m.DataMigrationEntry = "migrate"
+			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移"}}
+		}, want: ErrInvalidManifest, field: "dataMigrationEntry"},
+		{name: "migration entry cannot be dynamic", mutate: func(m *Manifest) {
+			m.DataSchemaVersion = 1
+			m.DataMigrationEntry = "migrate"
+			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone, MainPush: true}}
 		}, want: ErrInvalidManifest, field: "entries[0].mode"},
 
 		{name: "id single segment", mutate: func(m *Manifest) { m.ID = "example" }, want: ErrInvalidID, field: "id"},

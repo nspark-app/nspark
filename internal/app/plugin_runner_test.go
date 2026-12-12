@@ -210,6 +210,19 @@ func TestPluginRunnerOpenRejectsNoUIEntry(t *testing.T) {
 	}
 }
 
+func TestPluginEntryDataRejectsMigrationEntry(t *testing.T) {
+	t.Parallel()
+
+	record := pluginSearchRecord(t, runnerTestID, true)
+	record.Manifest.DataSchemaVersion = 1
+	record.Manifest.DataMigrationEntry = "migrate"
+	record.Manifest.Entries = []manifest.Entry{{Code: "migrate", Title: "数据迁移", Mode: manifest.EntryModeNone}}
+	entry := search.Entry{ID: pluginEntryID(runnerTestID, "migrate"), Kind: search.Plugin, RunWithoutUI: true}
+	if _, err := pluginEntryData(record, entry); !errors.Is(err, errPluginNotRunnable) {
+		t.Fatalf("pluginEntryData(migration entry) error = %v, want %v", err, errPluginNotRunnable)
+	}
+}
+
 func (h *runnerHarness) setVisible(t *testing.T, visible bool) {
 	t.Helper()
 	h.app.Post(func() { h.visible.Set(visible) })

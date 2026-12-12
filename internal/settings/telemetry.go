@@ -117,6 +117,49 @@ func telemetryRow(scope *core.Scope, options TelemetryOptions, colors settingsTh
 					Style: core.Style{Color: colors.danger, FontSize: 12},
 				}
 			}),
+			telemetryResetIDRow(scope, options.ResetID, colors),
 		},
 	}
+}
+
+// telemetryResetIDRow 只请求宿主更换匿名标识，不把标识或存储错误正文展示到界面。
+func telemetryResetIDRow(scope *core.Scope, reset func() error, colors settingsTheme) core.Node {
+	status := core.NewSignal(scope, "")
+	failed := core.NewSignal(scope, false)
+	return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+		core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16}, Children: []core.Node{
+			core.Text{Content: "更换后续统计使用的匿名标识；不会开启统计或删除历史聚合数据",
+				Style: core.Style{Color: colors.subtle, FontSize: 12, FlexGrow: 1}},
+			base.Button{
+				TestID: "app-settings-telemetry-reset", Label: "重置匿名统计标识",
+				Disabled: func() bool { return reset == nil },
+				Style:    pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+				OnPress: func(core.PressEvent) {
+					if reset == nil {
+						return
+					}
+					if err := reset(); err != nil {
+						failed.Set(true)
+						status.Set("匿名标识重置失败，请稍后重试")
+						return
+					}
+					failed.Set(false)
+					status.Set("匿名标识已重置；统计开关保持不变")
+				},
+				Children: []core.Node{core.Text{Content: "重置匿名标识"}},
+			},
+		}},
+		core.Dynamic(func(*core.Scope) core.Node {
+			if status.Get() == "" {
+				return nil
+			}
+			text := core.Text{TestID: "app-settings-telemetry-reset-status", Content: status.Get(),
+				Style: core.Style{Color: colors.subtle, FontSize: 12}}
+			if failed.Get() {
+				text.Role = core.RoleAlert
+				text.Style.Color = colors.danger
+			}
+			return text
+		}),
+	}}
 }

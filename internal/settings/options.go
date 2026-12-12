@@ -82,11 +82,13 @@ type PluginUpdateOptions struct {
 	Change func(bool)
 }
 
-// TelemetryOptions 传递匿名统计开关；关闭后宿主必须立即停止后续事件入队和上报。
-// 保存由设置页完成；Change 只在写入成功后通知宿主应用新值。
+// TelemetryOptions 传递匿名统计开关与标识重置动作。
+// 开关由设置页保存；Change 仅在成功后通知宿主，关闭时宿主立即停止后续事件入队和上报。
 type TelemetryOptions struct {
 	Value  func() bool
 	Change func(bool)
+	// ResetID 由宿主保存新标识并丢弃旧标识的待发送事件，不改变统计开关。
+	ResetID func() error
 }
 
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。

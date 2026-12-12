@@ -214,6 +214,35 @@ func TestResetInstallIDDropsQueuedReports(t *testing.T) {
 	manager.SetEnabled(false)
 }
 
+func TestResetInstallIDPreservesDisabledStateAndFailedSave(test *testing.T) {
+	store := &memoryStore{values: map[string]string{}}
+	manager, err := New(test.Context(), store, nil, Options{Disabled: true})
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer manager.Close()
+	oldID := manager.InstallID()
+	store.err = errors.New("test storage failure")
+	if err := manager.ResetInstallID(store); err == nil {
+		test.Fatal("保存失败却报告重置成功")
+	}
+	stored, _ := store.GetItem(InstallIDKey)
+	if stored != oldID || manager.InstallID() != oldID || !manager.InstallIDPersistent() || manager.Enabled() {
+		test.Fatal("重置失败改变了标识、持久化状态或统计开关")
+	}
+	store.err = nil
+	if err := manager.ResetInstallID(store); err != nil {
+		test.Fatal(err)
+	}
+	stored, _ = store.GetItem(InstallIDKey)
+	if stored == oldID || stored != manager.InstallID() || manager.Enabled() {
+		test.Fatal("重试没有保存新标识或重新开启了统计")
+	}
+	if err := manager.Record(Event{Type: EventUse, PluginID: "dev.example.tool", PluginVersion: "1.0.0"}); !errors.Is(err, ErrDisabled) {
+		test.Fatal("重置后仍允许已关闭的统计事件入队")
+	}
+}
+
 func TestRecordRejectsUnsupportedFields(t *testing.T) {
 	manager, err := New(t.Context(), nil, nil, Options{})
 	if err != nil {

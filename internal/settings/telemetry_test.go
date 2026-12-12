@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"strings"
 	"testing"
 	"time"
@@ -84,6 +85,49 @@ func TestTelemetrySettingUnavailable(t *testing.T) {
 	}
 	if !app.Find("id:app-settings-telemetry").Props.Disabled {
 		t.Fatal("未接线的匿名统计开关未禁用")
+	}
+	if !app.Find("id:app-settings-telemetry-reset").Props.Disabled {
+		t.Fatal("未接线的匿名标识重置入口未禁用")
+	}
+}
+
+// TestTelemetryResetID 验证关闭统计时仍可重置；失败可重试且不回显宿主底层错误。
+func TestTelemetryResetID(test *testing.T) {
+	nextErr := errors.New("private store path and test credential")
+	resets := 0
+	changes := 0
+	app := nsgotest.Start(test, func(scope *core.Scope) core.Node {
+		return telemetryRow(scope, TelemetryOptions{
+			Value: func() bool { return false }, Change: func(bool) { changes++ },
+			ResetID: func() error {
+				resets++
+				return nextErr
+			},
+		}, settingsColorsFor(false))
+	}, testDesktopEnvironment(), nsgotest.Size(800, 556),
+		nsgotest.Storage(map[string]string{telemetryStorageKey: "0"}))
+	app.Press("id:app-settings-telemetry-reset")
+	if message := app.Find("id:app-settings-telemetry-reset-status").Text; message != "匿名标识重置失败，请稍后重试" {
+		test.Fatalf("失败提示 = %q", message)
+	}
+	if resets != 1 || changes != 0 || app.Find("id:app-settings-telemetry").Props.Checked {
+		test.Fatal("重置失败改变了匿名统计开关")
+	}
+	app.Post(func() { nextErr = nil })
+	app.Settle()
+	app.Focus("id:app-settings-telemetry-reset")
+	app.Key("Enter")
+	if message := app.Find("id:app-settings-telemetry-reset-status").Text; message != "匿名标识已重置；统计开关保持不变" {
+		test.Fatalf("重试提示 = %q", message)
+	}
+	if resets != 2 || changes != 0 || app.Find("id:app-settings-telemetry").Props.Checked {
+		test.Fatal("重置标识改变了匿名统计开关或未执行重试")
+	}
+	if value := readStoredValue(test, app, telemetryStorageKey); value != "0" {
+		test.Fatal("重置标识修改了已保存的统计开关")
+	}
+	if nsgotest.Target() == "windows" {
+		app.Screenshot("telemetry-reset-id-disabled")
 	}
 }
 

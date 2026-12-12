@@ -253,6 +253,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 				telemetryManager.SetEnabled(enabled)
 				telemetryEnabled.Set(enabled)
 			},
+			ResetID: func() error { return telemetryManager.ResetInstallID(cx.Storage()) },
 		}
 	}
 	settings.About = settingsview.AboutOptions{

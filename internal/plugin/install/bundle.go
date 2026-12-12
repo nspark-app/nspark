@@ -54,6 +54,116 @@ type Bundle struct {
 	Root   string
 }
 
+// CandidateBundle 是一次成功准备、尚未提交候选包的只读入口快照。
+// 它不包含已安装记录或文件系统路径，不能替代 Bundle 进入普通插件加载流程。
+type CandidateBundle struct {
+	Manifest manifest.Manifest
+	Source   string
+}
+
+// ReadCandidateBundle 只读取 Prepared 独占的暂存包，不执行其中内容。
+//
+// 每次调用都会重读并复核暂存清单、入口、图标和辅助程序资源；暂存根通过
+// os.Root 固定在 Prepared 创建的直属目录内。关闭、已提交或清理失败的
+// Prepared 不可读取。返回值不暴露路径，也不伪造已安装的 catalog.Record。
+func (p *Prepared) ReadCandidateBundle(ctx context.Context, policy BundlePolicy) (CandidateBundle, error) {
+	if p == nil {
+		return CandidateBundle{}, ErrPreparedClosed
+	}
+	if ctx == nil {
+		ctx = context.TODO()
+	}
+	if err := ctx.Err(); err != nil {
+		return CandidateBundle{}, err
+	}
+	if err := validateBundlePolicy(policy); err != nil {
+		return CandidateBundle{}, err
+	}
+
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.state != preparedNew || p.dir == "" || p.parent == "" {
+		return CandidateBundle{}, ErrPreparedClosed
+	}
+	if err := checkBundleRoot(ctx, p.parent); err != nil {
+		return CandidateBundle{}, err
+	}
+	relative, err := filepath.Rel(p.parent, p.dir)
+	if err != nil || relative == "." || filepath.IsAbs(relative) ||
+		strings.ContainsAny(relative, `/\\`) || !strings.HasPrefix(relative, stagingPattern) {
+		return CandidateBundle{}, fmt.Errorf("%w: prepared directory is not an owned staging child", ErrPreparedClosed)
+	}
+
+	parentRoot, err := os.OpenRoot(p.parent)
+	if err != nil {
+		return CandidateBundle{}, fmt.Errorf("install: open candidate staging parent: %w", err)
+	}
+	defer parentRoot.Close()
+
+	info, err := parentRoot.Lstat(relative)
+	if err != nil {
+		return CandidateBundle{}, fmt.Errorf("install: inspect candidate staging directory: %w", err)
+	}
+	if !info.IsDir() || iconPathUnsafe(info) {
+		return CandidateBundle{}, ErrUnsafeMetadata
+	}
+	root, err := parentRoot.OpenRoot(relative)
+	if err != nil {
+		return CandidateBundle{}, fmt.Errorf("install: open candidate staging directory: %w", err)
+	}
+	defer root.Close()
+	opened, err := root.Stat(".")
+	if err != nil {
+		return CandidateBundle{}, fmt.Errorf("install: stat candidate staging handle: %w", err)
+	}
+	if !opened.IsDir() || iconPathUnsafe(opened) {
+		return CandidateBundle{}, ErrUnsafeMetadata
+	}
+
+	data, err := readBundleFile(ctx, root, manifest.Filename, policy.ManifestBytes,
+		ErrMissingManifest, manifest.ErrInvalidManifest, ErrManifestTooLarge)
+	if err != nil {
+		return CandidateBundle{}, err
+	}
+	parsed, err := manifest.Parse(data)
+	if err != nil {
+		return CandidateBundle{}, err
+	}
+	if !reflect.DeepEqual(parsed, p.value) {
+		return CandidateBundle{}, ErrManifestMismatch
+	}
+	if err := manifest.CheckCompatibility(parsed, policy.Host); err != nil {
+		return CandidateBundle{}, err
+	}
+	if parsed.Icon != "" {
+		file, _, err := openBundleFile(root, parsed.Icon, ErrMissingIcon, ErrMissingIcon)
+		if err != nil {
+			return CandidateBundle{}, err
+		}
+		if err := file.Close(); err != nil {
+			return CandidateBundle{}, fmt.Errorf("install: close candidate icon: %w", err)
+		}
+	}
+	for _, process := range parsed.Processes {
+		if err := verifyProcess(root, process); err != nil {
+			return CandidateBundle{}, err
+		}
+	}
+	source, err := readBundleFile(ctx, root, parsed.Entry, policy.BundleBytes,
+		ErrMissingEntry, ErrInvalidEntry, ErrBundleTooLarge)
+	if err != nil {
+		return CandidateBundle{}, err
+	}
+	if !utf8.Valid(source) {
+		return CandidateBundle{}, fmt.Errorf("%w: bundle is not valid utf-8", ErrInvalidEntry)
+	}
+	if err := ctx.Err(); err != nil {
+		return CandidateBundle{}, err
+	}
+
+	return CandidateBundle{Manifest: parsed.Clone(), Source: string(source)}, nil
+}
+
 // ReadBundle 从当前 Store 读取调用方明确选定的已启用版本，不执行任何内容。
 //
 // 调用与提交、恢复、关闭共用既有串行令牌；待恢复状态直接拒绝，不隐式恢复。

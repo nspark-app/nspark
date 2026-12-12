@@ -69,6 +69,92 @@ func bundleTestPolicy() BundlePolicy {
 	}
 }
 
+func TestReadCandidateBundleReadsOnlyPreparedContent(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := openStore(t, root)
+	packagePath := storePackage(t, t.TempDir(), "candidate.nspp", "1.0.0")
+	prepared := mustPrepare(t, store, packagePath)
+	t.Cleanup(func() {
+		if err := prepared.Close(); err != nil {
+			t.Errorf("Prepared.Close() = %v", err)
+		}
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() = %v", err)
+		}
+	})
+
+	got, err := prepared.ReadCandidateBundle(t.Context(), bundleTestPolicy())
+	if err != nil {
+		t.Fatalf("ReadCandidateBundle() error = %v", err)
+	}
+	if got.Source != "console.log('1.0.0');" || !reflect.DeepEqual(got.Manifest, prepared.Manifest()) {
+		t.Fatalf("ReadCandidateBundle() = %+v, want prepared manifest and source", got)
+	}
+	if got.Manifest.ID != storeTestID {
+		t.Fatalf("candidate manifest id = %q, want %q", got.Manifest.ID, storeTestID)
+	}
+
+	got.Manifest.Capabilities[0] = "modified"
+	got.Source = "modified"
+	again, err := prepared.ReadCandidateBundle(t.Context(), bundleTestPolicy())
+	if err != nil || again.Source != "console.log('1.0.0');" || again.Manifest.Capabilities[0] != "clipboard.read" {
+		t.Fatalf("second ReadCandidateBundle() = %+v, %v; result alias leaked", again, err)
+	}
+}
+
+func TestReadCandidateBundleRejectsClosedOrCommittedPrepared(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := openStore(t, root)
+	packagePath := storePackage(t, t.TempDir(), "candidate.nspp", "1.0.0")
+	prepared := mustPrepare(t, store, packagePath)
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Prepared.Close() = %v", err)
+	}
+	if _, err := prepared.ReadCandidateBundle(t.Context(), bundleTestPolicy()); !errors.Is(err, ErrPreparedClosed) {
+		t.Fatalf("ReadCandidateBundle(closed) error = %v, want ErrPreparedClosed", err)
+	}
+
+	packagePath = storePackage(t, t.TempDir(), "candidate-committed.nspp", "2.0.0")
+	prepared = mustPrepare(t, store, packagePath)
+	result := mustCommit(t, store, prepared, "")
+	if _, err := prepared.ReadCandidateBundle(t.Context(), bundleTestPolicy()); !errors.Is(err, ErrPreparedClosed) {
+		t.Fatalf("ReadCandidateBundle(committed) error = %v, want ErrPreparedClosed", err)
+	}
+	if !result.Committed {
+		t.Fatal("commit result is not committed")
+	}
+	if err := store.Close(); err != nil {
+		t.Errorf("Store.Close() = %v", err)
+	}
+}
+
+func TestReadCandidateBundleRejectsStagedManifestChange(t *testing.T) {
+	t.Parallel()
+	root := t.TempDir()
+	store := openStore(t, root)
+	packagePath := storePackage(t, t.TempDir(), "candidate.nspp", "1.0.0")
+	prepared := mustPrepare(t, store, packagePath)
+	t.Cleanup(func() {
+		_ = prepared.Close()
+		_ = store.Close()
+	})
+
+	manifestPath := filepath.Join(prepared.Directory(), manifest.Filename)
+	data, err := os.ReadFile(manifestPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data = []byte(strings.Replace(string(data), `"name": "Demo"`, `"name": "Changed"`, 1))
+	if err := os.WriteFile(manifestPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := prepared.ReadCandidateBundle(t.Context(), bundleTestPolicy()); !errors.Is(err, ErrManifestMismatch) {
+		t.Fatalf("ReadCandidateBundle(changed manifest) error = %v, want ErrManifestMismatch", err)
+	}
+}
+
 // writeBundleFixtureFile 仅替换本测试已知路径，所有父目录都在隔离版本根下。
 func writeBundleFixtureFile(t *testing.T, root, logical string, data []byte) {
 	t.Helper()

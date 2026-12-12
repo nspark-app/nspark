@@ -2,9 +2,8 @@ package runtime
 
 import (
 	"errors"
+	"slices"
 	"testing"
-
-	"github.com/nspark-dev/nspark/internal/plugin/capability"
 )
 
 func TestDecodeWindowCreateRequest(t *testing.T) {
@@ -75,22 +74,23 @@ func TestWindowBridgeMethodsAreCapabilityBound(t *testing.T) {
 	}
 }
 
-func TestSubwindowSandboxHasNoPluginStorageQuota(t *testing.T) {
+func TestSubwindowSandboxDisablesNativePluginStorage(t *testing.T) {
 	t.Parallel()
 
-	session := &Session{
-		identity:       Identity{PluginID: "dev.example.demo"},
-		storageEnabled: true,
-		capabilities:   []string{capability.Storage},
-	}
+	session := &Session{}
 	sandbox := session.subwindowSandbox(nil)
-	if sandbox.Storage != "dev.example.demo" {
-		t.Fatalf("Storage 分区 = %q", sandbox.Storage)
+	if sandbox.Storage != "" {
+		t.Fatalf("NSGo Storage partition = %q, want empty", sandbox.Storage)
 	}
-	if sandbox.DisableStorage {
-		t.Fatal("已授权存储的子窗口禁用了 Storage")
+	if !sandbox.DisableStorage {
+		t.Fatal("subwindow must disable NSGo Storage")
 	}
 	if sandbox.Limits == nil || sandbox.Limits.Storage != 0 {
-		t.Fatalf("Storage 分区配额 = %v，期望 0", sandbox.Limits)
+		t.Fatalf("NSGo Storage quota = %v, want 0", sandbox.Limits)
+	}
+	for _, method := range storageMethods() {
+		if slices.Contains(sandbox.Capabilities.Host, method) {
+			t.Errorf("subwindow exposed %q without a storage bridge", method)
+		}
 	}
 }

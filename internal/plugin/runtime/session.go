@@ -29,6 +29,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 var (
@@ -44,6 +45,8 @@ var (
 	ErrInvalidReader = errors.New("plugin runtime: a bundle reader is required")
 	// ErrInvalidEntryMode 表示入口 code 与清单声明的运行模式不匹配。
 	ErrInvalidEntryMode = errors.New("plugin runtime: entry mode is incompatible")
+	// ErrStorageUnavailable 表示已授权插件没有可用的持久化存储依赖。
+	ErrStorageUnavailable = errors.New("plugin runtime: plugin storage is unavailable")
 )
 
 // BundleReader 只读转交已安装版本的加载；*install.Store 与应用安装器均可满足。
@@ -52,10 +55,6 @@ type BundleReader interface {
 	ReadBundle(ctx context.Context, id, expectedTransactionID string,
 		policy install.BundlePolicy) (install.Bundle, error)
 }
-
-// pluginStorageQuota 为 0 表示不限制单个插件分区；NSGo 0.5.0 的共享
-// core.Store 仍有应用级总上限，不能将其描述为无限总存储。
-const pluginStorageQuota = 0
 
 const maxErrorSnapshotBytes = 4096
 
@@ -107,6 +106,13 @@ type Options struct {
 	DynamicSearch bool
 	// RunWithoutUI 限定本次调用必须匹配清单 mode=none 的一次性入口。
 	RunWithoutUI bool
+	// Storage 提供按已安装插件 ID 解析的持久化空间。
+	Storage PluginStorageProvider
+}
+
+// PluginStorageProvider 只返回已安装插件自身的数据空间。
+type PluginStorageProvider interface {
+	PluginStorage(id string) (*pluginstorage.Plugin, error)
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -161,10 +167,8 @@ type Session struct {
 	// dynamicSearch 只用于 mainPush 隐藏会话；与 titleSearch 互斥。
 	dynamicSearch *dynamicSearchBridge
 	// entry 持有当前入口信息，并在单例重入时向插件发送更新事件。
-	entry *entryBridge
-	// storageEnabled 表示清单声明且用户授予了 plugin.storage；只有同时满足时
-	// 沙箱才开放按插件 ID 隔离的持久化分区。
-	storageEnabled bool
+	entry   *entryBridge
+	storage *storageBridge
 	// capabilities 是清单声明与本次授予的交集；动态搜索会话不据此放行任何能力。
 	capabilities []string
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
@@ -185,6 +189,16 @@ func (s *Session) detachFilesystemHost(host *core.Host) {
 	filesystem := s.filesystem
 	s.mu.Unlock()
 	filesystem.detach(host)
+}
+
+func (s *Session) detachStorageHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	storage := s.storage
+	s.mu.Unlock()
+	storage.detach(host)
 }
 
 func (s *Session) detachProcessHost(host *core.Host) {
@@ -267,6 +281,17 @@ func New(
 			return !slices.Contains(options.GrantedCapabilities, name)
 		})
 	}
+	storageEnabled := !options.DynamicSearch && slices.Contains(granted, capability.Storage)
+	var pluginData *pluginstorage.Plugin
+	if storageEnabled {
+		if options.Storage == nil {
+			return nil, ErrStorageUnavailable
+		}
+		pluginData, err = options.Storage.PluginStorage(bundle.Record.Manifest.ID)
+		if err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrStorageUnavailable, err)
+		}
+	}
 	life, cancel := context.WithCancelCause(ctx)
 	s := &Session{
 		identity: Identity{
@@ -274,9 +299,11 @@ func New(
 			Version: bundle.Record.Manifest.Version, TransactionID: bundle.Record.TransactionID,
 		},
 		state: State{Phase: PhaseReady}, source: bundle.Source, bundleSource: bundle.Source,
-		storageEnabled: slices.Contains(granted, capability.Storage),
-		capabilities:   granted,
-		life:           life, cancel: cancel, done: make(chan struct{}),
+		capabilities: granted,
+		life:         life, cancel: cancel, done: make(chan struct{}),
+	}
+	if pluginData != nil {
+		s.storage = newStorageBridge(life, pluginData)
 	}
 	if !options.DynamicSearch && (slices.Contains(granted, capability.FilesystemRead) ||
 		slices.Contains(granted, capability.FilesystemWrite)) {
@@ -424,6 +451,10 @@ func (s *Session) render(cx *core.Scope) core.Node {
 	s.source = ""
 	s.mu.Unlock()
 
+	if err := s.migrateLegacyStorage(cx); err != nil {
+		s.requestClose(err)
+		return nil
+	}
 	sandbox := s.sandbox()
 	if windows != nil {
 		windows.attach(sandbox.Host, cx, desktop.CurrentWindow(cx))
@@ -447,7 +478,6 @@ func (s *Session) sandbox() tsx.Sandbox {
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	entry := s.entry
-	storageEnabled := s.storageEnabled
 	granted := slices.Clone(s.capabilities)
 	s.mu.Unlock()
 
@@ -464,11 +494,11 @@ func (s *Session) sandbox() tsx.Sandbox {
 	}
 	sandbox := tsx.Sandbox{
 		Capabilities: &services, Grant: &services,
-		Host: nil, Storage: s.identity.PluginID, DisableStorage: !storageEnabled,
+		Host: nil, Storage: "", DisableStorage: true,
 		Limits: &tsx.Limits{
 			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
-			Body: 64 << 20, Memory: 64 << 20, Storage: pluginStorageQuota,
+			Body: 64 << 20, Memory: 64 << 20, Storage: 0,
 		},
 		OnViewRuntime: s.publishRuntime,
 		OnStop: func(err error) {
@@ -493,9 +523,12 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = entry.capabilities()
 	}
 	if dynamic == nil {
-		if s.filesystem != nil || s.windows != nil || s.processes != nil {
+		if s.storage != nil || s.filesystem != nil || s.windows != nil || s.processes != nil {
 			if sandbox.Host == nil {
 				sandbox.Host = core.NewHost()
+			}
+			if s.storage != nil {
+				s.storage.attach(sandbox.Host)
 			}
 			s.filesystem.attach(sandbox.Host)
 		}
@@ -504,6 +537,11 @@ func (s *Session) sandbox() tsx.Sandbox {
 		capabilities, grant := *sandbox.Capabilities, *sandbox.Capabilities
 		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
+		if s.storage != nil {
+			methods := s.storage.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
 		if s.filesystem != nil {
 			methods := s.filesystem.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
@@ -583,6 +621,7 @@ func (s *Session) requestClose(reason error) {
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	entry := s.entry
+	storage := s.storage
 	filesystem := s.filesystem
 	windows := s.windows
 	processes := s.processes
@@ -593,6 +632,7 @@ func (s *Session) requestClose(reason error) {
 		dynamic.close()
 	}
 	entry.close()
+	storage.close()
 	filesystem.close()
 	windows.close()
 	processes.close()
@@ -647,11 +687,12 @@ func (s *Session) finish() {
 	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
 	dynamic := s.dynamicSearch
 	entry := s.entry
+	storage := s.storage
 	filesystem := s.filesystem
 	windows := s.windows
 	processes := s.processes
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.filesystem, s.windows, s.processes =
-		nil, nil, nil, nil, nil, nil, nil, nil, nil
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.storage, s.filesystem, s.windows, s.processes =
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
@@ -659,6 +700,7 @@ func (s *Session) finish() {
 		dynamic.close()
 	}
 	entry.close()
+	storage.close()
 	filesystem.close()
 	windows.close()
 	processes.close()

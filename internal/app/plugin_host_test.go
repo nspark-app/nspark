@@ -153,6 +153,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 				return pluginruntime.New(ctx, installer, id, transactionID, pluginruntime.Options{
 					ManifestBytes: options.Policy.ManifestBytes,
 					BundleBytes:   options.Policy.Limits.FileBytes,
+					Storage:       installer,
 				})
 			},
 			Lookup: func(id string) (catalog.Record, bool) {

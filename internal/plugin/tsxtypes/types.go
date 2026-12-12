@@ -165,6 +165,36 @@ export interface FilesystemRequests {
 // path 是用户文件系统绝对路径；该能力不构成逐路径 ACL 或 OS 沙箱。
 `
 
+// PluginStorageDeclarations 描述按插件身份隔离的持久化 KV Host DTO。
+const PluginStorageDeclarations = `// NSpark 插件持久化 KV v1，仅类型声明；调用仍通过 nsgo 的 host.call。
+export type PluginStorageMethod =
+  | "plugin.storage.getItem"
+  | "plugin.storage.setItem"
+  | "plugin.storage.removeItem"
+  | "plugin.storage.keys"
+  | "plugin.storage.clear";
+export interface PluginStorageGetItemRequest { version: 1; key: string }
+export interface PluginStorageGetItemResponse {
+  version: 1;
+  found: boolean;
+  value: string;
+}
+export interface PluginStorageSetItemRequest { version: 1; key: string; value: string }
+export interface PluginStorageRemoveItemRequest { version: 1; key: string }
+export interface PluginStorageKeysRequest { version: 1 }
+export interface PluginStorageKeysResponse { version: 1; keys: string[] }
+export interface PluginStorageClearRequest { version: 1 }
+export interface PluginStorageMutationResponse { version: 1 }
+export interface PluginStorageRequests {
+  "plugin.storage.getItem": PluginStorageGetItemRequest;
+  "plugin.storage.setItem": PluginStorageSetItemRequest;
+  "plugin.storage.removeItem": PluginStorageRemoveItemRequest;
+  "plugin.storage.keys": PluginStorageKeysRequest;
+  "plugin.storage.clear": PluginStorageClearRequest;
+}
+// namespace 由宿主会话绑定；getItem 未命中时 found=false，keys 按 UTF-8 字节序排序。
+`
+
 // WindowDeclarations 描述宿主管理的原生子窗口 raw Host DTO。
 const WindowDeclarations = `// NSpark 宿主管理的原生子窗口 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
 export type WindowMethod = "window.create" | "window.manage";
@@ -248,6 +278,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "filesystem.d.ts"), []byte(FilesystemDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write filesystem types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "storage.d.ts"), []byte(PluginStorageDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write plugin storage types: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "window.d.ts"), []byte(WindowDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write window types: %w", err)

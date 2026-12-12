@@ -9,6 +9,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 const (
@@ -385,6 +386,17 @@ func (p *Installer) ReadBundle(ctx context.Context, id, expectedTransactionID st
 	}
 
 	return store.ReadBundle(ctx, id, expectedTransactionID, policy)
+}
+
+// PluginStorage 返回已打开安装 Store 中的持久化空间，不会自行打开或创建安装根。
+func (p *Installer) PluginStorage(id string) (*pluginstorage.Plugin, error) {
+	p.mu.Lock()
+	store, closed := p.store, p.closed
+	p.mu.Unlock()
+	if closed || store == nil {
+		return nil, ErrUnavailable
+	}
+	return store.PluginStorage(id)
 }
 
 // Close 取消后台工作、等待 worker 退出并返回实际清理错误。

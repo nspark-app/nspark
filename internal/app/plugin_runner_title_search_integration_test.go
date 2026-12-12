@@ -66,6 +66,7 @@ func TestPluginRunnerTitleSearchSurvivesDetach(t *testing.T) {
 		host.app.pluginSessions = func(ctx context.Context, id, transactionID string) (pluginSession, error) {
 			return pluginruntime.New(ctx, store, id, transactionID, pluginruntime.Options{
 				ManifestBytes: 64 << 10, BundleBytes: 4 << 20,
+				Storage: store,
 			})
 		}
 		// 安装/下载不在这个测试中启用；显示市场入口不触发实际外网。

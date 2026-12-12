@@ -98,7 +98,9 @@ func sessionFixture(
 
 func newFixtureSession(t *testing.T, ctx context.Context, store *install.Store, record catalog.Record) *Session {
 	t.Helper()
-	s, err := New(ctx, store, record.Manifest.ID, record.TransactionID, sessionOptions())
+	options := sessionOptions()
+	options.Storage = store
+	s, err := New(ctx, store, record.Manifest.ID, record.TransactionID, options)
 	if err != nil {
 		t.Fatal(err)
 	}

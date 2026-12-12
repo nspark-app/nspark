@@ -192,6 +192,7 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		windowScope.Cleanup(func() {
 			if b.session != nil {
 				b.session.detachEntryHost(childHost)
+				b.session.detachStorageHost(childHost)
 				b.session.detachFilesystemHost(childHost)
 				b.session.detachProcessHost(childHost)
 			}
@@ -431,13 +432,12 @@ func windowRequestSchema(method string) (*jsonschema.Resolved, error) {
 }
 
 // subwindowSandbox 为插件创建的每个原生窗口建立独立 TSX runtime，继承会话
-// 的能力快照和存储分区；窗口之间不共享 JS realm 或 Host app 指针。
+// 的能力快照和插件存储空间；窗口之间不共享 JS realm 或 Host app 指针。
 func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	s.mu.Lock()
 	granted := slices.Clone(s.capabilities)
-	storageEnabled := s.storageEnabled
 	entry := s.entry
-	identity := s.identity
+	storage := s.storage
 	filesystem := s.filesystem
 	windows := s.windows
 	processes := s.processes
@@ -451,6 +451,10 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 		services.OpenURL = &pkg.OpenURL{Schemes: slices.Clone(openURLSchemes)}
 	}
 	methods := make([]string, 0, 4)
+	if storage != nil {
+		storage.attach(host)
+		methods = append(methods, storage.methods()...)
+	}
 	if filesystem != nil {
 		filesystem.attach(host)
 		methods = append(methods, filesystem.methods()...)
@@ -469,9 +473,9 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	grant := &pkg.Capabilities{Host: slices.Clone(methods), Network: services.Network, OpenURL: services.OpenURL}
 	return tsx.Sandbox{
 		Capabilities: capabilities, Grant: grant, Host: host,
-		Storage: identity.PluginID, DisableStorage: !storageEnabled,
+		Storage: "", DisableStorage: true,
 		Limits: &tsx.Limits{Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
-			Body: 64 << 20, Memory: 64 << 20, Storage: pluginStorageQuota},
+			Body: 64 << 20, Memory: 64 << 20, Storage: 0},
 	}
 }

@@ -1,32 +1,120 @@
 package runtime
 
-import "testing"
+import (
+	"errors"
+	"slices"
+	"testing"
 
-// TestSandboxStorageFollowsManifest 验证只有清单声明 plugin.storage 时才开放
-// 持久化分区；未声明时保持 Storage 模块拒绝。
-func TestSandboxStorageFollowsManifest(t *testing.T) {
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
+)
+
+func TestSandboxDisablesNSGoStorageAndExposesHostStorageByGrant(t *testing.T) {
+	registry, err := pluginstorage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+	plugin, err := registry.Plugin("dev.example.storage")
+	if err != nil {
+		t.Fatal(err)
+	}
+
 	for _, tc := range []struct {
 		name    string
 		enabled bool
 	}{
-		{name: "声明存储能力", enabled: true},
-		{name: "未声明存储能力", enabled: false},
+		{name: "已授权", enabled: true},
+		{name: "未授权", enabled: false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			s := &Session{
-				identity:       Identity{PluginID: "dev.example.demo"},
-				storageEnabled: tc.enabled,
+			var bridge *storageBridge
+			if tc.enabled {
+				bridge = newStorageBridge(t.Context(), plugin)
+				t.Cleanup(bridge.close)
 			}
-			sandbox := s.sandbox()
-			if sandbox.Storage != "dev.example.demo" {
-				t.Fatalf("Storage 分区 = %q", sandbox.Storage)
+			session := &Session{storage: bridge}
+			sandbox := session.sandbox()
+			if sandbox.Storage != "" || !sandbox.DisableStorage {
+				t.Fatalf("NSGo Storage must remain disabled: %+v", sandbox)
 			}
 			if sandbox.Limits == nil || sandbox.Limits.Storage != 0 {
-				t.Fatalf("Storage 分区配额 = %v，期望 0", sandbox.Limits)
+				t.Fatalf("NSGo Storage quota = %v, want 0", sandbox.Limits)
 			}
-			if sandbox.DisableStorage == tc.enabled {
-				t.Fatalf("DisableStorage = %v，期望 %v", sandbox.DisableStorage, !tc.enabled)
+			for _, method := range storageMethods() {
+				if got := slices.Contains(sandbox.Capabilities.Host, method); got != tc.enabled {
+					t.Errorf("Host method %q available = %v, want %v", method, got, tc.enabled)
+				}
 			}
 		})
+	}
+}
+
+func TestDynamicSandboxNeverExposesPluginStorage(t *testing.T) {
+	registry, err := pluginstorage.Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+	plugin, err := registry.Plugin("dev.example.dynamic")
+	if err != nil {
+		t.Fatal(err)
+	}
+	storage := newStorageBridge(t.Context(), plugin)
+	t.Cleanup(storage.close)
+	dynamic := newDynamicSearchBridge()
+	t.Cleanup(dynamic.close)
+	session := &Session{storage: storage, dynamicSearch: dynamic}
+	sandbox := session.sandbox()
+	if sandbox.Storage != "" || !sandbox.DisableStorage {
+		t.Fatalf("dynamic sandbox enabled NSGo Storage: %+v", sandbox)
+	}
+	for _, method := range storageMethods() {
+		if slices.Contains(sandbox.Capabilities.Host, method) {
+			t.Errorf("dynamic sandbox exposed %q", method)
+		}
+	}
+}
+
+func TestSessionRequiresStorageProviderWhenCapabilityGranted(t *testing.T) {
+	store, record, _ := sessionFixture(t, "export function main() {}", func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Storage}
+	})
+	options := sessionOptions()
+	if _, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options); !errors.Is(err, ErrStorageUnavailable) {
+		t.Fatalf("New() error = %v, want ErrStorageUnavailable", err)
+	}
+}
+
+func TestDynamicSessionDoesNotNeedStorageProvider(t *testing.T) {
+	store, record, _ := sessionFixture(t, "export function main() {}", func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Storage}
+	})
+	options := sessionOptions()
+	options.DynamicSearch = true
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatalf("New(dynamic search) error = %v", err)
+	}
+	t.Cleanup(session.Close)
+	sandbox := session.sandbox()
+	if sandbox.Storage != "" || !sandbox.DisableStorage {
+		t.Fatalf("dynamic sandbox enabled native Storage: %+v", sandbox)
+	}
+	for _, method := range storageMethods() {
+		if slices.Contains(sandbox.Capabilities.Host, method) {
+			t.Errorf("dynamic sandbox exposed %q", method)
+		}
+	}
+}
+
+func storageMethods() []string {
+	return []string{
+		PluginStorageGetItemMethod,
+		PluginStorageSetItemMethod,
+		PluginStorageRemoveItemMethod,
+		PluginStorageKeysMethod,
+		PluginStorageClearMethod,
 	}
 }

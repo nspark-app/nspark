@@ -186,6 +186,7 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
+		Storage:             h.installer,
 		EntryCode:           entryCode,
 		EntryParams:         entryParams,
 		EntryInput:          entryInput,
@@ -445,6 +446,7 @@ func (h *launcherHost) openDynamicSession(ctx context.Context, id, transactionID
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
+		Storage:             h.installer,
 		DynamicSearch:       true,
 	})
 }
@@ -467,6 +469,7 @@ func (h *launcherHost) openNoUISession(
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
+		Storage:             h.installer,
 		EntryCode:           payload.code,
 		EntryParams:         payload.params,
 		EntryInput:          payload.input,

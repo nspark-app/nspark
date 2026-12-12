@@ -21,6 +21,10 @@ type SyncPreferencesCodec struct {
 }
 
 var resolveSyncPreferencesCodec = sync.OnceValues(func() (*syncpayload.Codec, error) {
+	return syncpayload.New(1, syncPreferencesSchema())
+})
+
+func syncPreferencesSchema() *jsonschema.Schema {
 	appearance := make([]any, 0, len(appearanceOptions))
 	for _, option := range appearanceOptions {
 		appearance = append(appearance, option.value)
@@ -39,7 +43,7 @@ var resolveSyncPreferencesCodec = sync.OnceValues(func() (*syncpayload.Codec, er
 		value, _ := autoPasteKey(option.window)
 		autoPaste = append(autoPaste, value)
 	}
-	return syncpayload.New(1, &jsonschema.Schema{
+	return &jsonschema.Schema{
 		Type: "object", Required: []string{syncPreferencesRecordID},
 		Properties: map[string]*jsonschema.Schema{
 			syncPreferencesRecordID: {
@@ -60,8 +64,8 @@ var resolveSyncPreferencesCodec = sync.OnceValues(func() (*syncpayload.Codec, er
 			},
 		},
 		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
-	})
-})
+	}
+}
 
 func NewSyncPreferencesCodec() (*SyncPreferencesCodec, error) {
 	payload, err := resolveSyncPreferencesCodec()

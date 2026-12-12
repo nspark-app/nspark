@@ -9,14 +9,110 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/syncflow"
+	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncproto"
 	"github.com/nspark-dev/nspark/internal/syncremote"
 )
 
 const testPassphrase = "sync-flow-test-passphrase"
+
+func TestConfigurationV2EncryptedInventoryDeletionConflict(test *testing.T) {
+	codec, err := settings.NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	id := "dev.example.sync"
+	transaction := "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	directory, err := catalog.VersionDirectory(id, "1.2.3", transaction)
+	if err != nil {
+		test.Fatal(err)
+	}
+	installed := catalog.Record{
+		FormatVersion: 1, TransactionID: transaction, Directory: directory, Enabled: true,
+		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "sync.nspp"},
+		Manifest: manifest.Manifest{
+			Format: manifest.Format, FormatVersion: 1, Target: manifest.Target,
+			ID: id, Name: "Test plugin", Version: "1.2.3", Entry: "bundle.js", HostAPIVersion: 1,
+			Runtime: manifest.Runtime{NSGo: "0.5.0"},
+		},
+	}
+	inventory, err := syncinventory.Capture([]catalog.Record{installed}, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	initialSnapshot := preferenceSnapshot(test, map[string]string{"appearance": "dark"})
+	initialSnapshot[syncinventory.Prefix+id] = inventory[syncinventory.Prefix+id]
+	remote := &memoryRemote{}
+	client, err := syncflow.New(remote, codec)
+	if err != nil {
+		test.Fatal(err)
+	}
+	initial, err := client.Prepare(test.Context(), []byte(testPassphrase), syncflow.Request{Enabled: true, Local: initialSnapshot})
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer initial.Discard()
+	committed, err := initial.Commit(test.Context(), []byte(testPassphrase), nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	baseline := &syncflow.Baseline{Generation: committed.Generation, Snapshot: committed.Snapshot}
+	disabled := initialSnapshot.Clone()
+	disabled[syncinventory.Prefix+id].Fields["enabled"] = []byte(`false`)
+	other, err := client.Prepare(test.Context(), []byte(testPassphrase), syncflow.Request{
+		Enabled: true, Local: disabled, Baseline: baseline,
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer other.Discard()
+	if _, err := other.Commit(test.Context(), []byte(testPassphrase), nil); err != nil {
+		test.Fatal(err)
+	}
+	removed := initialSnapshot.Clone()
+	removed[syncinventory.Prefix+id] = syncmerge.Record{ID: syncinventory.Prefix + id, Tombstone: true}
+	plan, err := client.Prepare(test.Context(), []byte(testPassphrase), syncflow.Request{
+		Enabled: true, Local: removed, Baseline: baseline,
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer plan.Discard()
+	preview, err := plan.Preview()
+	if err != nil || len(preview.Conflicts) != 1 || !preview.Conflicts[0].Key.Record {
+		test.Fatalf("expected uninstall-versus-disable conflict: %v", err)
+	}
+	if _, err := plan.Commit(test.Context(), []byte(testPassphrase), nil); !errors.Is(err, syncflow.ErrUnresolved) {
+		test.Fatalf("inventory conflict silently resolved: %v", err)
+	}
+	result, err := plan.Commit(test.Context(), []byte(testPassphrase), map[syncmerge.ConflictKey]syncmerge.ResolutionChoice{
+		preview.Conflicts[0].Key: syncmerge.ChoiceLocal,
+	})
+	if err != nil || !result.Snapshot[syncinventory.Prefix+id].Tombstone {
+		test.Fatalf("selected uninstall lost tombstone: %v", err)
+	}
+	cipher, err := syncproto.NewCipher(codec.Version())
+	if err != nil {
+		test.Fatal(err)
+	}
+	plain, err := cipher.Open(test.Context(), []byte(testPassphrase), remote.object.Data)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer clear(plain.Data)
+	decoded, err := codec.Decode(plain.Data)
+	if err != nil || !decoded[syncinventory.Prefix+id].Tombstone {
+		test.Fatalf("remote v2 payload lost uninstall: %v", err)
+	}
+	if bytes.Contains(plain.Data, []byte(installed.Directory)) || bytes.Contains(plain.Data, []byte(transaction)) {
+		test.Fatal("portable inventory included local install identity")
+	}
+}
 
 func TestPrepareDisabledAndInvalidInputsDoNotReadRemote(test *testing.T) {
 	for name, request := range map[string]syncflow.Request{

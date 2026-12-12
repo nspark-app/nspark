@@ -105,6 +105,14 @@ func (store *Store) Close() error {
 	return nil
 }
 
+// Profile 返回打开时固定的本机目标标识，不包含地址或访问凭据。
+func (store *Store) Profile() string {
+	if store == nil {
+		return ""
+	}
+	return store.profile
+}
+
 func (store *Store) Load(ctx context.Context) (State, error) {
 	if store == nil {
 		return State{}, ErrClosed
@@ -160,7 +168,32 @@ func (store *Store) Complete(ctx context.Context, expectedRevision string) (Stat
 		if state.Pending == nil || state.Pending.ConfirmedVersion == "" {
 			return ErrNotConfirmed
 		}
+		if len(state.Checkpoint) != 0 {
+			return ErrCheckpointRequired
+		}
 		state.Baseline = state.Pending.Candidate
+		state.Pending = nil
+		return nil
+	})
+}
+
+// CompleteWithCheckpoint 在一次本机文件替换中发布基线和应用检查点，避免两文件错配。
+// 调用方必须先验证本地应用完成，并认证检查点与 profile、候选及领域数据的关联。
+// 本层只校验密文外壳，失败须重读核对；不证明远端或系统资源的事务原子性。
+func (store *Store) CompleteWithCheckpoint(
+	ctx context.Context,
+	expectedRevision string,
+	checkpoint []byte,
+) (State, error) {
+	return store.change(ctx, expectedRevision, func(state *State) error {
+		if state.Pending == nil || state.Pending.ConfirmedVersion == "" {
+			return ErrNotConfirmed
+		}
+		if len(checkpoint) == 0 {
+			return ErrCheckpointRequired
+		}
+		state.Baseline = state.Pending.Candidate
+		state.Checkpoint = checkpoint
 		state.Pending = nil
 		return nil
 	})

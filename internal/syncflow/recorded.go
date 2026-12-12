@@ -18,7 +18,7 @@ var (
 // Journal 由宿主按同步目标固定绑定；正式文件实现为 syncjournal.Store。
 // Stage/Confirm 必须持久化成功才返回新修订号，失败可能已生效，不能自动重试。
 // 实现须复制要保留的输入；返回状态中的字节由调用方独占。
-// 不包含 Complete，避免流程层在尚未应用本地配置时误推进基线。
+// 普通远端提交不包含 Complete；宿主确认本地应用后才使用独立的 AppliedJournal。
 type Journal interface {
 	Load(context.Context) (syncjournal.State, error)
 	Stage(context.Context, string, syncjournal.Pending) (syncjournal.State, error)
@@ -29,6 +29,8 @@ type Journal interface {
 type RecordedRequest struct {
 	Enabled bool
 	Local   syncmerge.Snapshot
+	// AppliedRevision 必须来自捕获本机配置前的 ReadApplied；检查点领域强制核对它。
+	AppliedRevision string
 }
 
 type recordedPlan struct {
@@ -67,7 +69,23 @@ func (client *Client) PrepareRecorded(
 		return nil, ErrRecoveryRequired
 	}
 	var baseline *Baseline
-	if len(state.Baseline) != 0 {
+	if _, paired := client.codec.(CheckpointCodec); paired {
+		appliedJournal, ok := journal.(AppliedJournal)
+		if !ok {
+			return nil, ErrInvalidConfig
+		}
+		if request.AppliedRevision != state.Revision {
+			return nil, syncjournal.ErrConflict
+		}
+		applied, err := client.openAppliedState(ctx, passphrase, appliedJournal.Profile(), state)
+		if err != nil {
+			return nil, err
+		}
+		baseline = applied.Baseline
+		clear(applied.Checkpoint)
+	} else if len(state.Checkpoint) != 0 {
+		return nil, ErrInvalidCheckpoint
+	} else if len(state.Baseline) != 0 {
 		plain, err := client.cipher.Open(ctx, passphrase, state.Baseline)
 		if err != nil {
 			return nil, err
@@ -139,6 +157,7 @@ func journalError(err error) error {
 	for _, category := range []error{
 		context.Canceled, context.DeadlineExceeded, syncjournal.ErrInvalidState, syncjournal.ErrClosed,
 		syncjournal.ErrConflict, syncjournal.ErrPending, syncjournal.ErrNotConfirmed, syncjournal.ErrIO,
+		syncjournal.ErrCheckpointRequired,
 	} {
 		if errors.Is(err, category) {
 			return category

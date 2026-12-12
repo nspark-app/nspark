@@ -128,6 +128,20 @@ func (codec *SyncConfigurationCodec) InventoryCheckpoint(
 	return syncinventory.NewCheckpoint(configurationInventory(snapshot), records)
 }
 
+// ValidateCheckpoint 供同步流程认证后核对本机元数据；成功不代表实际安装或系统资源已应用。
+func (codec *SyncConfigurationCodec) ValidateCheckpoint(snapshot syncmerge.Snapshot, data []byte) error {
+	encoded, err := codec.Encode(snapshot)
+	clear(encoded)
+	if err != nil {
+		return err
+	}
+	checkpoint, err := syncinventory.DecodeCheckpoint(data)
+	if err != nil {
+		return err
+	}
+	return checkpoint.CheckBaseline(configurationInventory(snapshot))
+}
+
 // Values 和 Plugins 只提取验证后的展示或应用候选，不操作真实设置或安装目录。
 func (codec *SyncConfigurationCodec) Values(snapshot syncmerge.Snapshot) (map[string]string, error) {
 	data, err := codec.Encode(snapshot)

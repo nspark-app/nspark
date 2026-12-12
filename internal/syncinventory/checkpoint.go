@@ -73,28 +73,8 @@ func (checkpoint *Checkpoint) Capture(
 	records []catalog.Record,
 	baseline syncmerge.Snapshot,
 ) (syncmerge.Snapshot, error) {
-	if checkpoint == nil || checkpoint.intent == nil || checkpoint.observed == nil || checkpoint.transactions == nil {
-		return nil, ErrInvalidCheckpoint
-	}
-	codec, err := inventoryCodec()
-	if err != nil || Validate(baseline) != nil {
-		return nil, ErrInvalidCheckpoint
-	}
-	baseData, err := codec.Encode(baseline)
-	if err != nil {
-		return nil, ErrInvalidCheckpoint
-	}
-	intentData, err := codec.Encode(checkpoint.intent)
-	if err != nil {
-		return nil, ErrInvalidCheckpoint
-	}
-	canonicalBase := jsontext.Value(baseData)
-	canonicalIntent := jsontext.Value(intentData)
-	if err := canonicalIntent.Canonicalize(); err != nil {
-		return nil, ErrInvalidCheckpoint
-	}
-	if err := canonicalBase.Canonicalize(); err != nil || !bytes.Equal(canonicalBase, canonicalIntent) {
-		return nil, ErrCheckpointBase
+	if err := checkpoint.CheckBaseline(baseline); err != nil {
+		return nil, err
 	}
 	current, err := Capture(records, nil)
 	if err != nil {
@@ -131,6 +111,34 @@ func (checkpoint *Checkpoint) Capture(
 		return nil, err
 	}
 	return result, nil
+}
+
+// CheckBaseline 核对已接受的意图，不把读取失败、缺失或过期检查点当成初始状态。
+func (checkpoint *Checkpoint) CheckBaseline(baseline syncmerge.Snapshot) error {
+	if checkpoint == nil || checkpoint.intent == nil || checkpoint.observed == nil || checkpoint.transactions == nil {
+		return ErrInvalidCheckpoint
+	}
+	codec, err := inventoryCodec()
+	if err != nil || Validate(baseline) != nil {
+		return ErrInvalidCheckpoint
+	}
+	baseData, err := codec.Encode(baseline)
+	if err != nil {
+		return ErrInvalidCheckpoint
+	}
+	intentData, err := codec.Encode(checkpoint.intent)
+	if err != nil {
+		return ErrInvalidCheckpoint
+	}
+	canonicalBase := jsontext.Value(baseData)
+	canonicalIntent := jsontext.Value(intentData)
+	if err := canonicalIntent.Canonicalize(); err != nil {
+		return ErrInvalidCheckpoint
+	}
+	if err := canonicalBase.Canonicalize(); err != nil || !bytes.Equal(canonicalBase, canonicalIntent) {
+		return ErrCheckpointBase
+	}
+	return nil
 }
 
 type checkpointDocument struct {

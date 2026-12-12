@@ -18,7 +18,7 @@ import (
 const (
 	stateFilename = "state.json"
 	lockFilename  = "owner.lock"
-	maxStateBytes = 3*syncproto.MaxSealedBytes + 16<<10
+	maxStateBytes = 4*syncproto.MaxSealedBytes + 16<<10
 	format        = "nspark.sync.local"
 )
 
@@ -30,6 +30,7 @@ var (
 	ErrConflict            = errors.New("syncjournal: state revision changed")
 	ErrPending             = errors.New("syncjournal: recovery is pending")
 	ErrNotConfirmed        = errors.New("syncjournal: remote write not confirmed")
+	ErrCheckpointRequired  = errors.New("syncjournal: paired application checkpoint required")
 	ErrIO                  = errors.New("syncjournal: storage operation failed")
 	ErrUnsupportedPlatform = errors.New("syncjournal: unsupported platform")
 )
@@ -45,15 +46,18 @@ type Pending struct {
 }
 
 // State 的 Revision 是本地并发比较标识；空值只表示尚未建立记录。
-// Baseline 只有在本地应用及保存成功、调用 Complete 后才更新。
+// Baseline 只有在本地应用及保存成功、调用 Complete 或 CompleteWithCheckpoint 后才更新。
+// Checkpoint 是与 Baseline 配套的本机应用元数据密文，不上传；领域关联由上层认证。
 type State struct {
-	Revision string         `json:"revision"`
-	Baseline jsontext.Value `json:"baseline"`
-	Pending  *Pending       `json:"pending"`
+	Revision   string         `json:"revision"`
+	Baseline   jsontext.Value `json:"baseline"`
+	Checkpoint jsontext.Value `json:"checkpoint,omitzero"`
+	Pending    *Pending       `json:"pending"`
 }
 
 func (state State) Clone() State {
 	state.Baseline = state.Baseline.Clone()
+	state.Checkpoint = state.Checkpoint.Clone()
 	if state.Pending != nil {
 		copy := *state.Pending
 		copy.Before = copy.Before.Clone()
@@ -107,6 +111,7 @@ var stateSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
 					"revision": identifier(), "baseline": {Types: []string{"object", "null"}},
+					"checkpoint": {Type: "object"},
 					"pending": {
 						AnyOf: []*jsonschema.Schema{{Type: "null"}, pending},
 					},
@@ -149,8 +154,13 @@ func decodeState(profile string, data []byte) (State, error) {
 	if string(state.Baseline) == "null" {
 		state.Baseline = nil
 	}
+	if len(state.Checkpoint) != 0 && len(state.Baseline) == 0 {
+		return State{}, ErrInvalidState
+	}
 	var reference syncproto.Envelope
-	for _, value := range []jsontext.Value{state.Baseline, pendingBefore(state.Pending), pendingCandidate(state.Pending)} {
+	for _, value := range []jsontext.Value{
+		state.Baseline, state.Checkpoint, pendingBefore(state.Pending), pendingCandidate(state.Pending),
+	} {
 		if value == nil {
 			continue
 		}

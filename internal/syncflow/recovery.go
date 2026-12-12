@@ -74,7 +74,22 @@ func (client *Client) InspectRecovery(
 	if before.Generation != candidate.Generation {
 		return RecoveryReport{}, ErrGenerationChanged
 	}
-	if len(state.Baseline) != 0 {
+	if _, paired := client.codec.(CheckpointCodec); paired {
+		journal, ok := request.Journal.(AppliedJournal)
+		if !ok {
+			return RecoveryReport{}, ErrInvalidConfig
+		}
+		applied, err := client.openAppliedState(ctx, passphrase, journal.Profile(), state)
+		if err != nil {
+			return RecoveryReport{}, err
+		}
+		clear(applied.Checkpoint)
+		if applied.Baseline != nil && applied.Baseline.Generation != candidate.Generation {
+			return RecoveryReport{}, ErrGenerationChanged
+		}
+	} else if len(state.Checkpoint) != 0 {
+		return RecoveryReport{}, ErrInvalidCheckpoint
+	} else if len(state.Baseline) != 0 {
 		baseline, err := client.openSnapshot(ctx, passphrase, state.Baseline)
 		if err != nil {
 			return RecoveryReport{}, err

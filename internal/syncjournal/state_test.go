@@ -46,6 +46,9 @@ func TestStateRoundTrip(test *testing.T) {
 		{name: "empty", state: State{Revision: testRevision}},
 		{name: "pending", state: State{Revision: testRevision, Pending: &pending}},
 		{name: "baseline", state: State{Revision: testRevision, Baseline: testEnvelope(test, "generation-1")}},
+		{name: "paired baseline", state: State{
+			Revision: testRevision, Baseline: testEnvelope(test, "generation-1"), Checkpoint: testEnvelope(test, "generation-1"),
+		}},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
 			data, err := encodeState(testProfile, testCase.state)
@@ -62,10 +65,11 @@ func TestStateRoundTrip(test *testing.T) {
 
 func TestStateCloneOwnsEnvelopes(test *testing.T) {
 	pending := testPending(test)
-	state := State{Revision: testRevision, Baseline: pending.Before.Clone(), Pending: &pending}
+	state := State{Revision: testRevision, Baseline: pending.Before.Clone(), Checkpoint: pending.Before.Clone(), Pending: &pending}
 	want := state.Clone()
 	cloned := state.Clone()
 	clear(cloned.Baseline)
+	clear(cloned.Checkpoint)
 	clear(cloned.Pending.Before)
 	clear(cloned.Pending.Candidate)
 	cloned.Pending.ConfirmedVersion = "changed"
@@ -92,6 +96,23 @@ func TestStateRejectsInvalidFields(test *testing.T) {
 		{name: "plaintext", mutate: func(value *document) { value.State.Pending.Candidate = []byte(`{"theme":"dark"}`) }},
 		{name: "empty envelope", mutate: func(value *document) { value.State.Pending.Candidate = []byte(`{}`) }},
 		{name: "array baseline", mutate: func(value *document) { value.State.Baseline = []byte(`[]`) }},
+		{name: "orphan checkpoint", mutate: func(value *document) { value.State.Checkpoint = testEnvelope(test, "generation-1") }},
+		{name: "plaintext checkpoint", mutate: func(value *document) {
+			value.State.Baseline = value.State.Pending.Before.Clone()
+			value.State.Checkpoint = []byte(`{"name":"private"}`)
+		}},
+		{name: "empty checkpoint object", mutate: func(value *document) {
+			value.State.Baseline = value.State.Pending.Before.Clone()
+			value.State.Checkpoint = []byte(`{}`)
+		}},
+		{name: "checkpoint generation mismatch", mutate: func(value *document) {
+			value.State.Baseline = value.State.Pending.Before.Clone()
+			value.State.Checkpoint = testEnvelope(test, "other")
+		}},
+		{name: "checkpoint schema mismatch", mutate: func(value *document) {
+			value.State.Baseline = value.State.Pending.Before.Clone()
+			value.State.Checkpoint = bytes.ReplaceAll(value.State.Pending.Before, []byte(`"schemaVersion":2`), []byte(`"schemaVersion":3`))
+		}},
 		{name: "different generation", mutate: func(value *document) {
 			value.State.Pending.Candidate = testEnvelope(test, "other")
 		}},

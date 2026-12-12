@@ -222,19 +222,29 @@ func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wa
 	if err := json.Unmarshal(data, &releases); err != nil {
 		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: parse releases: %w", errThirdPartyRequest, err)
 	}
+	var (
+		latestRelease githubRelease
+		latestAsset   releaseAsset
+		latestAt      time.Time
+		found         bool
+	)
 	for _, release := range releases {
-		if release.Draft || release.Prerelease || release.PublishedAt == "" || !isStrictVersion(strings.TrimPrefix(release.TagName, "v")) {
+		publishedAt, err := parseTimestamp(release.PublishedAt)
+		if err != nil || release.Draft || release.Prerelease || !isStrictVersion(strings.TrimPrefix(release.TagName, "v")) {
 			continue
 		}
 		for _, asset := range release.Assets {
 			if (wantedAsset == "" && strings.HasSuffix(asset.Name, ".nspp")) || asset.Name == wantedAsset {
 				if err := validateAssetName(asset.Name); err == nil {
-					return release, asset, true, nil
+					if !found || publishedAt.After(latestAt) {
+						latestRelease, latestAsset, latestAt, found = release, asset, publishedAt, true
+					}
+					break
 				}
 			}
 		}
 	}
-	return githubRelease{}, releaseAsset{}, false, nil
+	return latestRelease, latestAsset, found, nil
 }
 
 func thirdPartyRequestFailure(status int) bool {

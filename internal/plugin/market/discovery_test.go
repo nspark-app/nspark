@@ -127,6 +127,43 @@ func TestDiscoverThirdPartySkipsDraftPrereleaseAndInvalidAssets(t *testing.T) {
 	}
 }
 
+func TestDiscoverThirdPartySelectsLatestPublishedRelease(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/search":
+			writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+		case "/community/example/HEAD/README.md":
+			fmt.Fprint(writer, "```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"dev.community.example\",\"name\":\"社区插件\"}\n```\n")
+		case "/repos/community/example/releases":
+			writer.Write([]byte(`[
+				{"tag_name":"v2.0.0","published_at":"2026-12-09T00:00:00Z","assets":[{"name":"older.nspp"}]},
+				{"tag_name":"v1.5.0","published_at":"2026-12-10T00:00:00Z","assets":[{"name":"newer.nspp"}]},
+				{"tag_name":"v3.0.0","published_at":"invalid","assets":[{"name":"invalid.nspp"}]}
+			]`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	client := &Client{
+		ThirdPartySearchURL:  server.URL + "/search",
+		ThirdPartyRawBaseURL: server.URL,
+		GitHubAPIBaseURL:     server.URL,
+	}
+	snapshot, err := client.DiscoverThirdParty(t.Context())
+	if err != nil {
+		t.Fatalf("DiscoverThirdParty() error = %v", err)
+	}
+	if len(snapshot.Plugins) != 1 {
+		t.Fatalf("plugins = %+v, want one discovered plugin", snapshot.Plugins)
+	}
+	entry := snapshot.Plugins[0]
+	if entry.Version != "1.5.0" || entry.Release.Asset != "newer.nspp" {
+		t.Fatalf("selected release = %s/%s, want latest published release 1.5.0/newer.nspp", entry.Version, entry.Release.Asset)
+	}
+}
+
 func TestDiscoverThirdPartyPreservesCacheOnRepositoryRequestFailure(t *testing.T) {
 	cache, want := thirdPartyCacheFixture(t)
 	readme := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件","releaseAsset":"community.nspp"}`

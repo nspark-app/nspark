@@ -128,7 +128,7 @@ mainPush: true 时参与动态搜索：
 静态列表不展示，宿主按输入异步查询隐藏会话。
 
 可选数组 capabilities 声明插件需要的宿主能力：plugin.storage 使用按插件 ID
-隔离的持久化分区；network 允许 fetch 访问网络；system.openURL 允许用系统默认
+隔离、同插件实例共享的持久化 KV Host API；network 允许 fetch 访问网络；system.openURL 允许用系统默认
 处理程序打开 http、https 和 mailto 链接；filesystem.read 与 filesystem.write
 分别允许按绝对路径读取或原子写入普通文件。文件 API 单次最多 32 MiB，每个会话
 最多 4 项并发操作；window.create/manage 允许宿主创建并管理插件子窗口；process.launch
@@ -161,6 +161,21 @@ nspark-dev check 与 test-install 默认不声明任何能力；清单新增能�
 pack 固定使用本轮支持的 Host API 1 与 NSGo 0.5.0。
 需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被
 pack 自动收集。
+
+## 持久化插件数据（plugin.storage）
+
+只有在 manifest 的 capabilities 声明 plugin.storage 且用户授权后，插件才能调用存储方法。
+数据按插件 ID 隔离，同一插件的多个实例共享；NSGo 自带的 Storage 在插件运行时禁用。
+调用使用 nsgo 的 host.call，下面是读取和写入字符串键值的示例：
+
+    const item = await host.call("plugin.storage.getItem", { version: 1, key: "theme" })
+    if (!item.found) {
+      await host.call("plugin.storage.setItem", { version: 1, key: "theme", value: "dark" })
+    }
+
+getItem 返回 { version, found, value }；键不存在时 found 为 false。setItem、removeItem
+和 clear 返回 { version }；keys 返回按 UTF-8 字节序排序的 { version, keys }。
+clear 只清空该插件的 KV，不影响其他插件或该插件的其他持久化数据。写入成功返回时已提交到本地存储。
 
 ## 标题栏搜索（宿主 v1 UI 桥）
 

@@ -673,6 +673,37 @@ func (s *Store) PluginStorage(id string) (*pluginstorage.Plugin, error) {
 	return s.storage.Plugin(id)
 }
 
+// PrepareDataMigration 为当前插件创建受安装事务约束的数据临时代次。
+//
+// expectedTransactionID 必须与 Store 当前快照一致；数据 Registry 会在返回前
+// 等待已有写入结束并持有该插件的写入屏障。调用方必须在迁移完成、回滚或恢复
+// 证据交接后关闭返回对象，不得把它用于其它插件或其它 Store。
+func (s *Store) PrepareDataMigration(ctx context.Context, id, expectedTransactionID string) (*pluginstorage.DataMigration, error) {
+	if s == nil || s.storage == nil {
+		return nil, ErrStoreClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer release()
+	if err := s.checkWritable(); err != nil {
+		return nil, err
+	}
+	if expectedTransactionID == "" {
+		return nil, ErrTransactionConflict
+	}
+	record, ok := s.Lookup(id)
+	if !ok || record.TransactionID != expectedTransactionID {
+		return nil, ErrTransactionConflict
+	}
+
+	return s.storage.PrepareMigration(ctx, id)
+}
+
 // Close 释放写入锁并关闭安装根句柄。
 //
 // 已提交或仍由调用方持有的 Prepared 不会被删除；重复调用返回 nil。Close

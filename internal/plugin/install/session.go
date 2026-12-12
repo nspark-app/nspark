@@ -8,6 +8,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 var (
@@ -69,7 +70,9 @@ type Session struct {
 	// closing 表示 Close 已经开始；即使清理失败也不允许再 Confirm。
 	closing bool
 	// closed 表示 Close 已成功完成。
-	closed     bool
+	closed bool
+	// migration 是本会话创建的数据代次；关闭会话时必须一并释放写入屏障。
+	migration  *pluginstorage.DataMigration
 	result     CommitResult
 	confirmErr error
 }
@@ -160,6 +163,73 @@ func (s *Session) Preview() Preview {
 	return s.preview.Clone()
 }
 
+// ReadCandidateBundle 让受控迁移运行时读取当前会话独占的候选包。
+// 它不把候选内容登记为已安装版本；调用方仍须通过 Confirm 或
+// ConfirmWithDataMigration 完成安装提交。
+func (s *Session) ReadCandidateBundle(ctx context.Context, policy BundlePolicy) (CandidateBundle, error) {
+	if s == nil {
+		return CandidateBundle{}, ErrSessionClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.acquire(ctx); err != nil {
+		return CandidateBundle{}, err
+	}
+	defer s.release()
+	s.mu.Lock()
+	prepared := s.prepared
+	closed := s.closed || s.closing
+	s.mu.Unlock()
+	if closed || prepared == nil {
+		return CandidateBundle{}, ErrSessionClosed
+	}
+
+	return prepared.ReadCandidateBundle(ctx, policy)
+}
+
+// PrepareDataMigration 为预览中的更新创建并绑定数据临时代次。
+// 首次安装、schema 未升级或当前记录已变化时拒绝创建迁移对象。
+func (s *Session) PrepareDataMigration(ctx context.Context) (*pluginstorage.DataMigration, error) {
+	if s == nil {
+		return nil, ErrSessionClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := s.acquire(ctx); err != nil {
+		return nil, err
+	}
+	defer s.release()
+	s.mu.Lock()
+	if s.closed || s.closing || s.migration != nil || s.preview.Current == nil {
+		s.mu.Unlock()
+		return nil, ErrDataMigrationUnavailable
+	}
+	preview := s.preview.Clone()
+	s.mu.Unlock()
+	plan, err := manifest.PlanMigration(preview.Current.Manifest, preview.Manifest)
+	if err != nil {
+		return nil, err
+	}
+	if !plan.Required {
+		return nil, ErrDataMigrationUnavailable
+	}
+	migration, err := s.store.PrepareDataMigration(ctx, preview.Manifest.ID, preview.Current.TransactionID)
+	if err != nil {
+		return nil, err
+	}
+	s.mu.Lock()
+	if s.closed || s.closing || s.migration != nil {
+		s.mu.Unlock()
+		return migration, ErrSessionClosed
+	}
+	s.migration = migration
+	s.mu.Unlock()
+
+	return migration, nil
+}
+
 // Confirm 使用预览时固定的 expected ID 提交本次 Prepared。
 //
 // 同一个会话最多执行一次实际提交：成功（包括 Committed=true 且收尾报错）
@@ -167,6 +237,26 @@ func (s *Session) Preview() Preview {
 // 原错误供 errors.Is/As 判断，不会再次调用 Store.Commit。等待生命周期令牌
 // 时可以被 ctx 取消；取消只结束本次等待，不影响其他正在执行的确认。
 func (s *Session) Confirm(ctx context.Context) (CommitResult, error) {
+	return s.confirm(ctx, nil)
+}
+
+// ConfirmWithDataMigration 提交候选代码与已绑定的数据代次。
+// migration 必须由 PrepareDataMigration 返回；调用方不得交给另一个会话。
+func (s *Session) ConfirmWithDataMigration(ctx context.Context, migration *pluginstorage.DataMigration) (CommitResult, error) {
+	if s == nil {
+		return CommitResult{}, ErrSessionClosed
+	}
+	s.mu.Lock()
+	owned := s.migration == migration && migration != nil
+	s.mu.Unlock()
+	if !owned {
+		return CommitResult{}, ErrDataMigrationUnavailable
+	}
+
+	return s.confirm(ctx, migration)
+}
+
+func (s *Session) confirm(ctx context.Context, migration *pluginstorage.DataMigration) (CommitResult, error) {
 	if s == nil {
 		return CommitResult{}, ErrSessionClosed
 	}
@@ -192,6 +282,10 @@ func (s *Session) Confirm(ctx context.Context) (CommitResult, error) {
 		s.mu.Unlock()
 
 		return CommitResult{}, ErrSessionClosed
+	case migration == nil && s.migration != nil:
+		s.mu.Unlock()
+
+		return CommitResult{}, ErrDataMigrationUnavailable
 	case s.confirmed:
 		result := s.result
 		result.Record = result.Record.Clone()
@@ -215,9 +309,18 @@ func (s *Session) Confirm(ctx context.Context) (CommitResult, error) {
 	s.attempted = true
 	s.mu.Unlock()
 
-	result, err := s.store.Commit(ctx, prepared, expected)
+	var result CommitResult
+	var err error
+	if migration == nil {
+		result, err = s.store.Commit(ctx, prepared, expected)
+	} else {
+		result, err = s.store.CommitWithDataMigration(ctx, prepared, expected, migration)
+	}
 
 	s.mu.Lock()
+	if migration != nil && result.Committed {
+		s.migration = nil
+	}
 	s.confirmErr = err
 	if result.Committed {
 		s.confirmed = true
@@ -253,7 +356,14 @@ func (s *Session) Close() error {
 	}
 	s.closing = true
 	prepared := s.prepared
+	migration := s.migration
 	s.mu.Unlock()
+
+	if migration != nil {
+		if err := migration.Close(); err != nil {
+			return err
+		}
+	}
 
 	if prepared != nil {
 		if err := prepared.Close(); err != nil {

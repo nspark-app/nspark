@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 // requireStorePlatform 在非 Windows 平台明确跳过依赖 Store 的会话测试。
@@ -284,6 +285,114 @@ func TestSessionUpdatePreservesOldVersion(t *testing.T) {
 	oldBundle := filepath.Join(versionDir(root, first.Record), "bundle.js")
 	if data, err := os.ReadFile(oldBundle); err != nil || string(data) != "console.log('1.0.0');" {
 		t.Fatalf("old bundle = %q, %v", data, err)
+	}
+}
+
+func TestSessionDataMigrationBindsCandidateAndCommit(t *testing.T) {
+	t.Parallel()
+	requireStorePlatform(t)
+
+	root := t.TempDir()
+	store, previous := openMigrationTestStore(t, root)
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() = %v", err)
+		}
+	})
+	plugin, err := store.PluginStorage(storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "value", "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	packagePath := filepath.Join(t.TempDir(), "migration.nspp")
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
+	if err := os.WriteFile(packagePath, buildZip(t,
+		storePackageEntries(t, storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := PrepareSession(t.Context(), store, packagePath, policy)
+	if err != nil {
+		t.Fatalf("PrepareSession() error = %v", err)
+	}
+	t.Cleanup(func() {
+		if err := session.Close(); err != nil {
+			t.Errorf("Session.Close() = %v", err)
+		}
+	})
+
+	candidate, err := session.ReadCandidateBundle(t.Context(), BundlePolicy{
+		ManifestBytes: policy.ManifestBytes,
+		BundleBytes:   policy.Limits.FileBytes,
+		Host:          policy.Host,
+	})
+	if err != nil || candidate.Manifest.DataSchemaVersion != 2 || candidate.Source == "" {
+		t.Fatalf("ReadCandidateBundle() = %+v, %v", candidate, err)
+	}
+	migration, err := session.PrepareDataMigration(t.Context())
+	if err != nil {
+		t.Fatalf("PrepareDataMigration() error = %v", err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := session.Confirm(t.Context()); !errors.Is(err, ErrDataMigrationUnavailable) {
+		t.Fatalf("plain Confirm() error = %v, want ErrDataMigrationUnavailable", err)
+	}
+	result, err := session.ConfirmWithDataMigration(t.Context(), migration)
+	if err != nil || !result.Committed || result.Record.TransactionID == previous.TransactionID {
+		t.Fatalf("ConfirmWithDataMigration() = %+v, %v", result, err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "value"); err != nil || !found || got != "new" {
+		t.Fatalf("committed data = (%q, %v, %v)", got, found, err)
+	}
+}
+
+func TestSessionDataMigrationCloseRollsBackTemporaryGeneration(t *testing.T) {
+	t.Parallel()
+	requireStorePlatform(t)
+
+	root := t.TempDir()
+	store, _ := openMigrationTestStore(t, root)
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() = %v", err)
+		}
+	})
+	packagePath := filepath.Join(t.TempDir(), "migration-close.nspp")
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
+	if err := os.WriteFile(packagePath, buildZip(t,
+		storePackageEntries(t, storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := PrepareSession(t.Context(), store, packagePath, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migration, err := session.PrepareDataMigration(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "temporary"); err != nil {
+		t.Fatal(err)
+	}
+	if err := session.Close(); err != nil {
+		t.Fatalf("Session.Close() = %v", err)
+	}
+	if _, found, err := migrated.GetItem(t.Context(), "value"); !errors.Is(err, pluginstorage.ErrClosed) || found {
+		t.Fatalf("closed migration plugin = (%v, %v), want closed", found, err)
 	}
 }
 

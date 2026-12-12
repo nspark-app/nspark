@@ -27,6 +27,7 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nsgo", "ui.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "title-search.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "dynamic-search.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "entry.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "filesystem.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "window.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "process.d.ts"),
@@ -144,6 +145,31 @@ func TestSyncWritesDynamicSearchDTO(t *testing.T) {
 		}
 	}
 	for _, forbidden := range []string{"export declare", "declare module", "function(", "host.call("} {
+		if strings.Contains(string(data), forbidden) {
+			t.Errorf("declarations promise runtime code: %q", forbidden)
+		}
+	}
+}
+
+func TestSyncWritesEntryDTO(t *testing.T) {
+	dir := t.TempDir()
+	if _, err := Sync(dir); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, ".nsgo", "types", "nspark", "entry.d.ts")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"plugin.entry"`, `"plugin.entry.update"`, "version: 1", "PluginEntryInfo",
+		"PluginEntryUpdate", "EntryDynamicSelection", "加载期间重复重入只发送最新载荷",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("entry declarations missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"export declare", "declare module", "host.call("} {
 		if strings.Contains(string(data), forbidden) {
 			t.Errorf("declarations promise runtime code: %q", forbidden)
 		}

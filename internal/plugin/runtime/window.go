@@ -4,7 +4,6 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
-	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -192,6 +191,7 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		windowScope.Cleanup(func() { b.unregisterHandle(current) })
 		windowScope.Cleanup(func() {
 			if b.session != nil {
+				b.session.detachEntryHost(childHost)
 				b.session.detachFilesystemHost(childHost)
 				b.session.detachProcessHost(childHost)
 			}
@@ -436,7 +436,7 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	s.mu.Lock()
 	granted := slices.Clone(s.capabilities)
 	storageEnabled := s.storageEnabled
-	entryCode, entryParams, entryInput := s.entryCode, maps.Clone(s.entryParams), s.entryInput
+	entry := s.entry
 	identity := s.identity
 	filesystem := s.filesystem
 	windows := s.windows
@@ -462,11 +462,8 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 		processes.attach(host)
 		methods = append(methods, processes.methods()...)
 	}
-	if entryCode != "" || entryInput != nil {
-		host.Handle(EntryInfoMethod, func(call *core.HostCall) {
-			call.Resolve(entryInfo{Code: entryCode, Params: entryParams, Input: inputJSON(entryInput)})
-		})
-		methods = append(methods, EntryInfoMethod)
+	if entry != nil && entry.addHost(host) == nil {
+		methods = append(methods, entry.methods()...)
 	}
 	capabilities := &pkg.Capabilities{Host: methods, Network: services.Network, OpenURL: services.OpenURL}
 	grant := &pkg.Capabilities{Host: slices.Clone(methods), Network: services.Network, OpenURL: services.OpenURL}

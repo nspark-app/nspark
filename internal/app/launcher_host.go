@@ -345,44 +345,43 @@ func (h *launcherHost) showSettings() {
 
 // openPlugin 在当前启动器内打开已安装插件；没有启动器时先创建一个。
 func (h *launcherHost) openPlugin(id string) error {
-	// 先确保当前启动器存在：查记录的回调可能依赖当前窗口，而且单例判断
-	// 需要把它排除在“已有实例”之外。
 	inst := h.ensure()
 	if record, ok := h.lookup(id); ok && record.Manifest.Singleton {
-		if h.focusRunning(id, inst) {
-			return nil
+		entry := search.Entry{ID: "plugin:" + id, Kind: search.Plugin}
+		if reused, err := h.focusRunning(id, entry); reused {
+			return err
 		}
 	}
 	return h.openInto(inst, search.Entry{ID: "plugin:" + id, Kind: search.Plugin})
 }
 
-// openPluginEntry 打开插件入口；清单声明 singleton 时优先聚焦已有加载/运行实例。
-// 默认多实例不变：只有显式单例插件才复用，且当前仅聚焦，不重建会话。
+// openPluginEntry 打开插件入口；清单声明 singleton 时更新并聚焦已有实例。
 func (h *launcherHost) openPluginEntry(entry search.Entry) error {
 	id, _ := splitPluginEntryID(entry.ID)
-	if entry.Singleton && id != "" && id != entry.ID {
-		inst := h.ensure()
-		if h.focusRunning(id, inst) {
-			return nil
+	if record, ok := h.lookup(id); ok && record.Manifest.Singleton {
+		if reused, err := h.focusRunning(id, entry); reused {
+			return err
 		}
-		return h.openInto(inst, entry)
 	}
 	return h.openInto(h.ensure(), entry)
 }
 
-// focusRunning 聚焦除 exclude 外正在加载/运行指定插件的实例。
+// focusRunning 更新并聚焦正在加载/运行指定插件的实例。
 // 返回 false 表示没有可复用实例，调用方继续正常打开。
-func (h *launcherHost) focusRunning(id string, exclude *launcherInstance) bool {
+func (h *launcherHost) focusRunning(id string, entry search.Entry) (bool, error) {
 	for _, inst := range h.live {
-		if inst == exclude || inst.runner == nil || !inst.runner.RunsPlugin(id) {
+		if inst.runner == nil || !inst.runner.RunsPlugin(id) {
 			continue
 		}
 		if inst.panel != nil {
 			inst.panel.Focus()
 		}
-		return true
+		if err := inst.runner.UpdateEntry(entry); err != nil {
+			return true, err
+		}
+		return true, nil
 	}
-	return false
+	return false, nil
 }
 
 // openInto 在指定启动器内打开入口，并在窗口隐藏时聚焦。

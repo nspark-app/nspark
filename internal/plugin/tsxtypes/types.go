@@ -107,6 +107,31 @@ export interface EntryDynamicSelection {
 }
 `
 
+// EntryDeclarations 描述 plugin.entry 与单例重入事件的 raw Host 协议。
+const EntryDeclarations = `// NSpark 插件入口 v1，仅类型声明；调用与监听仍使用 nsgo 的 host。
+export type EntryMethod = "plugin.entry";
+export type EntryUpdateEventName = "plugin.entry.update";
+export interface EntryInputFile {
+  name: string;
+  path: string;
+  directory?: boolean;
+}
+export interface PluginEntryInput {
+  text?: string;
+  /** PNG 的标准 Base64。 */
+  image?: string;
+  files?: EntryInputFile[];
+  dynamic?: EntryDynamicSelection;
+}
+export interface PluginEntryInfo {
+  code: string;
+  params?: Record<string, string>;
+  input?: PluginEntryInput;
+}
+/** 显式 singleton 插件重入时发送；加载期间重复重入只发送最新载荷。 */
+export interface PluginEntryUpdate extends PluginEntryInfo { version: 1 }
+`
+
 // FilesystemDeclarations 只描述通用文件 Host API 的 raw DTO，不提供 JS 文件操作函数。
 const FilesystemDeclarations = `// NSpark 通用文件访问 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
 export type FilesystemMethod = "filesystem.read" | "filesystem.write";
@@ -215,6 +240,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "dynamic-search.d.ts"), []byte(DynamicSearchDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write dynamic search types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "entry.d.ts"), []byte(EntryDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write entry types: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "filesystem.d.ts"), []byte(FilesystemDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write filesystem types: %w", err)

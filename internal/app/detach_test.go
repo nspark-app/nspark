@@ -11,6 +11,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -704,11 +705,126 @@ func TestSingletonPluginFocusesExistingInstance(t *testing.T) {
 	}
 }
 
+// TestSingletonPluginEntryUpdatesRunningInstance 验证显式入口重入更新参数而不创建第二会话。
+func TestSingletonPluginEntryUpdatesRunningInstance(t *testing.T) {
+	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(id string) (catalog.Record, bool) {
+			if id != runnerTestID {
+				return catalog.Record{}, false
+			}
+			record := pluginSearchRecord(t, id, true)
+			record.Manifest.Singleton = true
+			record.Manifest.Entries = []manifest.Entry{
+				{Code: "clock", Params: map[string]string{"mode": "clock"}},
+				{Code: "countdown", Params: map[string]string{"mode": "countdown"}},
+			}
+			return record, true
+		}
+	})
+	session, _ := h.openPlugin(t, core.Text{TestID: "fake-plugin", Content: "单例正文"})
+
+	entry := search.Entry{
+		ID: "plugin:" + runnerTestID + "#countdown", Kind: search.Plugin,
+		Input: &search.Input{Text: "25 分钟"},
+	}
+	var openErr error
+	h.app.Post(func() { openErr = h.host.openPluginEntry(entry) })
+	h.app.Settle()
+	if openErr != nil {
+		t.Fatalf("openPluginEntry() error = %v", openErr)
+	}
+
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if len(session.entryUpdates) != 1 {
+		t.Fatalf("入口更新数 = %d，期望 1", len(session.entryUpdates))
+	}
+	update := session.entryUpdates[0]
+	if update.code != "countdown" || update.params["mode"] != "countdown" || update.input == nil || update.input.Text != "25 分钟" {
+		t.Fatalf("单例重入载荷 = %+v", update)
+	}
+	if len(windowSurfaces(h.app)) != 1 {
+		t.Fatal("单例重入创建了新窗口")
+	}
+	select {
+	case <-h.sessions:
+		t.Fatal("单例重入创建了新会话")
+	default:
+	}
+}
+
+// TestSingletonPluginEntryKeepsLatestLoadingUpdate 验证加载期多次重入只交付最新入口载荷。
+func TestSingletonPluginEntryKeepsLatestLoadingUpdate(t *testing.T) {
+	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(id string) (catalog.Record, bool) {
+			if id != runnerTestID {
+				return catalog.Record{}, false
+			}
+			record := pluginSearchRecord(t, id, true)
+			record.Manifest.Singleton = true
+			record.Manifest.Entries = []manifest.Entry{
+				{Code: "clock", Params: map[string]string{"mode": "clock"}},
+				{Code: "countdown", Params: map[string]string{"mode": "countdown"}},
+			}
+			return record, true
+		}
+	})
+	openEntry := func(code, text string) error {
+		result := make(chan error, 1)
+		h.app.Post(func() {
+			result <- h.host.openPluginEntry(search.Entry{
+				ID: "plugin:" + runnerTestID + "#" + code, Kind: search.Plugin,
+				Input: &search.Input{Text: text},
+			})
+		})
+		h.app.Settle()
+		select {
+		case err := <-result:
+			return err
+		case <-time.After(time.Second):
+			t.Fatal("openPluginEntry() did not run")
+			return nil
+		}
+	}
+	if err := openEntry("clock", "初始输入"); err != nil {
+		t.Fatalf("首次 openPluginEntry() error = %v", err)
+	}
+	if err := openEntry("countdown", "最新输入"); err != nil {
+		t.Fatalf("加载期重入 openPluginEntry() error = %v", err)
+	}
+
+	session := newFakePluginSessionNode(core.Text{TestID: "fake-plugin", Content: "单例正文"})
+	h.sessions <- session
+	windowSurfaces(h.app)[0].WaitFor("id:fake-plugin", 3*time.Second)
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	if len(session.entryUpdates) != 1 {
+		t.Fatalf("加载期交付的入口更新数 = %d，期望 1", len(session.entryUpdates))
+	}
+	update := session.entryUpdates[0]
+	if update.code != "countdown" || update.params["mode"] != "countdown" || update.input == nil || update.input.Text != "最新输入" {
+		t.Fatalf("加载期最新重入载荷 = %+v", update)
+	}
+	select {
+	case <-h.sessions:
+		t.Fatal("加载期单例重入创建了额外会话")
+	default:
+	}
+}
+
 // TestPluginEntryCodePassedToSession 验证搜索结果中的入口 code 通过打开链传到会话构造。
 func TestPluginEntryCodePassedToSession(t *testing.T) {
 	var got string
 	sessions := make(chan *fakePluginSession, 1)
 	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(id string) (catalog.Record, bool) {
+			if id != runnerTestID {
+				return catalog.Record{}, false
+			}
+			record := pluginSearchRecord(t, id, true)
+			record.Manifest.Entries = []manifest.Entry{{Code: "clock"}}
+			return record, true
+		}
 		host.app.pluginSessions = func(ctx context.Context, _, _ string) (pluginSession, error) {
 			got, _ = ctx.Value(entryCodeContextKey{}).(string)
 			select {

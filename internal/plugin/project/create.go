@@ -108,7 +108,8 @@ manifest.json 的 category 描述插件分类，是可选字符串，最多 32 �
 “未分类”。nspark-dev create 默认填写“其他工具”，可用 -category 指定或留空。
 
 可选字段 singleton: true 表示同一插件只保留一个运行实例；再次打开时聚焦已有
-实例，而不是创建新窗口。缺省为 false，保持默认多实例。
+实例，并通过 host.on("plugin.entry.update", handler) 收到最新的 { version, code,
+params, input }。加载期间重复重入只发送最新载荷。缺省为 false，保持默认多实例。
 
 可选数组 entries 在一个包内声明多个功能入口：每项包含包内唯一的 code、
 title，以及可选的 type、keywords 和 params。type 支持 text（默认）、img
@@ -120,7 +121,8 @@ minLength、maxLength）、over（任意文本，可用 exclude 排除）和 reg
 生成独立搜索结果，打开的是同一插件包。以具体入口打开时，插件可通过
 host.call("plugin.entry") 读取 { code, params, input }；input 在图片/文件
 匹配打开时包含 Base64 图片或文件列表，在 over/regex 匹配打开时包含命中的
-文本 text。整包入口不注入 Host。入口声明 mainPush: true 时参与动态搜索：
+文本 text。显式 singleton 插件也可在整包入口读取当前入口信息。入口声明
+mainPush: true 时参与动态搜索：
 静态列表不展示，宿主按输入异步查询隐藏会话。
 
 可选数组 capabilities 声明插件需要的宿主能力：plugin.storage 使用按插件 ID

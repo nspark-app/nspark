@@ -17,7 +17,14 @@ import (
 )
 
 const windowPluginSource = `import { mount, signal, Text, View, host } from "nsgo";
-export function Child(props) { return <Text testID="plugin-child-window">{props.label}</Text>; }
+export function Child(props) {
+  const entry = signal("ready");
+  host.on("plugin.entry.update", value => entry.set(JSON.stringify(value)));
+  return <View>
+    <Text testID="plugin-child-window">{props.label}</Text>
+    <Text testID="plugin-child-entry-update">{entry}</Text>
+  </View>;
+}
 const output = signal("waiting");
 async function createWindow() {
   try {
@@ -44,8 +51,15 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 	code := compileSessionSource(t, windowPluginSource)
 	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
 		record.Manifest.Capabilities = []string{capability.WindowCreateManage}
+		record.Manifest.Singleton = true
 	})
-	session := newFixtureSession(t, t.Context(), store, record)
+	options := sessionOptions()
+	options.EntryCode = "clock"
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		desktop.OpenWindow(cx, desktop.WindowOptions{Title: "NSpark 主测试窗口", Width: 480, Height: 320}, func(windowScope *core.Scope) core.Node {
 			node, err := session.Mount(windowScope)
@@ -84,6 +98,19 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 	child.WaitFor("id:plugin-child-window", 5*time.Second)
 	if got := child.Find("id:plugin-child-window").Text; got != "子窗口内容" {
 		t.Fatalf("child window text = %q", got)
+	}
+	if got := child.Find("id:plugin-child-entry-update").Text; got != "ready" {
+		t.Fatalf("child entry update initial state = %q", got)
+	}
+	if err := session.UpdateEntry("countdown", map[string]string{"mode": "compact"}, &EntryInput{Text: "25 分钟"}); err != nil {
+		t.Fatalf("UpdateEntry() error = %v", err)
+	}
+	child.WaitUntil(5*time.Second, func() bool {
+		return strings.Contains(child.Find("id:plugin-child-entry-update").Text, `"code":"countdown"`)
+	})
+	if got := child.Find("id:plugin-child-entry-update").Text; !strings.Contains(got, `"version":1`) ||
+		!strings.Contains(got, `"mode":"compact"`) || !strings.Contains(got, `"text":"25 分钟"`) {
+		t.Fatalf("child entry update event = %q", got)
 	}
 	if state := child.WindowState(); !state.Visible {
 		t.Fatalf("created child window is not visible: %+v", state)

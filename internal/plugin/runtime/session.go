@@ -152,17 +152,13 @@ type Session struct {
 	titleSearch *titleSearchBridge
 	// dynamicSearch 只用于 mainPush 隐藏会话；与 titleSearch 互斥。
 	dynamicSearch *dynamicSearchBridge
+	// entry 持有当前入口信息，并在单例重入时向插件发送更新事件。
+	entry *entryBridge
 	// storageEnabled 表示清单声明且用户授予了 plugin.storage；只有同时满足时
 	// 沙箱才开放按插件 ID 隔离的持久化分区。
 	storageEnabled bool
 	// capabilities 是清单声明与本次授予的交集；动态搜索会话不据此放行任何能力。
 	capabilities []string
-	// entryCode 非空时提供只读 plugin.entry Host 方法；其余 Host 能力仍不可达。
-	entryCode         string
-	entryParams       map[string]string
-	entryInput        *EntryInput
-	entryHost         *core.Host
-	entryCapabilities *pkg.Capabilities
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
 	filesystem *filesystemBridge
 	// windows 仅在普通会话具有 window.create/manage 能力时创建；动态搜索
@@ -191,6 +187,16 @@ func (s *Session) detachProcessHost(host *core.Host) {
 	processes := s.processes
 	s.mu.Unlock()
 	processes.detach(host)
+}
+
+func (s *Session) detachEntryHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	entry := s.entry
+	s.mu.Unlock()
+	entry.detachHost(host)
 }
 
 // New 在调用线程读取固定版本但不执行代码，磁盘 I/O 应在图线程外调用。
@@ -258,11 +264,9 @@ func New(
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
-	} else if options.EntryCode != "" || options.EntryInput != nil {
-		s.entryCode = options.EntryCode
-		s.entryParams = options.EntryParams
-		s.entryInput = options.EntryInput
-		s.entryHost, s.entryCapabilities = newEntryHost(options.EntryCode, options.EntryParams, options.EntryInput)
+	} else if bundle.Record.Manifest.Singleton || options.EntryCode != "" || options.EntryInput != nil {
+		s.entry = newEntryBridge(nil, options.EntryCode, options.EntryParams, options.EntryInput,
+			bundle.Record.Manifest.Singleton)
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -286,6 +290,22 @@ func (s *Session) State() State {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.state
+}
+
+// UpdateEntry 更新单例插件的当前入口，并向存活 TSX 会话发送版本化事件。
+func (s *Session) UpdateEntry(code string, params map[string]string, input *EntryInput) error {
+	if s == nil {
+		return ErrClosed
+	}
+	s.mu.Lock()
+	if s.state.Phase == PhaseClosing || s.state.Phase == PhaseClosed {
+		s.mu.Unlock()
+		return ErrClosed
+	}
+	bridge := s.entry
+	s.mu.Unlock()
+
+	return bridge.update(code, params, input)
 }
 
 // Done 在未挂载内容已丢弃，或图线程真正销毁正文及其运行时后关闭。
@@ -388,6 +408,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 	s.mu.Lock()
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
+	entry := s.entry
 	storageEnabled := s.storageEnabled
 	granted := slices.Clone(s.capabilities)
 	s.mu.Unlock()
@@ -420,10 +441,6 @@ func (s *Session) sandbox() tsx.Sandbox {
 		},
 	}
 	if bridge != nil {
-		// 多入口 code 与标题栏搜索共用本次会话的 Host；入口方法只读自身身份。
-		if s.entryCode != "" || s.entryInput != nil {
-			bridge.addEntryMethod(s.entryCode, s.entryParams, s.entryInput)
-		}
 		sandbox.Host = bridge.host
 		sandbox.Capabilities = bridge.capabilities()
 		sandbox.Grant = bridge.capabilities()
@@ -432,10 +449,10 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Host = dynamic.host
 		sandbox.Capabilities = capabilities
 		sandbox.Grant = capabilities
-	} else if s.entryHost != nil {
-		sandbox.Host = s.entryHost
-		sandbox.Capabilities = s.entryCapabilities
-		sandbox.Grant = s.entryCapabilities
+	} else if entry != nil {
+		sandbox.Host = entry.host
+		sandbox.Capabilities = entry.capabilities()
+		sandbox.Grant = entry.capabilities()
 	}
 	if dynamic == nil {
 		if s.filesystem != nil || s.windows != nil || s.processes != nil {
@@ -527,6 +544,7 @@ func (s *Session) requestClose(reason error) {
 	owner, view, bound, cancel := s.owner, s.view, s.isBound, s.cancel
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
+	entry := s.entry
 	filesystem := s.filesystem
 	windows := s.windows
 	processes := s.processes
@@ -536,6 +554,7 @@ func (s *Session) requestClose(reason error) {
 	if dynamic != nil {
 		dynamic.close()
 	}
+	entry.close()
 	filesystem.close()
 	windows.close()
 	processes.close()
@@ -589,16 +608,19 @@ func (s *Session) finish() {
 	s.owner, s.view, s.source, s.bundleSource = nil, nil, "", ""
 	stop, cancel, bridge := s.stop, s.cancel, s.titleSearch
 	dynamic := s.dynamicSearch
+	entry := s.entry
 	filesystem := s.filesystem
 	windows := s.windows
 	processes := s.processes
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.filesystem, s.windows, s.processes = nil, nil, nil, nil, nil, nil, nil, nil
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.filesystem, s.windows, s.processes =
+		nil, nil, nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
 	if dynamic != nil {
 		dynamic.close()
 	}
+	entry.close()
 	filesystem.close()
 	windows.close()
 	processes.close()

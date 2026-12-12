@@ -3,12 +3,16 @@
 package runtime
 
 import (
+	"encoding/json"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
 // entryPluginSource 读取只读入口 code 并输出，验证多入口打开参数可达插件。
@@ -72,4 +76,69 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 	plainApp.WaitUntil(5*time.Second, func() bool {
 		return strings.Contains(plainApp.Find("id:entry-result").Text, `"available":false`)
 	})
+}
+
+// TestSingletonPluginEntryUpdateReachesRunningTSX 验证更新事件及当前入口查询同步可见。
+func TestSingletonPluginEntryUpdateReachesRunningTSX(t *testing.T) {
+	code := compileSessionSource(t, `import { mount, signal, Text, host } from "nsgo";
+const state = signal("waiting");
+host.on("plugin.entry.update", async update => {
+  const info = await host.call("plugin.entry");
+  state.set(JSON.stringify({update, info}));
+});
+(async () => state.set("initial:" + JSON.stringify(await host.call("plugin.entry"))))();
+mount(() => <Text testID="entry-update-state">{state}</Text>);`)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Singleton = true
+	})
+	options := sessionOptions()
+	options.EntryCode = "clock"
+	options.EntryParams = map[string]string{"mode": "clock"}
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+
+	var search *titlesearch.Search
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		search = titlesearch.New(cx)
+		if err := session.BindTitleSearch(search); err != nil {
+			panic(err)
+		}
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return core.View{Children: []core.Node{search.Node(cx, titlesearch.NodeOptions{}), node}}
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return strings.Contains(app.Find("id:entry-update-state").Text, "initial:")
+	})
+	if err := session.UpdateEntry("countdown", map[string]string{"mode": "compact"}, &EntryInput{
+		Text: "25 分钟", ImagePNG: []byte{1, 2, 3},
+	}); err != nil {
+		t.Fatalf("UpdateEntry() error = %v", err)
+	}
+	app.WaitUntil(3*time.Second, func() bool {
+		text := app.Find("id:entry-update-state").Text
+		return strings.Contains(text, `"version":1`) && strings.Contains(text, `"code":"countdown"`) &&
+			strings.Contains(text, `"mode":"compact"`) && strings.Contains(text, `"text":"25 分钟"`) &&
+			strings.Contains(text, `"image":"AQID"`)
+	})
+	text := app.Find("id:entry-update-state").Text
+	var result struct {
+		Update entryUpdate `json:"update"`
+		Info   entryInfo   `json:"info"`
+	}
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		t.Fatalf("解析入口更新状态 %q: %v", text, err)
+	}
+	if result.Update.Version != EntryUpdateVersion || result.Update.Code != "countdown" ||
+		result.Update.Params["mode"] != "compact" || result.Update.Input == nil ||
+		result.Update.Input.Text != "25 分钟" || result.Update.Input.Image != "AQID" ||
+		result.Info.Code != "countdown" || result.Info.Params["mode"] != "compact" ||
+		result.Info.Input == nil || result.Info.Input.Text != "25 分钟" || result.Info.Input.Image != "AQID" {
+		t.Fatalf("事件载荷或 plugin.entry 当前值未更新：%+v", result)
+	}
 }

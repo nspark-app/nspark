@@ -61,6 +61,12 @@ func (s *Session) BindTitleSearch(search *titlesearch.Search) error {
 	if err != nil {
 		return err
 	}
+	if s.entry != nil {
+		if err := bridge.addEntryBridge(s.entry); err != nil {
+			bridge.close()
+			return err
+		}
+	}
 	s.titleSearch = bridge
 	return nil
 }
@@ -151,21 +157,23 @@ func newTitleSearchBridgeWithMethods(
 	return b, nil
 }
 
-// addEntryMethod 在标题栏搜索 Host 上增加只读入口方法，与搜索方法共用同一
-// 能力名单；只在本次会话以具体清单入口打开时调用一次。
-func (b *titleSearchBridge) addEntryMethod(code string, params map[string]string, input *EntryInput) {
-	if b == nil || code == "" {
-		return
+// addEntryBridge 把只读入口查询及可选的单例重入事件绑定到同一 Host。
+func (b *titleSearchBridge) addEntryBridge(entry *entryBridge) error {
+	if b == nil || entry == nil {
+		return nil
 	}
-	b.host.Handle(EntryInfoMethod, func(call *core.HostCall) {
-		call.Resolve(entryInfo{Code: code, Params: params, Input: inputJSON(input)})
-	})
+	if err := entry.attach(b.host); err != nil {
+		return err
+	}
 	if b.capabilityMethods == nil {
 		b.capabilityMethods = titleSearchMethods()
 	}
-	if !slices.Contains(b.capabilityMethods, EntryInfoMethod) {
-		b.capabilityMethods = append(b.capabilityMethods, EntryInfoMethod)
+	for _, method := range entry.methods() {
+		if !slices.Contains(b.capabilityMethods, method) {
+			b.capabilityMethods = append(b.capabilityMethods, method)
+		}
 	}
+	return nil
 }
 
 func titleSearchMethods() []string {

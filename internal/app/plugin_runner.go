@@ -132,6 +132,7 @@ type pluginRunner struct {
 	currentID   string
 	// currentEntry 记录本次打开的清单入口 code；入口参数与动态选择经 EntryInput 传递。
 	currentEntry string
+	pendingEntry *pluginEntryPayload
 	session      pluginSession
 	node         core.Node
 	// 搜索与插件正文归本次运行的稳定作用域，原地分离只重新放置标题栏。
@@ -281,35 +282,36 @@ func (r *pluginRunner) RunsPlugin(id string) bool {
 	}
 }
 
-// Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
-func (r *pluginRunner) Open(entry search.Entry) error {
-	if r == nil || r.open == nil || r.view == nil || r.view.Disposed() {
-		return errPluginNotRunnable
+type pluginEntryPayload struct {
+	code   string
+	params map[string]string
+	input  *pluginruntime.EntryInput
+}
+
+func pluginEntryData(record catalog.Record, entry search.Entry) (pluginEntryPayload, error) {
+	id, code := splitPluginEntryID(entry.ID)
+	if id != record.Manifest.ID {
+		return pluginEntryPayload{}, errPluginNotRunnable
 	}
-	id, entryCode := splitPluginEntryID(entry.ID)
-	if id == "" || id == entry.ID {
-		return errors.New("app: unknown plugin entry")
-	}
-	record, ok := r.lookup(id)
-	if !ok || !record.Enabled {
-		return errPluginNotRunnable
-	}
-	granted := record.Manifest.Capabilities
-	if r.grants != nil {
-		granted = r.grants(id, record.Manifest.Capabilities)
-	}
-	var entryParams map[string]string
-	for _, feature := range record.Manifest.Entries {
-		if feature.Code == entryCode {
-			entryParams = maps.Clone(feature.Params)
-			break
+	var params map[string]string
+	if code != "" {
+		found := false
+		for _, feature := range record.Manifest.Entries {
+			if feature.Code == code {
+				params = maps.Clone(feature.Params)
+				found = true
+				break
+			}
+		}
+		if !found {
+			return pluginEntryPayload{}, errPluginNotRunnable
 		}
 	}
-	var entryInput *pluginruntime.EntryInput
+	payload := pluginEntryPayload{code: code, params: params}
 	if entry.Input != nil {
 		files := make([]pluginruntime.EntryInputFile, len(entry.Input.Files))
-		for i, file := range entry.Input.Files {
-			files[i] = pluginruntime.EntryInputFile{Name: file.Name, Path: file.Path, Directory: file.Directory}
+		for index, file := range entry.Input.Files {
+			files[index] = pluginruntime.EntryInputFile{Name: file.Name, Path: file.Path, Directory: file.Directory}
 		}
 		var dynamic *pluginruntime.DynamicSelection
 		if selection := entry.Input.Dynamic; selection != nil {
@@ -318,10 +320,75 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 				Title: selection.Title, Subtitle: selection.Subtitle,
 			}
 		}
-		entryInput = &pluginruntime.EntryInput{
+		payload.input = &pluginruntime.EntryInput{
 			Text: entry.Input.Text, ImagePNG: slices.Clone(entry.Input.ImagePNG),
 			Files: files, Dynamic: dynamic,
 		}
+	}
+
+	return payload, nil
+}
+
+// UpdateEntry 把新的单例入口参数交给已有会话，不关闭或重建插件运行时。
+func (r *pluginRunner) UpdateEntry(entry search.Entry) error {
+	if r == nil {
+		return errPluginNotRunnable
+	}
+	id, _ := splitPluginEntryID(entry.ID)
+	if !r.RunsPlugin(id) {
+		return errPluginNotRunnable
+	}
+	record, ok := r.lookup(id)
+	if !ok || !record.Enabled || !record.Manifest.Singleton {
+		return errPluginNotRunnable
+	}
+	payload, err := pluginEntryData(record, entry)
+	if err != nil {
+		return err
+	}
+	if r.session == nil {
+		if r.phase.GetUntracked() != pluginPhaseLoading {
+			return pluginruntime.ErrEntryUpdateUnavailable
+		}
+		r.pendingEntry = &payload
+		r.currentEntry = payload.code
+
+		return nil
+	}
+	updater, ok := r.session.(interface {
+		UpdateEntry(string, map[string]string, *pluginruntime.EntryInput) error
+	})
+	if !ok {
+		return pluginruntime.ErrEntryUpdateUnavailable
+	}
+	if err := updater.UpdateEntry(payload.code, payload.params, payload.input); err != nil {
+		return err
+	}
+	r.currentEntry = payload.code
+
+	return nil
+}
+
+// Open 关闭现有会话并启动条目对应的固定版本；读取在后台完成，不阻塞图线程。
+func (r *pluginRunner) Open(entry search.Entry) error {
+	if r == nil || r.open == nil || r.view == nil || r.view.Disposed() {
+		return errPluginNotRunnable
+	}
+	id, _ := splitPluginEntryID(entry.ID)
+	if id == "" || id == entry.ID {
+		return errors.New("app: unknown plugin entry")
+	}
+	record, ok := r.lookup(id)
+	if !ok || !record.Enabled {
+		return errPluginNotRunnable
+	}
+	payload, err := pluginEntryData(record, entry)
+	if err != nil {
+		return err
+	}
+	granted := record.Manifest.Capabilities
+	if r.grants != nil {
+		granted = r.grants(id, record.Manifest.Capabilities)
 	}
 
 	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
@@ -332,16 +399,17 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			r.generation++
 			generation := r.generation
 			r.currentID = id
-			r.currentEntry = entryCode
+			r.currentEntry = payload.code
+			r.pendingEntry = nil
 			r.view.Run(func() {
 				r.searchOwner = r.view.Child()
 				r.titleSearch = titlesearch.New(r.searchOwner)
 			})
 			cancelCtx, cancel := context.WithCancel(r.cx.Context())
 			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
-			ctx = context.WithValue(ctx, entryCodeContextKey{}, entryCode)
-			ctx = context.WithValue(ctx, entryParamsContextKey{}, entryParams)
-			ctx = context.WithValue(ctx, entryInputContextKey{}, entryInput)
+			ctx = context.WithValue(ctx, entryCodeContextKey{}, payload.code)
+			ctx = context.WithValue(ctx, entryParamsContextKey{}, payload.params)
+			ctx = context.WithValue(ctx, entryInputContextKey{}, payload.input)
 			r.cancel = cancel
 			r.title.Set(record.Manifest.Name)
 			r.message.Set("")
@@ -402,6 +470,20 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 			r.fail(pluginMessageOpenFailed)
 			return
 		}
+	}
+	if r.pendingEntry != nil {
+		updater, ok := session.(interface {
+			UpdateEntry(string, map[string]string, *pluginruntime.EntryInput) error
+		})
+		if !ok || updater.UpdateEntry(r.pendingEntry.code, r.pendingEntry.params, r.pendingEntry.input) != nil {
+			r.pendingEntry = nil
+			session.Close()
+			r.invalidate()
+			r.phase.Set(pluginPhaseFailed)
+			r.fail(pluginMessageOpenFailed)
+			return
+		}
+		r.pendingEntry = nil
 	}
 	node, mountErr := session.Mount(r.searchOwner)
 	if mountErr != nil {
@@ -496,6 +578,7 @@ func (r *pluginRunner) Close() {
 func (r *pluginRunner) invalidate() {
 	r.generation++
 	r.currentID = ""
+	r.pendingEntry = nil
 	if r.openStop != nil {
 		r.openStop()
 		r.openStop = nil

@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"maps"
 	"strings"
 	"sync"
 	"testing"
@@ -21,11 +22,18 @@ const runnerTestID = "dev.fixture.runner"
 
 // fakePluginSession 只提供正文挂载与生命周期信号，不执行任何脚本。
 type fakePluginSession struct {
-	node core.Node
-	done chan struct{}
-	once sync.Once
-	mu   sync.Mutex
-	err  error
+	node         core.Node
+	done         chan struct{}
+	once         sync.Once
+	mu           sync.Mutex
+	err          error
+	entryUpdates []fakePluginEntryUpdate
+}
+
+type fakePluginEntryUpdate struct {
+	code   string
+	params map[string]string
+	input  *pluginruntime.EntryInput
 }
 
 func newFakePluginSession(text string) *fakePluginSession {
@@ -45,6 +53,16 @@ func (f *fakePluginSession) State() pluginruntime.State {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return pluginruntime.State{Phase: pluginruntime.PhaseRunning, Err: f.err}
+}
+
+// UpdateEntry 记录宿主传入的单例入口更新，供窗口编排用例检查。
+func (f *fakePluginSession) UpdateEntry(code string, params map[string]string, input *pluginruntime.EntryInput) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.entryUpdates = append(f.entryUpdates, fakePluginEntryUpdate{
+		code: code, params: maps.Clone(params), input: input,
+	})
+	return nil
 }
 
 // crash 模拟插件内部结束；关闭信号表示会话已不可用。

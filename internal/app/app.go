@@ -219,7 +219,9 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		host.openPlugin, host.closePlugin, telemetryRecords...,
 	)
 	if a.syncTargets {
-		settings.SyncTarget = newSyncTargetHost(cx, a.syncCredentials).options()
+		syncHost := newSyncTargetHost(cx, a.syncCredentials)
+		syncHost.installer = installer
+		settings.SyncTarget = syncHost.options()
 	}
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。

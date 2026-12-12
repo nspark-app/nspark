@@ -3,6 +3,8 @@ package settings
 import (
 	"context"
 	"errors"
+	"fmt"
+	"strings"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
@@ -13,6 +15,9 @@ import (
 
 func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors settingsTheme) core.Node {
 	pageContext := scope.Context()
+	if options.CancelPreview != nil {
+		scope.Cleanup(options.CancelPreview)
+	}
 	kind := core.NewSignal(scope, syncprofile.WebDAV)
 	endpoint := core.NewSignal(scope, "")
 	apiEndpoint := core.NewSignal(scope, "https://api.github.com")
@@ -21,6 +26,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	repository := core.NewSignal(scope, "")
 	path := core.NewSignal(scope, "nspark-sync.json")
 	secret := core.NewSignal(scope, "")
+	passphrase := core.NewSignal(scope, "")
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
 	deleteOpen := core.NewSignal(scope, false)
@@ -47,17 +53,19 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		return SyncTargetState{}
 	}
 	// 仅目标结构改变才重建表单；忙碌和错误消息更新不能夺走原生输入焦点。
-	targetState := core.NewMemo(scope, func() SyncTargetState {
+	targetState := core.NewMemoFunc(scope, func() SyncTargetState {
 		current := stateFunc()
 		return SyncTargetState{Target: current.Target, Configured: current.Configured, Unavailable: current.Unavailable}
+	}, func(left, right SyncTargetState) bool {
+		return left.Target == right.Target && left.Configured == right.Configured && left.Unavailable == right.Unavailable
 	})
 	disabled := func() bool {
 		current := stateFunc()
-		return options.State == nil || options.Configure == nil || current.Busy || current.Unavailable
+		return options.State == nil || options.Configure == nil || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
 	}
 	deleteDisabled := func() bool {
 		current := stateFunc()
-		return options.RemoveCredential == nil || !current.Configured || current.Busy || current.Unavailable
+		return options.RemoveCredential == nil || !current.Configured || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
 	}
 	labelStyle := core.Style{Color: colors.text, FontSize: 13}
 	inputStyle := core.Style{
@@ -205,6 +213,45 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			status.Set("本机访问凭据已删除；目标、恢复记录和远端数据保留")
 		})
 	}
+	previewDisabled := func() bool {
+		current := stateFunc()
+		return options.Preview == nil || !current.Configured || !current.CredentialReady || current.PreviewBusy || current.Unavailable
+	}
+	startPreview := func() {
+		if previewDisabled() {
+			return
+		}
+		value := passphrase.GetUntracked()
+		passphrase.Set("")
+		if value == "" {
+			failed.Set(true)
+			status.Set("请输入同步口令；口令只用于本机派生密钥")
+			return
+		}
+		failed.Set(false)
+		status.Set("正在读取远端并生成本地预览…")
+		secretBytes := []byte(value)
+		options.Preview(pageContext, secretBytes, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set(syncTargetError(err))
+				return
+			}
+			failed.Set(false)
+			status.Set("同步预览已生成；尚未应用本地配置或写入远端")
+		})
+		clear(secretBytes)
+	}
+	cancelPreview := func() {
+		if options.CancelPreview != nil {
+			options.CancelPreview()
+		}
+		passphrase.Set("")
+		status.Set("同步预览已取消；本地配置和远端数据未改变")
+	}
 	return core.View{TestID: "app-settings-sync", Style: core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)}, Children: []core.Node{
 		core.Text{Content: "同步", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
 		core.Text{Content: "为 WebDAV 或 GitHub 自有仓库配置加密同步目标。同步口令不会保存或上传。",
@@ -245,6 +292,42 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				core.Text{Content: "不会保存同步口令，也不会验证连接或上传数据。",
 					Style: core.Style{Color: colors.subtle, FontSize: 12}},
 			}},
+			core.Show{When: func() bool { return stateFunc().Configured }, Then: func(*core.Scope) core.Node {
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+					core.Text{Content: "同步口令（不保存）", Style: labelStyle},
+					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
+						Masked: true, MaxLength: 1024, Value: passphrase.Get, OnChange: passphrase.Set,
+						Disabled: func() bool { return stateFunc().PreviewBusy || stateFunc().Unavailable || !stateFunc().Configured }, Style: inputStyle},
+					core.Text{Content: "预览会读取远端密文并显示合并结果，不会上传或覆盖本地设置。",
+						Style: core.Style{Color: colors.subtle, FontSize: 12}},
+				}}
+			}},
+			core.Show{When: func() bool { return stateFunc().Configured && options.Preview != nil }, Then: func(*core.Scope) core.Node {
+				return core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+					base.Button{TestID: "app-settings-sync-preview", Label: "生成同步预览", Disabled: previewDisabled,
+						Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						OnPress: func(core.PressEvent) { startPreview() }, Children: []core.Node{core.Text{ContentFunc: func() string {
+							if stateFunc().Busy {
+								return "正在预览…"
+							}
+							if stateFunc().PreviewReady {
+								return "重新生成预览"
+							}
+							return "生成同步预览"
+						}}}},
+					base.Button{TestID: "app-settings-sync-preview-cancel", Label: "取消同步预览",
+						Disabled: func() bool { return options.CancelPreview == nil || (!stateFunc().Busy && !stateFunc().PreviewReady) },
+						Style:    pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						OnPress: func(core.PressEvent) { cancelPreview() }, Children: []core.Node{core.Text{Content: "取消预览"}}},
+				}}
+			}},
+			core.Dynamic(func(*core.Scope) core.Node {
+				current := stateFunc()
+				if !current.PreviewReady {
+					return nil
+				}
+				return syncPreviewDiff(colors, current.PreviewConflicts)
+			}),
 			core.Dynamic(func(*core.Scope) core.Node {
 				current := stateFunc()
 				if current.CredentialReady {
@@ -300,6 +383,73 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		}},
 		syncCredentialDeleteDialog(colors, deleteOpen, deleteDisabled, removeCredential),
 	}}
+}
+
+func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts) core.Node {
+	if conflicts == nil || len(conflicts.Items) == 0 {
+		return core.Text{TestID: "app-settings-sync-preview-result", Content: "预览完成：没有冲突，可以继续。",
+			Style: core.Style{Color: colors.subtle, FontSize: 12}}
+	}
+	rows := make([]core.Node, 0, len(conflicts.Items)+1)
+	rows = append(rows, core.Text{TestID: "app-settings-sync-preview-result",
+		Content: fmt.Sprintf("预览完成：%d 项冲突；请选择每项要保留的值。", len(conflicts.Items)),
+		Style:   core.Style{Color: colors.subtle, FontSize: 12}})
+	for index, conflict := range conflicts.Items {
+		field := conflict.Field
+		if conflict.Record {
+			field = "记录"
+		}
+		rows = append(rows, core.View{TestID: fmt.Sprintf("app-settings-sync-conflict-%d", index),
+			Style: core.Style{Direction: core.Column, Gap: 4, Padding: core.All(10), Background: colors.control,
+				BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, Children: []core.Node{
+				core.Text{Content: conflict.RecordID + " / " + field,
+					Style: core.Style{Color: colors.text, FontSize: 12, FontWeight: core.FontWeightSemibold}},
+				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+					syncPreviewColumn("共同基线", conflict.RecordID, field, conflict.Base, colors),
+					syncPreviewColumn("本机", conflict.RecordID, field, conflict.Local, colors),
+					syncPreviewColumn("远端", conflict.RecordID, field, conflict.Remote, colors),
+				}},
+			}})
+	}
+	return core.View{TestID: "app-settings-sync-preview-diff", Style: core.Style{Direction: core.Column, Gap: 8}, Children: rows}
+}
+
+func syncPreviewColumn(title, recordID, field string, value SyncPreviewValue, colors settingsTheme) core.Node {
+	return core.View{Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1}, Children: []core.Node{
+		core.Text{Content: title, Style: core.Style{Color: colors.subtle, FontSize: 11}},
+		core.Text{Content: syncPreviewValueText(recordID, field, value), Selectable: core.SelectableOn,
+			Style: core.Style{Color: colors.text, FontSize: 12}},
+	}}
+}
+
+func syncPreviewValueText(recordID, field string, value SyncPreviewValue) string {
+	if !value.Present {
+		return "无"
+	}
+	if value.Tombstone {
+		return "已删除"
+	}
+	if syncPreviewSensitiveField(recordID, field) {
+		return "已隐藏"
+	}
+	text := strings.TrimSpace(value.Value)
+	if text == "" {
+		return "空值"
+	}
+	if len(text) > 512 {
+		return text[:512] + "…"
+	}
+	return text
+}
+
+func syncPreviewSensitiveField(recordID, field string) bool {
+	value := strings.ToLower(recordID + "." + field)
+	for _, marker := range []string{"secret", "token", "password", "passphrase", "credential", "private", "key"} {
+		if strings.Contains(value, marker) {
+			return true
+		}
+	}
+	return false
 }
 
 func syncCredentialDeleteDialog(

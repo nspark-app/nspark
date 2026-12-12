@@ -31,6 +31,11 @@ func (p *Installer) SetEnabled(expected catalog.Record, enabled bool) error {
 
 		return ErrUnavailable
 	}
+	if p.snapshotLeases > 0 {
+		p.mu.Unlock()
+
+		return ErrBusy
+	}
 	stable := p.state.Phase == Idle || p.state.Phase == Complete
 	hasPreview := p.session != nil || p.state.Preview != nil
 	busy := p.pending || hasPreview

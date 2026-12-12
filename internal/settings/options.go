@@ -92,17 +92,44 @@ type TelemetryOptions struct {
 	ResetID func() error
 }
 
-// SyncTargetState 只展示目标元数据和已确认状态，不包含访问凭据或同步口令。
-type SyncTargetState struct {
-	Target          syncprofile.Target
-	Configured      bool
-	CredentialReady bool
-	Busy            bool
-	Unavailable     bool
-	Problem         string
+// SyncPreviewValue 是冲突 diff 中一侧的脱离领域快照；Value 只含已校验的 JSON 文本。
+type SyncPreviewValue struct {
+	Present   bool
+	Tombstone bool
+	Value     string
 }
 
-// SyncTargetOptions 只配置目标和本机访问凭据，不启动同步网络任务。
+// SyncPreviewConflict 是可供设置页展示的字段级或记录级冲突。
+// 它不包含口令、访问凭据或插件代码；实际范围由同步 codec 决定。
+type SyncPreviewConflict struct {
+	RecordID string
+	Field    string
+	Record   bool
+	Base     SyncPreviewValue
+	Local    SyncPreviewValue
+	Remote   SyncPreviewValue
+}
+
+// SyncPreviewConflicts 保存一次预览的独立冲突列表；发布后只读。
+type SyncPreviewConflicts struct {
+	Items []SyncPreviewConflict
+}
+
+// SyncTargetState 只展示目标元数据和已确认状态，不包含访问凭据或同步口令。
+type SyncTargetState struct {
+	Target            syncprofile.Target
+	Configured        bool
+	CredentialReady   bool
+	Busy              bool
+	Unavailable       bool
+	Problem           string
+	PreviewBusy       bool
+	PreviewReady      bool
+	PreviewConflicts  *SyncPreviewConflicts
+	PreviewGeneration string
+}
+
+// SyncTargetOptions 负责目标配置和用户主动发起的同步预览。
 // Configure 在图线程同步复制秘密，调用方返回后可清理输入；后台完成后在应用根交付回调。
 // 应用根已销毁时不交付，页面须自行检查生命周期；State 只在图线程读取。
 type SyncTargetOptions struct {
@@ -111,6 +138,11 @@ type SyncTargetOptions struct {
 	// RemoveCredential 只删除当前固定目标的本机访问凭据，不删除目标、日志或远端数据。
 	// 生命周期和回调线程与 Configure 一致；页面须在调用前取得明确确认。
 	RemoveCredential func(context.Context, func(error))
+	// Preview 读取已应用基线、捕获当前本地配置并生成远端合并预览；不提交远端。
+	// passphrase 由调用方在回调返回后清理，宿主不得保存口令。
+	Preview func(context.Context, []byte, func(error))
+	// CancelPreview 取消进行中的预览或丢弃已生成计划，并释放本地编辑屏障。
+	CancelPreview func()
 }
 
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。

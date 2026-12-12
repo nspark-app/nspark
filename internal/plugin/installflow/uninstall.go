@@ -44,6 +44,11 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 
 		return ErrUnavailable
 	}
+	if p.snapshotLeases > 0 {
+		p.mu.Unlock()
+
+		return ErrBusy
+	}
 	stable := p.state.Phase == Idle || p.state.Phase == Complete
 	hasPreview := p.session != nil || p.state.Preview != nil
 	if !stable || p.pending || hasPreview {

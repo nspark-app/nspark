@@ -79,8 +79,51 @@ func CaptureSyncConfiguration(
 	baseline syncmerge.Snapshot,
 	checkpoint *syncinventory.Checkpoint,
 ) (syncmerge.Snapshot, error) {
+	preferences, captured, err := CaptureSyncConfigurationInput(scope, records, nil)
+	if err != nil {
+		return nil, err
+	}
+	return BuildSyncConfigurationSnapshot(preferences, captured, baseline, checkpoint)
+}
+
+// CaptureSyncConfigurationInput 在图线程捕获偏好和已安装记录的独立副本。
+// 宿主可先读取远端已应用基线，再把这些副本交给后台构建完整同步快照。
+func CaptureSyncConfigurationInput(
+	scope *core.Scope,
+	records []catalog.Record,
+	guard *PreferenceGuard,
+) (syncmerge.Snapshot, []catalog.Record, error) {
+	preferences, err := captureSyncPreferences(scope, guard)
+	if err != nil {
+		return nil, nil, err
+	}
+	captured := make([]catalog.Record, len(records))
+	for index, record := range records {
+		captured[index] = record.Clone()
+	}
+	return preferences, captured, nil
+}
+
+// BuildSyncConfigurationSnapshot 在后台组合图线程已捕获的本地输入和认证基线。
+// baseline 不来自当前远端对象；已有基线必须携带配套 checkpoint。
+func BuildSyncConfigurationSnapshot(
+	preferences syncmerge.Snapshot,
+	records []catalog.Record,
+	baseline syncmerge.Snapshot,
+	checkpoint *syncinventory.Checkpoint,
+) (syncmerge.Snapshot, error) {
 	codec, err := NewSyncConfigurationCodec()
 	if err != nil {
+		return nil, err
+	}
+	if preferences == nil {
+		return nil, syncpayload.ErrInvalidPayload
+	}
+	preferenceCodec, err := NewSyncPreferencesCodec()
+	if err != nil {
+		return nil, err
+	}
+	if _, err := preferenceCodec.Values(preferences); err != nil {
 		return nil, err
 	}
 	if baseline != nil {
@@ -89,10 +132,6 @@ func CaptureSyncConfiguration(
 		if err != nil {
 			return nil, err
 		}
-	}
-	preferences, err := CaptureSyncPreferences(scope)
-	if err != nil {
-		return nil, err
 	}
 	var inventory syncmerge.Snapshot
 	if baseline == nil {
@@ -106,7 +145,7 @@ func CaptureSyncConfiguration(
 	if err != nil {
 		return nil, err
 	}
-	inventory[syncPreferencesRecordID] = preferences[syncPreferencesRecordID]
+	inventory[syncPreferencesRecordID] = preferences[syncPreferencesRecordID].Clone()
 	data, err := codec.Encode(inventory)
 	clear(data)
 	if err != nil {

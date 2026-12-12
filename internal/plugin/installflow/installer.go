@@ -141,7 +141,9 @@ type Installer struct {
 	sessionEpoch uint64
 	// pending 表示已预留的命令尚未完成，保证最多一个待处理动作。
 	pending bool
-	closed  bool
+	// snapshotLeases 阻止同步预览期间改变安装清单；取消预览仍不受影响。
+	snapshotLeases int
+	closed         bool
 	// blocked 表示提交结果不确定或收尾失败，需要重启恢复，禁止后续写入。
 	blocked      bool
 	activeCancel context.CancelFunc
@@ -294,6 +296,11 @@ func (p *Installer) Confirm() error {
 		return ErrUnavailable
 	}
 	if p.pending {
+		p.mu.Unlock()
+
+		return ErrBusy
+	}
+	if p.snapshotLeases > 0 {
 		p.mu.Unlock()
 
 		return ErrBusy
@@ -451,6 +458,9 @@ func (p *Installer) admitLocked() error {
 	}
 	if p.blocked {
 		return ErrUnavailable
+	}
+	if p.snapshotLeases > 0 {
+		return ErrBusy
 	}
 	if p.options.OpenStore == nil {
 		return ErrUnavailable

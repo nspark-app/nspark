@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
+	"maps"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -146,12 +147,38 @@ func (codec *SyncPreferencesCodec) Values(snapshot syncmerge.Snapshot) (map[stri
 // CaptureSyncPreferences 仅在图线程捕获当前允许同步的偏好，返回后台可独占的快照。
 // 匿名统计、安装标识、机器启动项、凭据、搜索和剪贴板内容均不纳入此切片。
 func CaptureSyncPreferences(scope *core.Scope) (syncmerge.Snapshot, error) {
-	if scope == nil {
-		return nil, syncpayload.ErrInvalidPayload
+	return captureSyncPreferences(scope, nil)
+}
+
+// CaptureSyncPreferencesWithGuard 在已取得偏好预览屏障时捕获冻结值；不会解除屏障。
+// guard 必须由同一图线程和同一偏好绑定创建，调用方负责在同步收尾后 Close。
+func CaptureSyncPreferencesWithGuard(scope *core.Scope, guard *PreferenceGuard) (syncmerge.Snapshot, error) {
+	if guard == nil {
+		return nil, ErrPreferenceConsumed
 	}
-	values, err := captureBackupValues(scope)
+	return captureSyncPreferences(scope, guard)
+}
+
+func captureSyncPreferences(scope *core.Scope, guard *PreferenceGuard) (syncmerge.Snapshot, error) {
+	if scope == nil || scope.Disposed() {
+		return nil, ErrPreferenceStore
+	}
+	var values map[string]string
+	var err error
+	if guard == nil {
+		values, err = captureBackupValues(scope)
+	} else {
+		if preferenceOwner.Use(scope) != guard.binding {
+			return nil, ErrPreferenceConflict
+		}
+		state, stateErr := guard.State()
+		if stateErr != nil {
+			return nil, stateErr
+		}
+		values = maps.Clone(state.Values)
+	}
 	if err != nil {
-		return nil, syncpayload.ErrInvalidPayload
+		return nil, err
 	}
 	codec, err := NewSyncPreferencesCodec()
 	if err != nil {

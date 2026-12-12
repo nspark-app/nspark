@@ -202,6 +202,17 @@ host.call("plugin.entry") 的 input.dynamic 读取 requestId、itemId、title �
 动态搜索不授予文件、网络或存储能力；nspark/dynamic-search 仅提供 types
 生成的 DTO，没有对应的运行时模块。
 
+### 一次性无界面入口
+
+在 entries 项中设置 mode: "none" 可声明一次性无界面入口；未知 mode 与
+mainPush: true 组合会被拒绝。用户选择搜索结果后，宿主在不显示插件页面的隐藏
+窗口中运行 bundle，最多 30 秒、最多并发 4 项。任务完成后最后调用：
+
+    host.post("plugin.entry.complete")
+
+超时、插件关闭、禁用、卸载、安装事务变化或宿主退出都会结束任务。该入口不提供
+持续后台服务；无界面模式不会绕过 capability 授权，也不代表 OS 强隔离。
+
 ## GitHub 第三方发现
 
 符合以下条件的仓库可由 NSpark 插件市场发现：添加 GitHub topic nspark-plugin、在仓库根 README.md 添加唯一的 nspark-plugin 元数据 fence，并发布包含 .nspp 资产的正式 GitHub Release。

@@ -17,7 +17,7 @@ import (
 func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 	record := pluginSearchRecord(t, runnerTestID, true)
 	record.Manifest.Entries = []manifest.Entry{
-		{Code: "ocr", Title: "识别截图", Type: "img"},
+		{Code: "ocr", Title: "识别截图", Type: "img", Mode: manifest.EntryModeNone},
 		{Code: "zip", Title: "压缩文件", Type: "files", Extensions: []string{"zip"}},
 	}
 	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
@@ -32,7 +32,7 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 		imageEntries = h.host.app.contextEntries()
 	})
 	h.app.Settle()
-	if len(imageEntries) != 1 || imageEntries[0].ID != "plugin:"+runnerTestID+"#ocr" ||
+	if len(imageEntries) != 1 || imageEntries[0].ID != "plugin:"+runnerTestID+"#ocr" || !imageEntries[0].RunWithoutUI ||
 		imageEntries[0].Input == nil || len(imageEntries[0].Input.ImagePNG) != 2 {
 		t.Fatalf("图片上下文入口 = %+v", imageEntries)
 	}
@@ -71,7 +71,7 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 func TestClipboardContextMatchesRegexAndOver(t *testing.T) {
 	record := pluginSearchRecord(t, runnerTestID, true)
 	record.Manifest.Entries = []manifest.Entry{
-		{Code: "url", Title: "打开网址", Type: "regex", Regex: `/^https?:\/\//i`},
+		{Code: "url", Title: "打开网址", Type: "regex", Regex: `/^https?:\/\//i`, Mode: manifest.EntryModeNone},
 		{Code: "text", Title: "处理文本", Type: "over", Exclude: `/password/i`},
 	}
 	h := startDetachHarnessWithSettings(t, func(_ *core.Scope, host *launcherHost) {
@@ -93,6 +93,9 @@ func TestClipboardContextMatchesRegexAndOver(t *testing.T) {
 		if entry.Input == nil || entry.Input.Text != "HTTPS://example.com" {
 			t.Fatalf("上下文入口未携带剪贴板文字：%+v", entry.Input)
 		}
+		if entry.ID == "plugin:"+runnerTestID+"#url" && !entry.RunWithoutUI {
+			t.Fatalf("剪贴板匹配丢失无界面入口模式：%+v", entry)
+		}
 	}
 
 	var queryEntries []search.Entry
@@ -104,7 +107,7 @@ func TestClipboardContextMatchesRegexAndOver(t *testing.T) {
 		suppressed = h.host.queryEntries("https://example.com")
 	})
 	h.app.Settle()
-	if len(queryEntries) != 2 || queryEntries[0].Input == nil ||
+	if len(queryEntries) != 2 || !queryEntries[0].RunWithoutUI || queryEntries[0].Input == nil ||
 		queryEntries[0].Input.Text != "https://example.com" {
 		t.Fatalf("查询文字匹配入口 = %+v", queryEntries)
 	}

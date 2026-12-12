@@ -31,6 +31,8 @@ const (
 	FormatVersion uint32 = 1
 	// Target 是清单声明的目标产品。
 	Target = "nspark"
+	// EntryModeNone 表示入口执行期间不展示插件界面。
+	EntryModeNone = "none"
 )
 
 // 清单文本与集合字段的首发边界。
@@ -124,10 +126,11 @@ type Process struct {
 //
 // Type 为空或 text 表示静态文本入口；img/files/over/regex 是内容匹配入口，
 // 依赖剪贴板或当前输入文本，不进入普通名称搜索。Code 稳定且包内唯一，
-// 不随显示名称变化。
+// 不随显示名称变化。Mode 为 none 时，入口以一次性无界面任务运行。
 type Entry struct {
 	Code     string   `json:"code"`
 	Title    string   `json:"title"`
+	Mode     string   `json:"mode,omitempty"`
 	Type     string   `json:"type,omitempty"`
 	Keywords []string `json:"keywords,omitempty"`
 	// Params 是随入口传入插件的静态参数，例如模式或初始视图；只允许短字符串，
@@ -467,6 +470,12 @@ func validateEntries(entries []Entry) error {
 		title := strings.TrimSpace(entry.Title)
 		if title == "" || utf8.RuneCountInString(title) > maxEntryTitleLength {
 			return &ParseError{Field: field + ".title", Err: fmt.Errorf("%w: entry title is empty or too long", ErrInvalidManifest)}
+		}
+		if entry.Mode != "" && entry.Mode != EntryModeNone {
+			return &ParseError{Field: field + ".mode", Err: fmt.Errorf("%w: unsupported entry mode %q", ErrInvalidManifest, entry.Mode)}
+		}
+		if entry.Mode == EntryModeNone && entry.MainPush {
+			return &ParseError{Field: field + ".mode", Err: fmt.Errorf("%w: none mode cannot be combined with mainPush", ErrInvalidManifest)}
 		}
 		switch entry.Type {
 		case "", "text", "img", "files", "over", "regex":

@@ -42,6 +42,8 @@ var (
 	ErrClosed = errors.New("plugin runtime: session is closed")
 	// ErrInvalidReader 表示调用方没有提供可读取固定已安装版本的入口。
 	ErrInvalidReader = errors.New("plugin runtime: a bundle reader is required")
+	// ErrInvalidEntryMode 表示入口 code 与清单声明的运行模式不匹配。
+	ErrInvalidEntryMode = errors.New("plugin runtime: entry mode is incompatible")
 )
 
 // BundleReader 只读转交已安装版本的加载；*install.Store 与应用安装器均可满足。
@@ -99,6 +101,8 @@ type Options struct {
 	// DynamicSearch 为 mainPush 隐藏会话启用动态搜索 Host。
 	// 不能与 EntryCode、EntryParams 或 EntryInput 同时使用。
 	DynamicSearch bool
+	// RunWithoutUI 限定本次调用必须匹配清单 mode=none 的一次性入口。
+	RunWithoutUI bool
 }
 
 // Identity 是宿主绑定的只读身份；不从 JavaScript 参数取得，也不注入全局变量。
@@ -220,6 +224,9 @@ func New(
 	if options.DynamicSearch && (options.EntryCode != "" || len(options.EntryParams) != 0 || options.EntryInput != nil) {
 		return nil, ErrDynamicSearchOptions
 	}
+	if options.RunWithoutUI && (options.DynamicSearch || options.EntryCode == "") {
+		return nil, ErrInvalidEntryMode
+	}
 	bundle, err := reader.ReadBundle(ctx, id, expectedTransactionID, install.BundlePolicy{
 		ManifestBytes: options.ManifestBytes,
 		BundleBytes:   options.BundleBytes,
@@ -232,6 +239,21 @@ func New(
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
+	}
+	if options.EntryCode != "" {
+		found := false
+		for _, entry := range bundle.Record.Manifest.Entries {
+			if entry.Code == options.EntryCode {
+				found = true
+				if (entry.Mode == manifest.EntryModeNone) != options.RunWithoutUI {
+					return nil, ErrInvalidEntryMode
+				}
+				break
+			}
+		}
+		if !found {
+			return nil, ErrInvalidEntryMode
+		}
 	}
 
 	// 授予集是声明与用户授权的交集；nil 表示沿用安装确认的全部声明。
@@ -265,8 +287,9 @@ func New(
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
 	} else if bundle.Record.Manifest.Singleton || options.EntryCode != "" || options.EntryInput != nil {
+		canUpdate := bundle.Record.Manifest.Singleton && !options.RunWithoutUI
 		s.entry = newEntryBridge(nil, options.EntryCode, options.EntryParams, options.EntryInput,
-			bundle.Record.Manifest.Singleton)
+			canUpdate, options.RunWithoutUI)
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
 	s.mu.Lock()
@@ -311,6 +334,17 @@ func (s *Session) UpdateEntry(code string, params map[string]string, input *Entr
 // Done 在未挂载内容已丢弃，或图线程真正销毁正文及其运行时后关闭。
 // 不可在图线程同步等待本通道，否则会阻止待执行的 Dispose。
 func (s *Session) Done() <-chan struct{} { return s.done }
+
+// EntryCompleted 返回一次性无界面入口的完成信号；其他会话返回 nil。
+func (s *Session) EntryCompleted() <-chan struct{} {
+	if s == nil {
+		return nil
+	}
+	s.mu.Lock()
+	bridge := s.entry
+	s.mu.Unlock()
+	return bridge.completedSignal()
+}
 
 // Mount 将会话绑定到一个视图 tree，返回同 tree 内的正文占位，不访问磁盘。
 // 必须在图线程、稳定的宿主 Scope 下调用；一次会话最多挂载一次，不用于跨窗迁移。

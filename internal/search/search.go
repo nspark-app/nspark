@@ -33,6 +33,8 @@ type Entry struct {
 	// Singleton 表示插件清单显式声明的单例入口；宿主据此复用已有实例。
 	// 其他来源的条目保持 false，默认多实例。
 	Singleton bool
+	// RunWithoutUI 标识需要由宿主的一次性无界面任务管理器执行的插件入口。
+	RunWithoutUI bool
 	// Input 是打开该入口时交给插件的内容上下文（图片/文件/文本）；不参与匹配，
 	// 只为剪贴板内容结果携带最小载荷。普通搜索条目为 nil。
 	Input *Input

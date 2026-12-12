@@ -8,6 +8,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/search"
 )
 
@@ -70,12 +71,13 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 			keywords := slices.Clone(feature.Keywords)
 			keywords = append(keywords, baseKeywords...)
 			entries = append(entries, search.Entry{
-				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
-				Title:     feature.Title,
-				Kind:      search.Plugin,
-				Icon:      "apps",
-				Keywords:  keywords,
-				Singleton: record.Manifest.Singleton,
+				ID:           pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:        feature.Title,
+				Kind:         search.Plugin,
+				Icon:         "apps",
+				Keywords:     keywords,
+				Singleton:    record.Manifest.Singleton,
+				RunWithoutUI: feature.Mode == manifest.EntryModeNone,
 			})
 		}
 	}

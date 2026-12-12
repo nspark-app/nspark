@@ -152,6 +152,16 @@ func TestParseValid(t *testing.T) {
 		}
 	})
 
+	t.Run("one-shot no-ui entry", func(t *testing.T) {
+		t.Parallel()
+
+		m := parseValid(t, minimalManifestJSON)
+		m.Entries = []Entry{{Code: "quick", Title: "快速处理", Mode: EntryModeNone}}
+		if err := parseManifest(t, m); err != nil {
+			t.Fatalf("Parse() error = %v", err)
+		}
+	})
+
 	t.Run("capability naming is not frozen", func(t *testing.T) {
 		t.Parallel()
 
@@ -331,6 +341,12 @@ func TestParseSemanticErrors(t *testing.T) {
 		{name: "unsupported format version", mutate: func(m *Manifest) { m.FormatVersion = 2 }, want: ErrUnsupportedFormatVersion, field: "formatVersion"},
 		{name: "zero format version", mutate: func(m *Manifest) { m.FormatVersion = 0 }, want: ErrUnsupportedFormatVersion, field: "formatVersion"},
 		{name: "unsupported target", mutate: func(m *Manifest) { m.Target = "other" }, want: ErrUnsupportedTarget, field: "target"},
+		{name: "unsupported entry mode", mutate: func(m *Manifest) {
+			m.Entries = []Entry{{Code: "quick", Title: "快速处理", Mode: "windowless"}}
+		}, want: ErrInvalidManifest, field: "entries[0].mode"},
+		{name: "none mode cannot use dynamic search", mutate: func(m *Manifest) {
+			m.Entries = []Entry{{Code: "quick", Title: "快速处理", Mode: EntryModeNone, MainPush: true}}
+		}, want: ErrInvalidManifest, field: "entries[0].mode"},
 
 		{name: "id single segment", mutate: func(m *Manifest) { m.ID = "example" }, want: ErrInvalidID, field: "id"},
 		{name: "id uppercase", mutate: func(m *Manifest) { m.ID = "Dev.Example.x" }, want: ErrInvalidID, field: "id"},

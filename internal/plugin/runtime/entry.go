@@ -12,11 +12,14 @@ import (
 const (
 	// EntryInfoMethod 返回本次打开的入口 code、静态参数与内容输入。
 	EntryInfoMethod = "plugin.entry"
+	// EntryCompleteMethod 通知宿主一次性无界面入口已经完成。
+	EntryCompleteMethod = "plugin.entry.complete"
 	// EntryUpdateEvent 在单例实例收到新的入口调用时通知插件。
 	EntryUpdateEvent = "plugin.entry.update"
 	// EntryUpdateVersion 是单例重入参数事件的协议版本。
-	EntryUpdateVersion = 1
-	entryUnavailable   = "ERR_PLUGIN_ENTRY_UNAVAILABLE"
+	EntryUpdateVersion  = 1
+	entryUnavailable    = "ERR_PLUGIN_ENTRY_UNAVAILABLE"
+	entryInvalidRequest = "ERR_PLUGIN_ENTRY_INVALID_REQUEST"
 )
 
 // ErrEntryUpdateUnavailable 表示当前会话不能接受单例入口更新。
@@ -46,16 +49,23 @@ type entryBridge struct {
 	canUpdate  bool
 	updated    bool
 	closed     bool
+	runOnce    bool
+	completed  bool
+	completion chan struct{}
 }
 
-func newEntryBridge(host *core.Host, code string, params map[string]string, input *EntryInput, canUpdate bool) *entryBridge {
+func newEntryBridge(host *core.Host, code string, params map[string]string, input *EntryInput, canUpdate, runOnce bool) *entryBridge {
 	if host == nil {
 		host = core.NewHost()
 	}
 	bridge := &entryBridge{
 		host: host, additional: make(map[*core.Host]struct{}),
 		code: code, params: maps.Clone(params), input: cloneEntryInput(input),
-		hasInfo: code != "" || input != nil || canUpdate, canUpdate: canUpdate,
+		hasInfo:   code != "" || input != nil || canUpdate || runOnce,
+		canUpdate: canUpdate, runOnce: runOnce,
+	}
+	if runOnce {
+		bridge.completion = make(chan struct{})
 	}
 	bridge.registerHandler(host)
 
@@ -68,12 +78,15 @@ func (bridge *entryBridge) methods() []string {
 	}
 	bridge.mu.Lock()
 	defer bridge.mu.Unlock()
-	methods := make([]string, 0, 2)
+	methods := make([]string, 0, 3)
 	if bridge.hasInfo || bridge.canUpdate {
 		methods = append(methods, EntryInfoMethod)
 	}
 	if bridge.canUpdate {
 		methods = append(methods, EntryUpdateEvent)
+	}
+	if bridge.runOnce {
+		methods = append(methods, EntryCompleteMethod)
 	}
 
 	return methods
@@ -97,6 +110,7 @@ func (bridge *entryBridge) attach(host *core.Host) error {
 	}
 	if bridge.host != nil {
 		bridge.host.RemoveHandler(EntryInfoMethod)
+		bridge.host.RemoveHandler(EntryCompleteMethod)
 	}
 	bridge.host = host
 	bridge.registerHandler(host)
@@ -139,6 +153,7 @@ func (bridge *entryBridge) detachHost(host *core.Host) {
 	if _, exists := bridge.additional[host]; exists {
 		delete(bridge.additional, host)
 		host.RemoveHandler(EntryInfoMethod)
+		host.RemoveHandler(EntryCompleteMethod)
 	}
 	bridge.mu.Unlock()
 }
@@ -180,6 +195,45 @@ func (bridge *entryBridge) registerHandler(host *core.Host) {
 	if bridge.hasInfo || bridge.canUpdate {
 		host.Handle(EntryInfoMethod, bridge.handle)
 	}
+	if bridge.runOnce {
+		host.Handle(EntryCompleteMethod, bridge.complete)
+	}
+}
+
+func (bridge *entryBridge) complete(call *core.HostCall) {
+	bridge.mu.Lock()
+	if bridge.closed || !bridge.runOnce {
+		bridge.mu.Unlock()
+		call.Reject(ErrClosed)
+		return
+	}
+	if call.Data != nil {
+		bridge.mu.Unlock()
+		call.Reject(&core.Error{Code: entryInvalidRequest, Message: "plugin entry completion takes no payload"})
+		return
+	}
+	first := !bridge.completed
+	bridge.completed = true
+	bridge.mu.Unlock()
+
+	if !call.IsPost() {
+		call.Resolve(map[string]any{"version": 1, "completed": true})
+	}
+	if first {
+		close(bridge.completion)
+	}
+}
+
+func (bridge *entryBridge) completedSignal() <-chan struct{} {
+	if bridge == nil {
+		return nil
+	}
+	bridge.mu.Lock()
+	defer bridge.mu.Unlock()
+	if !bridge.runOnce {
+		return nil
+	}
+	return bridge.completion
 }
 
 func (bridge *entryBridge) handle(call *core.HostCall) {
@@ -227,9 +281,11 @@ func (bridge *entryBridge) close() {
 	bridge.mu.Unlock()
 	if host != nil {
 		host.RemoveHandler(EntryInfoMethod)
+		host.RemoveHandler(EntryCompleteMethod)
 	}
 	for host := range additional {
 		host.RemoveHandler(EntryInfoMethod)
+		host.RemoveHandler(EntryCompleteMethod)
 	}
 }
 

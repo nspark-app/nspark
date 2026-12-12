@@ -489,6 +489,7 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 	record.Manifest.Entries = []manifest.Entry{
 		{Code: "clock", Title: "时钟面板", Keywords: []string{"时间"}},
 		{Code: "countdown", Title: "倒计时", Keywords: []string{"计时"}},
+		{Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone},
 		{Code: "dynamic", Title: "动态入口", MainPush: true},
 		{Code: "url", Title: "打开网址", Type: "regex", Regex: `^https?://`},
 		{Code: "text", Title: "处理文本", Type: "over"},
@@ -498,8 +499,8 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 2 {
-		t.Fatalf("入口数量 = %d，期望 2", len(entries))
+	if len(entries) != 3 {
+		t.Fatalf("入口数量 = %d，期望 3", len(entries))
 	}
 	byID := make(map[string]search.Entry, len(entries))
 	for _, entry := range entries {
@@ -508,6 +509,7 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 	wantIDs := []string{
 		"plugin:" + hostTestPluginID + "#clock",
 		"plugin:" + hostTestPluginID + "#countdown",
+		"plugin:" + hostTestPluginID + "#quick",
 	}
 	for _, want := range wantIDs {
 		entry, ok := byID[want]
@@ -515,12 +517,35 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 			t.Fatalf("入口 %q = %+v, %v", want, entry, ok)
 		}
 	}
+	if !byID[wantIDs[2]].RunWithoutUI {
+		t.Fatalf("无界面入口元数据未传到搜索项：%+v", byID[wantIDs[2]])
+	}
 	idx := search.NewIndex(entries)
 	matched := idx.Match("倒计时")
 	if len(matched) != 1 || matched[0].ID != wantIDs[1] {
 		t.Fatalf("倒计时匹配 = %+v", matched)
 	}
-	if matched := idx.Match(hostTestPluginID); len(matched) != 2 {
+	if matched := idx.Match(hostTestPluginID); len(matched) != 3 {
 		t.Fatalf("插件 ID 应匹配全部入口，实际 %+v", matched)
+	}
+}
+
+func TestPluginEntryDataBindsNoUIModeToManifest(t *testing.T) {
+	t.Parallel()
+
+	record := pluginSearchRecord(t, hostTestPluginID, true)
+	record.Manifest.Entries = []manifest.Entry{{
+		Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone,
+	}}
+	entry := search.Entry{
+		ID: "plugin:" + hostTestPluginID + "#quick", Kind: search.Plugin, RunWithoutUI: true,
+	}
+	payload, err := pluginEntryData(record, entry)
+	if err != nil || !payload.runWithoutUI || payload.code != "quick" {
+		t.Fatalf("pluginEntryData() = %+v, %v", payload, err)
+	}
+	entry.RunWithoutUI = false
+	if _, err := pluginEntryData(record, entry); err == nil {
+		t.Fatal("清单与搜索项模式不匹配时仍允许执行")
 	}
 }

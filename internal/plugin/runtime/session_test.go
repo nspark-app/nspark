@@ -293,6 +293,44 @@ func TestNewRejectsInvalidInputs(t *testing.T) {
 	}
 }
 
+func TestNewValidatesNoUIEntryMode(t *testing.T) {
+	t.Parallel()
+
+	store, record, _ := sessionFixture(t, "void 0;", nil)
+	options := sessionOptions()
+	options.EntryCode = "quick"
+	options.RunWithoutUI = true
+	if session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options); session != nil ||
+		!errors.Is(err, ErrInvalidEntryMode) {
+		t.Fatalf("New() without a none-mode entry = %v, %v", session, err)
+	}
+
+	store, record, _ = sessionFixture(t, "void 0;", func(record *catalog.Record) {
+		record.Manifest.Entries = []manifest.Entry{{Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone}}
+	})
+	uiOptions := options
+	uiOptions.RunWithoutUI = false
+	if session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, uiOptions); session != nil ||
+		!errors.Is(err, ErrInvalidEntryMode) {
+		t.Fatalf("New() with mode=none as a UI entry = %v, %v", session, err)
+	}
+	unknownOptions := options
+	unknownOptions.EntryCode = "missing"
+	if session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, unknownOptions); session != nil ||
+		!errors.Is(err, ErrInvalidEntryMode) {
+		t.Fatalf("New() with an unknown entry code = %v, %v", session, err)
+	}
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatalf("New() with a none-mode entry error = %v", err)
+	}
+	if session.EntryCompleted() == nil {
+		t.Fatal("EntryCompleted() = nil for no-ui session")
+	}
+	session.Close()
+	waitSessionClosed(t, session)
+}
+
 func TestSessionCancelBeforeMount(t *testing.T) {
 	t.Parallel()
 	store, record, _ := sessionFixture(t, "throw new Error('must not run');", nil)

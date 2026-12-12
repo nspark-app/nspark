@@ -58,8 +58,10 @@ type launcherHost struct {
 	lastClipboardChange time.Time
 	// dynamicSearch 管理 mainPush 隐藏会话；未接线时为 nil。
 	dynamicSearch *dynamicSearchHost
-	current       *launcherInstance
-	live          []*launcherInstance
+	// noUIEntries 管理显式触发、限时运行的一次性无界面入口。
+	noUIEntries *noUIEntryHost
+	current     *launcherInstance
+	live        []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
 }
@@ -358,7 +360,28 @@ func (h *launcherHost) openPlugin(id string) error {
 // openPluginEntry 打开插件入口；清单声明 singleton 时更新并聚焦已有实例。
 func (h *launcherHost) openPluginEntry(entry search.Entry) error {
 	id, _ := splitPluginEntryID(entry.ID)
-	if record, ok := h.lookup(id); ok && record.Manifest.Singleton {
+	record, ok := h.lookup(id)
+	if !ok || !record.Enabled {
+		return errPluginNotRunnable
+	}
+	payload, err := pluginEntryData(record, entry)
+	if err != nil {
+		return err
+	}
+	if payload.runWithoutUI {
+		if h.noUIEntries == nil {
+			return errPluginNoUIUnavailable
+		}
+		granted := settingsview.ReadPluginGrants(h.cx, id, record.Manifest.Capabilities)
+		if err := h.noUIEntries.Start(record, payload, granted); err != nil {
+			return err
+		}
+		if h.current != nil && h.current.panel != nil && h.current.panel.Visible() {
+			h.current.panel.Hide()
+		}
+		return nil
+	}
+	if record.Manifest.Singleton {
 		if reused, err := h.focusRunning(id, entry); reused {
 			return err
 		}
@@ -403,6 +426,9 @@ func (h *launcherHost) closePlugin(id string) {
 	if h.dynamicSearch != nil {
 		h.dynamicSearch.ClosePlugin(id)
 	}
+	if h.noUIEntries != nil {
+		h.noUIEntries.ClosePlugin(id)
+	}
 }
 
 // openDynamicSession 读取固定版本并建立只启用动态搜索 Host 的隐藏会话。
@@ -420,6 +446,31 @@ func (h *launcherHost) openDynamicSession(ctx context.Context, id, transactionID
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
 		DynamicSearch:       true,
+	})
+}
+
+// openNoUISession 读取固定版本并为一次性无界面任务启用入口 Host。
+func (h *launcherHost) openNoUISession(
+	ctx context.Context,
+	record catalog.Record,
+	payload pluginEntryPayload,
+	granted []string,
+) (pluginSession, error) {
+	if h.app.pluginSessions != nil {
+		return h.app.pluginSessions(ctx, record.Manifest.ID, record.TransactionID)
+	}
+	if h.installer == nil {
+		return nil, errors.New("app: plugin installer unavailable")
+	}
+
+	return pluginruntime.New(ctx, h.installer, record.Manifest.ID, record.TransactionID, pluginruntime.Options{
+		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
+		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
+		GrantedCapabilities: granted,
+		EntryCode:           payload.code,
+		EntryParams:         payload.params,
+		EntryInput:          payload.input,
+		RunWithoutUI:        true,
 	})
 }
 
@@ -611,12 +662,13 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 			keywords := slices.Clone(feature.Keywords)
 			keywords = append(keywords, record.Manifest.Name, record.Manifest.ID)
 			entries = append(entries, search.Entry{
-				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
-				Title:     feature.Title,
-				Kind:      search.Plugin,
-				Icon:      "apps",
-				Keywords:  keywords,
-				Singleton: record.Manifest.Singleton,
+				ID:           pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:        feature.Title,
+				Kind:         search.Plugin,
+				Icon:         "apps",
+				Keywords:     keywords,
+				Singleton:    record.Manifest.Singleton,
+				RunWithoutUI: feature.Mode == manifest.EntryModeNone,
 				Input: &search.Input{
 					Text:     snapshot.Text,
 					ImagePNG: snapshot.ImagePNG,
@@ -658,13 +710,14 @@ func (h *launcherHost) queryEntries(query string) []search.Entry {
 			keywords := slices.Clone(feature.Keywords)
 			keywords = append(keywords, record.Manifest.Name, record.Manifest.ID)
 			entries = append(entries, search.Entry{
-				ID:        pluginEntryID(record.Manifest.ID, feature.Code),
-				Title:     feature.Title,
-				Kind:      search.Plugin,
-				Icon:      "apps",
-				Keywords:  keywords,
-				Singleton: record.Manifest.Singleton,
-				Input:     &search.Input{Text: query},
+				ID:           pluginEntryID(record.Manifest.ID, feature.Code),
+				Title:        feature.Title,
+				Kind:         search.Plugin,
+				Icon:         "apps",
+				Keywords:     keywords,
+				Singleton:    record.Manifest.Singleton,
+				RunWithoutUI: feature.Mode == manifest.EntryModeNone,
+				Input:        &search.Input{Text: query},
 			})
 		}
 	}

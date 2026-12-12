@@ -14,6 +14,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
@@ -283,9 +284,10 @@ func (r *pluginRunner) RunsPlugin(id string) bool {
 }
 
 type pluginEntryPayload struct {
-	code   string
-	params map[string]string
-	input  *pluginruntime.EntryInput
+	code         string
+	params       map[string]string
+	input        *pluginruntime.EntryInput
+	runWithoutUI bool
 }
 
 func pluginEntryData(record catalog.Record, entry search.Entry) (pluginEntryPayload, error) {
@@ -294,11 +296,13 @@ func pluginEntryData(record catalog.Record, entry search.Entry) (pluginEntryPayl
 		return pluginEntryPayload{}, errPluginNotRunnable
 	}
 	var params map[string]string
+	var runWithoutUI bool
 	if code != "" {
 		found := false
 		for _, feature := range record.Manifest.Entries {
 			if feature.Code == code {
 				params = maps.Clone(feature.Params)
+				runWithoutUI = feature.Mode == manifest.EntryModeNone
 				found = true
 				break
 			}
@@ -307,7 +311,10 @@ func pluginEntryData(record catalog.Record, entry search.Entry) (pluginEntryPayl
 			return pluginEntryPayload{}, errPluginNotRunnable
 		}
 	}
-	payload := pluginEntryPayload{code: code, params: params}
+	if entry.RunWithoutUI != runWithoutUI {
+		return pluginEntryPayload{}, errPluginNotRunnable
+	}
+	payload := pluginEntryPayload{code: code, params: params, runWithoutUI: runWithoutUI}
 	if entry.Input != nil {
 		files := make([]pluginruntime.EntryInputFile, len(entry.Input.Files))
 		for index, file := range entry.Input.Files {
@@ -345,6 +352,9 @@ func (r *pluginRunner) UpdateEntry(entry search.Entry) error {
 	payload, err := pluginEntryData(record, entry)
 	if err != nil {
 		return err
+	}
+	if payload.runWithoutUI {
+		return errPluginNoUIUnavailable
 	}
 	if r.session == nil {
 		if r.phase.GetUntracked() != pluginPhaseLoading {
@@ -385,6 +395,9 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 	payload, err := pluginEntryData(record, entry)
 	if err != nil {
 		return err
+	}
+	if payload.runWithoutUI {
+		return errPluginNoUIUnavailable
 	}
 	granted := record.Manifest.Capabilities
 	if r.grants != nil {

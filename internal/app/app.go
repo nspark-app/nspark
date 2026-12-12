@@ -187,12 +187,15 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		Enter: host.openPluginEntry,
 	})
 	cx.Cleanup(host.dynamicSearch.Close)
+	host.noUIEntries = newNoUIEntryHost(cx, a.log, host.openNoUISession, host.mountDynamicSession)
+	cx.Cleanup(host.noUIEntries.Close)
 	// 禁用、卸载或更新后立即释放对应隐藏会话，旧查询结果不再展示。
 	if settings.Plugins.State != nil {
 		cx.Run(func() {
 			cx.Effect(func() {
 				state := settings.Plugins.State()
 				host.dynamicSearch.SyncRecords(state.Records)
+				host.noUIEntries.SyncRecords(state.Records)
 			})
 		})
 	}

@@ -12,6 +12,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
@@ -141,4 +142,36 @@ mount(() => <Text testID="entry-update-state">{state}</Text>);`)
 		result.Info.Input == nil || result.Info.Input.Text != "25 分钟" || result.Info.Input.Image != "AQID" {
 		t.Fatalf("事件载荷或 plugin.entry 当前值未更新：%+v", result)
 	}
+}
+
+// TestNoUIEntryCompletesThroughHostPost 验证 mode=none 会话只在显式完成 Host 后发出信号。
+func TestNoUIEntryCompletesThroughHostPost(t *testing.T) {
+	code := compileSessionSource(t, `import { host } from "nsgo";
+host.post("plugin.entry.complete");`)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Entries = []manifest.Entry{{Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone}}
+	})
+	options := sessionOptions()
+	options.EntryCode = "quick"
+	options.RunWithoutUI = true
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	select {
+	case <-session.EntryCompleted():
+	case <-time.After(3 * time.Second):
+		t.Fatal("mode=none entry did not signal completion")
+	}
+	session.Close()
+	app.WaitUntil(time.Second, func() bool { return sessionDone(session) })
 }

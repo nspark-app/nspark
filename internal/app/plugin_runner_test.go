@@ -13,6 +13,7 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -187,6 +188,26 @@ func (h *runnerHarness) openAndWait(t *testing.T) *fakePluginSession {
 	h.open(t)
 	h.surface.WaitFor("id:fake-plugin", 3*time.Second)
 	return session
+}
+
+func TestPluginRunnerOpenRejectsNoUIEntry(t *testing.T) {
+	h := startRunnerHarness(t, time.Minute, nil)
+	record := pluginSearchRecord(t, runnerTestID, true)
+	record.Manifest.Entries = []manifest.Entry{{
+		Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone,
+	}}
+	entry := search.Entry{
+		ID: pluginEntryID(runnerTestID, "quick"), Kind: search.Plugin, RunWithoutUI: true,
+	}
+	var err error
+	h.app.Post(func() {
+		h.runner.lookup = func(string) (catalog.Record, bool) { return record, true }
+		err = h.runner.Open(entry)
+	})
+	h.app.Settle()
+	if !errors.Is(err, errPluginNoUIUnavailable) {
+		t.Fatalf("pluginRunner.Open(no-ui entry) error = %v", err)
+	}
 }
 
 func (h *runnerHarness) setVisible(t *testing.T, visible bool) {

@@ -162,8 +162,9 @@ func TestSyncWritesEntryDTO(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"plugin.entry"`, `"plugin.entry.update"`, "version: 1", "PluginEntryInfo",
-		"PluginEntryUpdate", "EntryDynamicSelection", "加载期间重复重入只发送最新载荷",
+		`"plugin.entry"`, `"plugin.entry.complete"`, `"plugin.entry.update"`, "version: 1", "PluginEntryInfo",
+		"PluginEntryCompleteReply", "PluginEntryUpdate", "EntryDynamicSelection", "mode=none",
+		"加载期间重复重入只发送最新载荷",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("entry declarations missing %q", want)

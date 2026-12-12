@@ -39,6 +39,7 @@ func buildManifestSchema() *jsonschema.Schema {
 					Properties: map[string]*jsonschema.Schema{
 						"code":     boundedString(1, 64),
 						"title":    boundedString(1, maxEntryTitleLength),
+						"mode":     boundedString(0, 16),
 						"type":     boundedString(0, 16),
 						"keywords": stringArray(1, maxKeywordLength, maxKeywords),
 						"params": {

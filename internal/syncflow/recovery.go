@@ -1,0 +1,147 @@
+package syncflow
+
+import (
+	"context"
+	"errors"
+
+	"github.com/nspark-dev/nspark/internal/syncjournal"
+	"github.com/nspark-dev/nspark/internal/syncmerge"
+	"github.com/nspark-dev/nspark/internal/syncproto"
+	"github.com/nspark-dev/nspark/internal/syncremote"
+)
+
+var ErrNoRecovery = errors.New("syncflow: no pending recovery")
+
+type RecoveryRemoteState uint8
+
+const (
+	RecoveryRemoteUnknown RecoveryRemoteState = iota
+	RecoveryRemoteMissing
+	RecoveryRemoteDifferent
+	RecoveryRemoteCandidate
+)
+
+type RecoveryRequest struct {
+	Enabled bool
+	Journal Journal
+}
+
+// RecoveryReport 只是一次经过认证的只读观察，不是应用或清理日志的授权。
+// Before/Candidate/Remote 可能含秘密，不得直接记日志；返回值由调用方独占。
+// RecoveryRemoteCandidate 表示观察时远端外壳与原始候选相同，不保证之后仍是最新版本。
+type RecoveryReport struct {
+	Generation      string
+	JournalRevision string
+	RemoteState     RecoveryRemoteState
+	RemoteVersion   string
+	Before          syncmerge.Snapshot
+	Candidate       syncmerge.Snapshot
+	Remote          syncmerge.Snapshot
+}
+
+// InspectRecovery 认证全部本地恢复快照，再重读远端核对原始候选。
+// 即使日志已有 ConfirmedVersion 也不跳过网络和认证；不同或缺失时保留现场，
+// 不自动重传、确认、覆盖本地或推进基线。宿主后续操作仍须使用返回的修订号作 CAS。
+func (client *Client) InspectRecovery(
+	ctx context.Context,
+	passphrase []byte,
+	request RecoveryRequest,
+) (RecoveryReport, error) {
+	if err := ctx.Err(); err != nil {
+		return RecoveryReport{}, err
+	}
+	if !request.Enabled {
+		return RecoveryReport{}, ErrDisabled
+	}
+	if client == nil || client.cipher == nil || request.Journal == nil {
+		return RecoveryReport{}, ErrInvalidConfig
+	}
+	state, err := request.Journal.Load(ctx)
+	if err != nil {
+		return RecoveryReport{}, journalError(err)
+	}
+	if state.Pending == nil {
+		return RecoveryReport{}, ErrNoRecovery
+	}
+	candidate, err := client.openSnapshot(ctx, passphrase, state.Pending.Candidate)
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	before, err := client.openSnapshot(ctx, passphrase, state.Pending.Before)
+	if err != nil {
+		return RecoveryReport{}, err
+	}
+	if before.Generation != candidate.Generation {
+		return RecoveryReport{}, ErrGenerationChanged
+	}
+	if len(state.Baseline) != 0 {
+		baseline, err := client.openSnapshot(ctx, passphrase, state.Baseline)
+		if err != nil {
+			return RecoveryReport{}, err
+		}
+		if baseline.Generation != candidate.Generation {
+			return RecoveryReport{}, ErrGenerationChanged
+		}
+	}
+	report := RecoveryReport{
+		Generation: candidate.Generation, JournalRevision: state.Revision,
+		Before: before.Snapshot, Candidate: candidate.Snapshot,
+	}
+	object, err := client.remote.Read(ctx)
+	if err != nil && !errors.Is(err, syncremote.ErrNotFound) {
+		return RecoveryReport{}, remoteError(err)
+	}
+	if errors.Is(err, syncremote.ErrNotFound) {
+		report.RemoteState = RecoveryRemoteMissing
+	} else {
+		if object.Version == "" || len(object.Data) == 0 || len(object.Data) > syncproto.MaxSealedBytes {
+			clear(object.Data)
+			return RecoveryReport{}, ErrRemote
+		}
+		defer clear(object.Data)
+		remote, err := client.openSnapshot(ctx, passphrase, object.Data)
+		if err != nil {
+			return RecoveryReport{}, err
+		}
+		if remote.Generation != candidate.Generation {
+			return RecoveryReport{}, ErrGenerationChanged
+		}
+		report.Remote, report.RemoteVersion = remote.Snapshot, object.Version
+		report.RemoteState = RecoveryRemoteDifferent
+		candidateEnvelope, err := syncproto.Decode(state.Pending.Candidate)
+		if err != nil {
+			return RecoveryReport{}, ErrInvalidSnapshot
+		}
+		remoteEnvelope, err := syncproto.Decode(object.Data)
+		if err != nil {
+			return RecoveryReport{}, ErrInvalidSnapshot
+		}
+		if candidateEnvelope == remoteEnvelope {
+			report.RemoteState = RecoveryRemoteCandidate
+		}
+	}
+	current, err := request.Journal.Load(ctx)
+	if err != nil {
+		return RecoveryReport{}, journalError(err)
+	}
+	if current.Revision != state.Revision {
+		return RecoveryReport{}, syncjournal.ErrConflict
+	}
+	if err := ctx.Err(); err != nil {
+		return RecoveryReport{}, err
+	}
+	return report, nil
+}
+
+func (client *Client) openSnapshot(ctx context.Context, passphrase, sealed []byte) (Baseline, error) {
+	plain, err := client.cipher.Open(ctx, passphrase, sealed)
+	if err != nil {
+		return Baseline{}, err
+	}
+	defer clear(plain.Data)
+	snapshot, err := client.codec.Decode(plain.Data)
+	if err != nil {
+		return Baseline{}, ErrInvalidSnapshot
+	}
+	return Baseline{Generation: plain.Generation, Snapshot: snapshot}, nil
+}

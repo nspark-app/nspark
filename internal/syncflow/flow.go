@@ -1,7 +1,8 @@
 // Package syncflow 组合载荷校验、认证加密、三方合并与远端条件写入。
 //
 // 本包不修改本地配置或基线，不保存口令，不创建后台任务。调用方必须以用户
-// 显式启用的配置启动流程，并负责本地变更锁、持久化恢复记录及提交后的应用。
+// 显式启用的配置启动流程，并负责本地变更锁及提交后的应用；PrepareRecorded
+// 另将密文恢复记录绑定到计划，保证保存成功后才尝试远端写入。
 package syncflow
 
 import (
@@ -34,6 +35,7 @@ var (
 
 // Remote 的两个现有实现为 syncremote.WebDAV 和 syncremote.GitHubFile。
 // Write 必须尊重版本或不存在条件；错误不能被解释为远端一定没有改变。
+// Read 返回独立字节；Write 不能在返回后继续引用调用方的输入缓冲。
 type Remote interface {
 	Read(context.Context) (syncremote.Object, error)
 	Write(context.Context, []byte, syncremote.WriteOptions) (syncremote.Object, error)
@@ -77,6 +79,8 @@ type CommitResult struct {
 	Generation    string
 	RemoteVersion string
 	Snapshot      syncmerge.Snapshot
+	// RecoveryRevision 只在远端确认成功记入恢复日志后返回，供本地应用完成时作 CAS。
+	RecoveryRevision string
 }
 
 // Plan 冻结读到的远端版本和三方输入。它不保留口令，最多尝试一次远端写入。
@@ -87,6 +91,7 @@ type Plan struct {
 	condition  syncremote.WriteOptions
 	merged     syncmerge.MergeResult
 	unlock     []byte
+	recorded   *recordedPlan
 	busy       bool
 	consumed   bool
 }
@@ -219,6 +224,8 @@ func (plan *Plan) Preview() (Preview, error) {
 // Commit 要求完整决议，重新校验合并结果，再加密并按冻结版本条件写入。
 // 一旦尝试写入，成功、失败或取消都会消耗计划；失败必须重新读取远端，不能
 // 原样重试或去掉条件覆盖。成功后的晚到取消不丢弃已确认的写入结果。
+// 记录型计划从尝试 Stage 起消费；若远端已确认但本地 Confirm 失败，返回非空
+// 结果及 ErrRecoveryRequired，调用方必须检查错误，不能据结果直接推进基线。
 func (plan *Plan) Commit(
 	ctx context.Context,
 	passphrase []byte,
@@ -235,6 +242,8 @@ func (plan *Plan) Commit(
 			plan.consumed = true
 			clear(plan.unlock)
 			plan.unlock = nil
+			plan.merged = syncmerge.MergeResult{}
+			plan.clearRecorded()
 		}
 		plan.mu.Unlock()
 	}()
@@ -266,18 +275,38 @@ func (plan *Plan) Commit(
 	if err != nil {
 		return CommitResult{}, err
 	}
+	defer clear(sealed)
 	if err := ctx.Err(); err != nil {
 		return CommitResult{}, err
+	}
+	revision := ""
+	if plan.recorded != nil {
+		// Stage 失败也可能已经替换日志；消费计划，强制宿主重新读取恢复状态。
+		consumed = true
+		revision, err = plan.stage(ctx, sealed)
+		if err != nil {
+			return CommitResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			return CommitResult{}, errors.Join(ErrRecoveryRequired, err)
+		}
 	}
 	consumed = true
 	object, err := plan.client.remote.Write(ctx, sealed, plan.condition)
 	if err != nil {
-		return CommitResult{}, errors.Join(ErrCommitUncertain, remoteError(err))
+		return CommitResult{}, plan.writeError(remoteError(err))
 	}
 	if object.Version == "" {
-		return CommitResult{}, errors.Join(ErrCommitUncertain, ErrRemote)
+		return CommitResult{}, plan.writeError(ErrRemote)
 	}
-	return CommitResult{Generation: plan.generation, RemoteVersion: object.Version, Snapshot: resolved}, nil
+	result := CommitResult{Generation: plan.generation, RemoteVersion: object.Version, Snapshot: resolved}
+	if plan.recorded != nil {
+		result.RecoveryRevision, err = plan.confirm(ctx, revision, object.Version)
+		if err != nil {
+			return result, err
+		}
+	}
+	return result, nil
 }
 
 // Discard 释放不再使用的快照引用；进行中的操作须先由调用方取消并等待其返回。
@@ -295,6 +324,7 @@ func (plan *Plan) Discard() error {
 	plan.merged = syncmerge.MergeResult{}
 	clear(plan.unlock)
 	plan.unlock = nil
+	plan.clearRecorded()
 	plan.client = nil
 	return nil
 }

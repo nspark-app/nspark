@@ -1,0 +1,291 @@
+package settings
+
+import (
+	"context"
+	"errors"
+
+	"github.com/nsgo-dev/nsgo/base"
+	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncprofile"
+)
+
+func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors settingsTheme) core.Node {
+	pageContext := scope.Context()
+	kind := core.NewSignal(scope, syncprofile.WebDAV)
+	endpoint := core.NewSignal(scope, "")
+	apiEndpoint := core.NewSignal(scope, "https://api.github.com")
+	username := core.NewSignal(scope, "")
+	owner := core.NewSignal(scope, "")
+	repository := core.NewSignal(scope, "")
+	path := core.NewSignal(scope, "nspark-sync.json")
+	secret := core.NewSignal(scope, "")
+	status := core.NewSignal(scope, "")
+	failed := core.NewSignal(scope, false)
+	state := SyncTargetState{}
+	if options.State != nil {
+		state = core.Untracked(scope, options.State)
+		if state.Configured {
+			kind.Set(state.Target.Kind)
+			if state.Target.Kind == syncprofile.GitHub {
+				apiEndpoint.Set(state.Target.Endpoint)
+			} else {
+				endpoint.Set(state.Target.Endpoint)
+			}
+			username.Set(state.Target.Username)
+			owner.Set(state.Target.Owner)
+			repository.Set(state.Target.Repository)
+			path.Set(state.Target.Path)
+		}
+	}
+	stateFunc := func() SyncTargetState {
+		if options.State != nil {
+			return options.State()
+		}
+		return SyncTargetState{}
+	}
+	// 仅目标结构改变才重建表单；忙碌和错误消息更新不能夺走原生输入焦点。
+	targetState := core.NewMemo(scope, func() SyncTargetState {
+		current := stateFunc()
+		return SyncTargetState{Target: current.Target, Configured: current.Configured, Unavailable: current.Unavailable}
+	})
+	disabled := func() bool {
+		current := stateFunc()
+		return options.State == nil || options.Configure == nil || current.Busy || current.Unavailable
+	}
+	labelStyle := core.Style{Color: colors.text, FontSize: 13}
+	inputStyle := core.Style{
+		Height: core.Pt(34), Padding: core.Symmetric(0, 10), Background: colors.control,
+		BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6, Color: colors.text,
+		FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1},
+	}
+	input := func(id, label, placeholder string, value func() string, change func(string), masked bool) core.Node {
+		return core.View{Style: core.Style{Direction: core.Column, Gap: 4}, Children: []core.Node{
+			core.Text{Content: label, Style: labelStyle}, core.Input{
+				TestID: id, Label: label, Placeholder: placeholder, Value: value, OnChange: change,
+				Masked: masked, MaxLength: 4096, Disabled: func() bool { return disabled() || stateFunc().Configured },
+				Style: inputStyle,
+			}}}
+	}
+	targetItems := func() []base.SelectItem {
+		return []base.SelectItem{{Value: syncprofile.WebDAV, Title: "WebDAV"}, {Value: syncprofile.GitHub, Title: "GitHub 仓库"}}
+	}
+	targetSelect := settingsSelect(colors)
+	targetSelect.TestID = "app-settings-sync-target-kind"
+	targetSelect.Label = "同步目标类型"
+	targetSelect.Items = targetItems
+	targetSelect.Value = func() *string { value := kind.Get(); return &value }
+	targetSelect.Disabled = func() bool { return disabled() || stateFunc().Configured }
+	targetSelect.OnChange = func(next *string) {
+		if next == nil || *next != syncprofile.WebDAV && *next != syncprofile.GitHub {
+			return
+		}
+		kind.Set(*next)
+		secret.Set("")
+	}
+	targetSelect.Trigger = settingsSelectTrigger(colors, "app-settings-sync-target-kind-value", func() string {
+		if kind.Get() == syncprofile.GitHub {
+			return "GitHub 仓库"
+		}
+		return "WebDAV"
+	})
+	configuredTarget := func(current SyncTargetState) core.Node {
+		return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+			targetDetailRow("目标类型", map[string]string{syncprofile.WebDAV: "WebDAV", syncprofile.GitHub: "GitHub 仓库"}[current.Target.Kind], labelStyle),
+			targetDetailRow("服务地址", current.Target.Endpoint, labelStyle),
+			core.Show{When: func() bool { return current.Target.Kind == syncprofile.WebDAV && current.Target.Username != "" }, Then: func(*core.Scope) core.Node {
+				return targetDetailRow("账号", current.Target.Username, labelStyle)
+			}},
+			core.Show{When: func() bool { return current.Target.Kind == syncprofile.GitHub }, Then: func(*core.Scope) core.Node {
+				return targetDetailRow("仓库文件", current.Target.Owner+"/"+current.Target.Repository+"/"+current.Target.Path, labelStyle)
+			}},
+		}}
+	}
+	webDAVFields := func() core.Node {
+		return core.Show{When: func() bool { return kind.Get() == syncprofile.WebDAV }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+				input("app-settings-sync-endpoint", "WebDAV 对象地址", "https://server.example/sync.enc", endpoint.Get, endpoint.Set, false),
+				input("app-settings-sync-username", "账号（可选）", "", username.Get, username.Set, false),
+			}}
+		}}
+	}
+	githubFields := func() core.Node {
+		return core.Show{When: func() bool { return kind.Get() == syncprofile.GitHub }, Then: func(*core.Scope) core.Node {
+			return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+				input("app-settings-sync-endpoint", "GitHub API 地址", "https://api.github.com", apiEndpoint.Get, apiEndpoint.Set, false),
+				input("app-settings-sync-owner", "仓库所有者", "", owner.Get, owner.Set, false),
+				input("app-settings-sync-repository", "仓库名称", "", repository.Get, repository.Set, false),
+				input("app-settings-sync-path", "加密文件路径", "nspark-sync.json", path.Get, path.Set, false),
+			}}
+		}}
+	}
+	credentialLabel := func() string {
+		current := stateFunc()
+		if current.Configured && current.CredentialReady {
+			return "替换访问密码或令牌"
+		}
+		return "访问密码或令牌"
+	}
+	submit := func(current SyncTargetState) {
+		if disabled() {
+			return
+		}
+		value := secret.GetUntracked()
+		secret.Set("")
+		if value == "" {
+			failed.Set(true)
+			status.Set("请输入访问密码或令牌")
+			return
+		}
+		if len(value) > synccredential.MaxSecretBytes {
+			failed.Set(true)
+			status.Set("访问凭据超过本机存储上限（2560 字节）")
+			return
+		}
+		target := current.Target
+		if !current.Configured {
+			target = syncprofile.Target{Kind: kind.GetUntracked()}
+			if target.Kind == syncprofile.GitHub {
+				target.Endpoint, target.Owner = apiEndpoint.GetUntracked(), owner.GetUntracked()
+				target.Repository, target.Path = repository.GetUntracked(), path.GetUntracked()
+			} else {
+				target.Endpoint, target.Username = endpoint.GetUntracked(), username.GetUntracked()
+			}
+		}
+		if err := target.Validate(); err != nil {
+			failed.Set(true)
+			status.Set("目标信息无效，请检查 HTTPS 地址和仓库参数")
+			return
+		}
+		failed.Set(false)
+		status.Set("正在保存目标和本机凭据…")
+		secretBytes := []byte(value)
+		options.Configure(pageContext, target, secretBytes, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set(syncTargetError(err))
+				return
+			}
+			failed.Set(false)
+			if current.Configured {
+				status.Set("本机访问凭据已更新；未验证远端连接或上传数据")
+			} else {
+				status.Set("目标已保存。此阶段不会后台同步或上传数据")
+			}
+		})
+		clear(secretBytes)
+	}
+	return core.View{TestID: "app-settings-sync", Style: core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)}, Children: []core.Node{
+		core.Text{Content: "同步", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
+		core.Text{Content: "为 WebDAV 或 GitHub 自有仓库配置加密同步目标。同步口令不会保存或上传。",
+			Style: core.Style{Color: colors.subtle, FontSize: 13}},
+		core.View{TestID: "app-settings-sync-target", Role: core.RoleGroup, Style: core.Style{
+			Direction: core.Column, Gap: 12, Padding: core.All(16), Background: colors.card,
+			BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8,
+		}, StyleFunc: colors.cardStyle, Children: []core.Node{
+			core.Text{Content: "同步目标", Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
+			core.Dynamic(func(*core.Scope) core.Node {
+				current := targetState.Get()
+				if current.Configured {
+					return configuredTarget(current)
+				}
+				if current.Unavailable {
+					return nil
+				}
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+					core.Text{Content: "目标类型", Style: labelStyle}, targetSelect, webDAVFields(), githubFields(),
+				}}
+			}),
+			core.Dynamic(func(*core.Scope) core.Node {
+				problem := stateFunc().Problem
+				if problem == "" {
+					return nil
+				}
+				return core.Text{TestID: "app-settings-sync-problem", Role: core.RoleAlert, Content: problem,
+					Style: core.Style{Color: colors.danger, FontSize: 12}}
+			}),
+			core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+				core.Text{ContentFunc: credentialLabel, Style: labelStyle},
+				core.Input{
+					TestID: "app-settings-sync-credential", LabelFunc: credentialLabel,
+					Placeholder: "只保存在此 Windows 用户的凭据存储中",
+					Masked:      true, MaxLength: synccredential.MaxSecretBytes, Value: secret.Get, OnChange: secret.Set,
+					Disabled: disabled, Style: inputStyle,
+				},
+				core.Text{Content: "不会保存同步口令，也不会验证连接或上传数据。",
+					Style: core.Style{Color: colors.subtle, FontSize: 12}},
+			}},
+			core.Dynamic(func(*core.Scope) core.Node {
+				current := stateFunc()
+				if current.CredentialReady {
+					return core.Text{TestID: "app-settings-sync-credential-status", Content: "本机访问凭据已保存",
+						Style: core.Style{Color: colors.subtle, FontSize: 12}}
+				}
+				if current.Configured {
+					return core.Text{TestID: "app-settings-sync-credential-status", Role: core.RoleAlert,
+						Content: "目标已保存，但本机访问凭据不可用；请重新输入", Style: core.Style{Color: colors.danger, FontSize: 12}}
+				}
+				return nil
+			}),
+			base.Button{
+				TestID: "app-settings-sync-save", Label: "保存同步目标",
+				Disabled: disabled,
+				Style:    pluginSettingsPrimaryButtonStyle(colors),
+				OnPress:  func(core.PressEvent) { submit(stateFunc()) },
+				Children: []core.Node{core.Text{ContentFunc: func() string {
+					if stateFunc().Busy {
+						return "正在保存…"
+					}
+					if stateFunc().Configured {
+						return "更新本机凭据"
+					}
+					return "保存同步目标"
+				}}},
+			},
+			core.Dynamic(func(*core.Scope) core.Node {
+				message := status.Get()
+				if message == "" {
+					return nil
+				}
+				text := core.Text{TestID: "app-settings-sync-status", Content: message, Style: core.Style{Color: colors.subtle, FontSize: 12}}
+				if failed.Get() {
+					text.Role = core.RoleAlert
+					text.Style.Color = colors.danger
+				}
+				return text
+			}),
+		}},
+	}}
+}
+
+func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
+	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
+		core.Text{Content: label, Style: labelStyle},
+		core.Text{Content: value, Selectable: core.SelectableOn, Style: core.Style{Color: labelStyle.Color, FontSize: 12, FlexGrow: 1}},
+	}}
+}
+
+func syncTargetError(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return "操作已取消；已有目标和凭据未被删除"
+	case errors.Is(err, synccredential.ErrInvalidInput):
+		return "访问凭据格式无效或超过 2560 字节"
+	case errors.Is(err, ErrPreferenceBusy):
+		return "目标操作尚未结束，请稍后重试"
+	case errors.Is(err, syncprofile.ErrInvalidTarget):
+		return "目标信息无效，请检查 HTTPS 地址和仓库参数"
+	case errors.Is(err, syncprofile.ErrChanged):
+		return "目标配置已变化，重启应用后重新核对"
+	case errors.Is(err, syncprofile.ErrCredential):
+		return "无法确认本机凭据状态；目标和恢复记录保留，请重试"
+	case errors.Is(err, syncprofile.ErrExists):
+		return "已有目标配置无法覆盖；请核对当前设置"
+	default:
+		return "保存未完成，已停止修改；请重启后核对目标和凭据"
+	}
+}

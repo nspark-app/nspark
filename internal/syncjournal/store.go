@@ -113,6 +113,34 @@ func (store *Store) Profile() string {
 	return store.profile
 }
 
+// CheckDirectory 确认配套配置与日志使用同一已打开目录，不能仅比较可能被替换的路径字符串。
+// 不取得 directory 的所有权；调用方在核对期间保持句柄存活。
+func (store *Store) CheckDirectory(ctx context.Context, directory *os.Root) error {
+	if store == nil {
+		return ErrClosed
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if store.root == nil {
+		return ErrClosed
+	}
+	if directory == nil {
+		return ErrInvalidRoot
+	}
+	expected, err := directory.Stat(".")
+	if err != nil {
+		return ErrInvalidRoot
+	}
+	actual, err := store.root.Stat(".")
+	if err != nil || !os.SameFile(expected, actual) {
+		return ErrInvalidRoot
+	}
+	return ctx.Err()
+}
+
 func (store *Store) Load(ctx context.Context) (State, error) {
 	if store == nil {
 		return State{}, ErrClosed

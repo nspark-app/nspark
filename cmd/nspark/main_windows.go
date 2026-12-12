@@ -33,6 +33,7 @@ func main() {
 		},
 	)
 	a.EnablePreferencePersistence()
+	a.EnableSyncTargetSettings()
 	// 正式入口按用户设置自动检查插件更新；用户可在设置中关闭。
 	a.EnableAutomaticUpdateCheck()
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {

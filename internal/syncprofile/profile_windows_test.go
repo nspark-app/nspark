@@ -83,8 +83,12 @@ func TestProfileRejectsMissingCorruptOrNonregularFile(test *testing.T) {
 					test.Fatal(err)
 				}
 			}
-			if profile, err := Open(test.Context(), directory); !errors.Is(err, ErrInvalidProfile) || profile != nil {
-				test.Fatalf("invalid file accepted: %v", err)
+			want := ErrInvalidProfile
+			if testCase.name == "missing" {
+				want = ErrNotConfigured
+			}
+			if profile, err := Open(test.Context(), directory); !errors.Is(err, want) || profile != nil {
+				test.Fatalf("invalid/missing file result = %v", err)
 			}
 			if testCase.data != nil {
 				data, err := os.ReadFile(filename)
@@ -186,6 +190,31 @@ func TestProfileCancellationAndInvalidRoots(test *testing.T) {
 	var absent *Profile
 	if absent.ID() != "" || absent.Target() != (Target{}) || absent.Close() != nil {
 		test.Fatal("nil profile cleanup failed")
+	}
+}
+
+func TestEnsureDirectoryCreatesOnlyFixedChild(test *testing.T) {
+	test.Parallel()
+	parent := test.TempDir()
+	for _, name := range []string{"", ".", "..", "child/../escape", `child\\escape`} {
+		if path, err := EnsureDirectory(test.Context(), parent, name); !errors.Is(err, ErrInvalidProfile) || path != "" {
+			test.Fatalf("invalid child %q accepted: %v", name, err)
+		}
+	}
+	path, err := EnsureDirectory(test.Context(), parent, "sync")
+	if err != nil || path != filepath.Join(parent, "sync") {
+		test.Fatalf("create fixed child: %q, %v", path, err)
+	}
+	marker := filepath.Join(path, "retain")
+	if err := os.WriteFile(marker, []byte("keep"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if again, err := EnsureDirectory(test.Context(), parent, "sync"); err != nil || again != path {
+		test.Fatalf("reuse fixed child: %q, %v", again, err)
+	}
+	data, err := os.ReadFile(marker)
+	if err != nil || string(data) != "keep" {
+		test.Fatal("reusing the directory modified existing data")
 	}
 }
 

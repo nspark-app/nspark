@@ -9,6 +9,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
+	"github.com/nspark-dev/nspark/internal/syncprofile"
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
@@ -89,6 +90,24 @@ type TelemetryOptions struct {
 	Change func(bool)
 	// ResetID 由宿主保存新标识并丢弃旧标识的待发送事件，不改变统计开关。
 	ResetID func() error
+}
+
+// SyncTargetState 只展示目标元数据和已确认状态，不包含访问凭据或同步口令。
+type SyncTargetState struct {
+	Target          syncprofile.Target
+	Configured      bool
+	CredentialReady bool
+	Busy            bool
+	Unavailable     bool
+	Problem         string
+}
+
+// SyncTargetOptions 只配置目标和本机访问凭据，不启动同步网络任务。
+// Configure 在图线程同步复制秘密，调用方返回后可清理输入；后台完成后在应用根交付回调。
+// 应用根已销毁时不交付，页面须自行检查生命周期；State 只在图线程读取。
+type SyncTargetOptions struct {
+	State     func() SyncTargetState
+	Configure func(context.Context, syncprofile.Target, []byte, func(error))
 }
 
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
@@ -185,6 +204,7 @@ type Options struct {
 	AutoPaste      AutoPasteOptions
 	PluginUpdates  PluginUpdateOptions
 	Telemetry      TelemetryOptions
+	SyncTarget     SyncTargetOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
 	About          AboutOptions

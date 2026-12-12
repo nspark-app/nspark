@@ -20,6 +20,7 @@ import (
 var (
 	ErrInvalidTarget       = errors.New("syncprofile: invalid target")
 	ErrInvalidProfile      = errors.New("syncprofile: invalid profile")
+	ErrNotConfigured       = errors.New("syncprofile: target is not configured")
 	ErrChanged             = errors.New("syncprofile: profile changed")
 	ErrExists              = errors.New("syncprofile: profile already exists")
 	ErrClosed              = errors.New("syncprofile: closed")

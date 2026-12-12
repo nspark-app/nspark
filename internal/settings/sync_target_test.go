@@ -1,0 +1,253 @@
+package settings
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/syncprofile"
+)
+
+type syncTargetTestRequest struct {
+	ctx      context.Context
+	target   syncprofile.Target
+	secret   []byte
+	borrowed []byte
+	done     func(error)
+}
+
+type syncTargetTestHarness struct {
+	app      *nsgotest.App
+	surface  *nsgotest.Surface
+	state    *core.Signal[SyncTargetState]
+	requests chan syncTargetTestRequest
+}
+
+// 页面测试只捕获用户动作，不创建真实目标或读取用户凭据。
+func startSyncTargetPage(test *testing.T, initial SyncTargetState) *syncTargetTestHarness {
+	test.Helper()
+	harness := &syncTargetTestHarness{requests: make(chan syncTargetTestRequest, 4)}
+	harness.app = nsgotest.StartApp(test, func(scope *core.Scope) {
+		harness.state = core.NewSignal(scope, initial)
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{
+				State: harness.state.Get,
+				Configure: func(ctx context.Context, target syncprofile.Target, secret []byte, done func(error)) {
+					harness.requests <- syncTargetTestRequest{
+						ctx: ctx, target: target, secret: bytes.Clone(secret), borrowed: secret, done: done,
+					}
+					state := harness.state.GetUntracked()
+					state.Busy = true
+					harness.state.Set(state)
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	harness.surface = settingsTestSurface(test, harness.app)
+	return harness
+}
+
+func (harness *syncTargetTestHarness) publish(state SyncTargetState) {
+	harness.app.Post(func() { harness.state.Set(state) })
+	harness.app.Settle()
+}
+
+func (harness *syncTargetTestHarness) enterSecret(secret string) {
+	harness.surface.ScrollIntoView("id:app-settings-sync-credential")
+	harness.surface.Type("id:app-settings-sync-credential", secret)
+}
+
+func (harness *syncTargetTestHarness) save() {
+	harness.surface.ScrollIntoView("id:app-settings-sync-save")
+	harness.surface.Press("id:app-settings-sync-save")
+}
+
+func (harness *syncTargetTestHarness) request(test *testing.T) syncTargetTestRequest {
+	test.Helper()
+	select {
+	case request := <-harness.requests:
+		if !bytes.Equal(request.borrowed, make([]byte, len(request.borrowed))) {
+			test.Fatal("页面未清理交付后的凭据字节")
+		}
+		if harness.surface.Find("id:app-settings-sync-credential").Text != "" {
+			test.Fatal("提交后仍保留访问凭据输入")
+		}
+		return request
+	default:
+		test.Fatal("未交付目标配置请求")
+		return syncTargetTestRequest{}
+	}
+}
+
+func (harness *syncTargetTestHarness) chooseGitHub() {
+	harness.surface.ScrollIntoView("id:app-settings-sync-target-kind")
+	harness.surface.Focus("id:app-settings-sync-target-kind")
+	harness.surface.Key("down")
+	harness.surface.Press("role:option /^GitHub 仓库$/")
+}
+
+func TestSyncTargetWebDAVFormMapsAndClearsSecret(test *testing.T) {
+	harness := startSyncTargetPage(test, SyncTargetState{})
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc", Username: "test-user"}
+	button := harness.surface.Find("id:app-settings-sync-save")
+	if button.Style.Background != settingsColorsFor(false).text && button.Style.Background != settingsColorsFor(true).text {
+		test.Fatal("主要操作按钮被普通控件底色覆盖，导致浅色文字不可读")
+	}
+	harness.surface.Type("id:app-settings-sync-endpoint", target.Endpoint)
+	harness.surface.Type("id:app-settings-sync-username", target.Username)
+	harness.enterSecret("test-only-secret")
+	if !harness.surface.Find("id:app-settings-sync-credential").Input.Masked {
+		test.Fatal("访问凭据输入未遮蔽")
+	}
+	harness.save()
+	request := harness.request(test)
+	defer clear(request.secret)
+	if request.target != target || string(request.secret) != "test-only-secret" || request.ctx.Err() != nil {
+		test.Fatal("WebDAV 字段或凭据映射错误")
+	}
+	if !harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
+		test.Fatal("保存期间允许重复提交")
+	}
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true, CredentialReady: true})
+		request.done(nil)
+	})
+	harness.app.Settle()
+	if harness.surface.Exists("id:app-settings-sync-endpoint") || harness.surface.Exists("id:app-settings-sync-target-kind") {
+		test.Fatal("固定目标仍允许编辑")
+	}
+	if !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "不会后台同步或上传") {
+		test.Fatal("保存结果混同于同步完成")
+	}
+	if nsgotest.Target() != "" {
+		harness.surface.Screenshot("sync-target/webdav-saved")
+	}
+	harness.enterSecret("replacement-test-secret")
+	harness.save()
+	replacement := harness.request(test)
+	defer clear(replacement.secret)
+	if replacement.target != target || string(replacement.secret) != "replacement-test-secret" {
+		test.Fatal("更新凭据改变固定目标")
+	}
+}
+
+func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
+	harness := startSyncTargetPage(test, SyncTargetState{})
+	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/unused.enc")
+	harness.surface.Type("id:app-settings-sync-username", "unused-user")
+	harness.enterSecret("discarded-test-secret")
+	harness.chooseGitHub()
+	if harness.surface.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("切换目标后复用旧凭据输入")
+	}
+	harness.surface.Type("id:app-settings-sync-owner", "test-owner")
+	harness.surface.Type("id:app-settings-sync-repository", "test-repository")
+	harness.enterSecret("test-only-token")
+	if nsgotest.Target() != "" {
+		harness.surface.Screenshot("sync-target/github-form")
+	}
+	harness.save()
+	request := harness.request(test)
+	defer clear(request.secret)
+	want := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "test-owner",
+		Repository: "test-repository", Path: "nspark-sync.json",
+	}
+	if request.target != want || string(request.secret) != "test-only-token" {
+		test.Fatal("GitHub 字段包含 WebDAV 旧值或默认地址错误")
+	}
+}
+
+func TestSyncTargetStateUpdatesPreserveEditingNodes(test *testing.T) {
+	harness := startSyncTargetPage(test, SyncTargetState{})
+	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/in-progress")
+	endpointID := harness.surface.Find("id:app-settings-sync-endpoint").ID
+	harness.enterSecret("editing-test-secret")
+	credentialID := harness.surface.Find("id:app-settings-sync-credential").ID
+	rootID := harness.surface.Find("id:app-settings-sync").ID
+	harness.publish(SyncTargetState{Problem: "本机状态已刷新"})
+	field := harness.surface.Find("id:app-settings-sync-credential")
+	if field.ID != credentialID || !field.Focused || field.Text != "editing-test-secret" ||
+		harness.surface.Find("id:app-settings-sync-endpoint").ID != endpointID ||
+		harness.surface.Find("id:app-settings-sync").ID != rootID {
+		test.Fatal("后台状态更新重建输入或丢失编辑焦点")
+	}
+	harness.publish(SyncTargetState{Busy: true})
+	if !harness.surface.Find("id:app-settings-sync-credential").Props.Disabled ||
+		!harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
+		test.Fatal("忙碌期间仍允许输入或保存")
+	}
+	harness.publish(SyncTargetState{Unavailable: true, Problem: "目标不可用"})
+	if harness.surface.Exists("id:app-settings-sync-endpoint") ||
+		!harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
+		test.Fatal("不可用目标仍允许修改")
+	}
+}
+
+func TestSyncTargetValidationAndFailureNeverExposeSecret(test *testing.T) {
+	harness := startSyncTargetPage(test, SyncTargetState{})
+	harness.save()
+	if harness.surface.Find("id:app-settings-sync-status").Text != "请输入访问密码或令牌" {
+		test.Fatal("缺少凭据未提示")
+	}
+	harness.surface.Type("id:app-settings-sync-endpoint", "http://dav.example.test/invalid")
+	harness.enterSecret("invalid-target-test-secret")
+	harness.save()
+	if len(harness.requests) != 0 || harness.surface.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("无效目标已提交或仍保留秘密")
+	}
+	harness.surface.ScrollIntoView("id:app-settings-sync-endpoint")
+	harness.surface.Clear("id:app-settings-sync-endpoint")
+	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/sync.enc")
+	harness.enterSecret(strings.Repeat("密", 900))
+	harness.save()
+	if len(harness.requests) != 0 || !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "2560") {
+		test.Fatal("未按字节限制 Unicode 凭据")
+	}
+	harness.enterSecret("private-test-secret")
+	harness.save()
+	request := harness.request(test)
+	defer clear(request.secret)
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{})
+		request.done(errors.New("private-test-secret backend details"))
+	})
+	harness.app.Settle()
+	message := harness.surface.Find("id:app-settings-sync-status")
+	if message.Props.Role != core.RoleAlert || strings.Contains(message.Text, "private-test-secret") ||
+		!strings.Contains(message.Text, "保存未完成") {
+		test.Fatal("保存失败泄露原始错误或未标记失败")
+	}
+}
+
+func TestSyncTargetLeavingPageCancelsAndIgnoresLateResult(test *testing.T) {
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
+	harness := startSyncTargetPage(test, SyncTargetState{Target: target, Configured: true})
+	harness.enterSecret("page-test-secret")
+	harness.save()
+	request := harness.request(test)
+	defer clear(request.secret)
+	harness.surface.Press("id:app-settings-nav-general")
+	if !errors.Is(request.ctx.Err(), context.Canceled) {
+		test.Fatal("离页未取消请求")
+	}
+	harness.surface.Press("id:app-settings-nav-sync")
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true, CredentialReady: true})
+		request.done(errors.New("late private details"))
+	})
+	harness.app.Settle()
+	if harness.surface.Exists("id:app-settings-sync-status") ||
+		harness.surface.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("旧页回调污染新页面或恢复秘密输入")
+	}
+	if harness.surface.Find("id:app-settings-sync-credential-status").Text != "本机访问凭据已保存" {
+		test.Fatal("未显示宿主实际确认的凭据状态")
+	}
+}

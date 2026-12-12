@@ -9,6 +9,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 
 	"github.com/nspark-dev/nspark/internal/syncjournal"
@@ -65,6 +66,9 @@ func Create(ctx context.Context, directory string, target Target) (*Profile, err
 	}
 	journal, err = syncjournal.Open(directory, profile.ID)
 	if err != nil {
+		return nil, err
+	}
+	if err := journal.CheckDirectory(ctx, root); err != nil {
 		return nil, err
 	}
 	state, err := journal.Load(ctx)
@@ -129,6 +133,9 @@ func Open(ctx context.Context, directory string) (*Profile, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := journal.CheckDirectory(ctx, root); err != nil {
+		return nil, err
+	}
 	locked, err := readProfile(ctx, root)
 	if err != nil {
 		return nil, err
@@ -138,6 +145,43 @@ func Open(ctx context.Context, directory string) (*Profile, error) {
 	}
 	ready = true
 	return newProfile(ctx, root, journal, profile), nil
+}
+
+// EnsureDirectory 只在经过逐级检查的现有目录下创建一个固定末级目录。
+// 它不清理目录、不覆盖文件；并发创建时重新核对最终类型。
+func EnsureDirectory(ctx context.Context, parent, name string) (string, error) {
+	if name == "" || name == "." || name == ".." || filepath.Base(name) != name ||
+		strings.ContainsAny(name, `/\\`) {
+		return "", ErrInvalidProfile
+	}
+	root, err := openRoot(ctx, parent)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	if err := root.Mkdir(name, 0o700); err != nil && !errors.Is(err, fs.ErrExist) {
+		return "", ErrIO
+	}
+	info, err := root.Lstat(name)
+	if err != nil || unsafeInfo(info) || !info.IsDir() {
+		return "", ErrInvalidProfile
+	}
+	child, err := root.OpenRoot(name)
+	if err != nil {
+		return "", ErrInvalidProfile
+	}
+	defer child.Close()
+	opened, err := child.Stat(".")
+	if err != nil || !os.SameFile(info, opened) {
+		return "", ErrInvalidProfile
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	return filepath.Join(parent, name), nil
 }
 
 func newProfile(ctx context.Context, root *os.Root, journal *syncjournal.Store, data document) *Profile {
@@ -158,6 +202,16 @@ func (profile *Profile) Target() Target {
 		return Target{}
 	}
 	return profile.document.Target
+}
+
+// Check 核对 profile 生命周期和磁盘身份，不联网或读取访问凭据。
+func (profile *Profile) Check(ctx context.Context) error {
+	_, finish, err := profile.begin(ctx)
+	if err != nil {
+		return err
+	}
+	finish()
+	return nil
 }
 
 func (profile *Profile) Close() error {
@@ -262,6 +316,13 @@ func readProfile(ctx context.Context, root *os.Root) (document, error) {
 		return document{}, err
 	}
 	info, err := root.Lstat(profileFilename)
+	if errors.Is(err, fs.ErrNotExist) {
+		// 已有固定日志却缺少目标身份属于损坏，不是可重新配置的空目录。
+		if _, stateErr := root.Lstat("state.json"); !errors.Is(stateErr, fs.ErrNotExist) {
+			return document{}, ErrInvalidProfile
+		}
+		return document{}, ErrNotConfigured
+	}
 	if err != nil || unsafeInfo(info) || !info.Mode().IsRegular() || info.Size() > maxProfileBytes {
 		return document{}, ErrInvalidProfile
 	}

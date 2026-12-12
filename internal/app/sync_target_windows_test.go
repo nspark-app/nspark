@@ -1,0 +1,417 @@
+package app
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"io"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncjournal"
+	"github.com/nspark-dev/nspark/internal/syncprofile"
+)
+
+// 所有目标 UI/宿主测试注入隔离的凭据存储，不写入当前用户的 Windows 凭据管理器。
+type syncTestVault struct {
+	mu               sync.Mutex
+	values           map[string][]byte
+	writes           int
+	reads            int
+	writeErr         error
+	writeBeforeError bool
+	getErr           error
+	onSet            func()
+	onGet            func()
+}
+
+func (vault *syncTestVault) Get(id string) ([]byte, error) {
+	vault.mu.Lock()
+	vault.reads++
+	callback := vault.onGet
+	vault.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.getErr != nil {
+		return nil, vault.getErr
+	}
+	value, exists := vault.values[id]
+	if !exists {
+		return nil, synccredential.ErrNotFound
+	}
+	return bytes.Clone(value), nil
+}
+
+func (vault *syncTestVault) Set(id string, secret []byte) error {
+	vault.mu.Lock()
+	vault.writes++
+	callback := vault.onSet
+	vault.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writeErr != nil && !vault.writeBeforeError {
+		return vault.writeErr
+	}
+	if vault.values == nil {
+		vault.values = make(map[string][]byte)
+	}
+	vault.values[id] = bytes.Clone(secret)
+	return vault.writeErr
+}
+
+func syncHostState(app *nsgotest.App, host *syncTargetHost) settingsview.SyncTargetState {
+	var state settingsview.SyncTargetState
+	app.Post(func() { state = host.state.GetUntracked() })
+	app.Settle()
+	return state
+}
+
+func startSyncTargetHost(test *testing.T, vault *syncTestVault, setup func(*core.Scope)) (*nsgotest.App, *syncTargetHost) {
+	test.Helper()
+	var host *syncTargetHost
+	app := nsgotest.StartApp(test, func(owner *core.Scope) {
+		if setup != nil {
+			setup(owner)
+		}
+		host = newSyncTargetHost(owner, vault)
+	}, testDesktopEnvironment())
+	return app, host
+}
+
+func waitSyncTargetIdle(app *nsgotest.App, host *syncTargetHost) {
+	app.WaitUntil(5*time.Second, func() bool { return !syncHostState(app, host).Busy })
+}
+
+func fixtureSyncTarget() syncprofile.Target {
+	return syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/nspark.enc", Username: "test-user"}
+}
+
+func saveSyncTarget(app *nsgotest.App, host *syncTargetHost, ctx context.Context, target syncprofile.Target, secret []byte) error {
+	result := make(chan error, 1)
+	app.Post(func() {
+		host.configure(ctx, target, secret, func(err error) { result <- err })
+		clear(secret)
+	})
+	var savedErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case savedErr = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	return savedErr
+}
+
+func TestSyncTargetHostPersistsAndKeepsApplicationLifetime(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	if state := syncHostState(app, host); state.Configured || state.Unavailable {
+		test.Fatal("new target was not idle")
+	}
+	ctx, cancel := context.WithCancel(test.Context())
+	if err := saveSyncTarget(app, host, ctx, fixtureSyncTarget(), []byte("test-only-access-secret")); err != nil {
+		test.Fatal(err)
+	}
+	cancel()
+	state := syncHostState(app, host)
+	if !state.Configured || !state.CredentialReady || state.Target != fixtureSyncTarget() || state.Problem != "" {
+		test.Fatal("save did not publish confirmed state")
+	}
+	app.Post(func() {
+		if err := host.profile.Check(test.Context()); err != nil {
+			test.Errorf("save cancellation killed profile: %v", err)
+		}
+	})
+	app.Settle()
+	data, err := os.ReadFile(filepath.Join(host.dataDir, "sync", "profile.json"))
+	if err != nil || bytes.Contains(data, []byte("test-only-access-secret")) {
+		test.Fatal("missing profile or plaintext access secret")
+	}
+	if _, err := os.Stat(filepath.Join(host.dataDir, "sync", "state.json")); !errors.Is(err, os.ErrNotExist) {
+		test.Fatal("configuring target created a synchronization transaction")
+	}
+	var id string
+	app.Post(func() { id = host.profile.ID(); host.Close() })
+	app.Settle()
+	reopened, err := syncprofile.Open(test.Context(), filepath.Join(host.dataDir, "sync"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer reopened.Close()
+	secret, err := vault.Get(reopened.ID())
+	defer clear(secret)
+	if err != nil || string(secret) != "test-only-access-secret" || reopened.ID() != id {
+		test.Fatal("target or credential binding did not survive reopen")
+	}
+}
+
+func TestSyncTargetCredentialFailuresPreserveTargetAndAllowRetry(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("故障注入在无头模式验证")
+	}
+	for _, afterWrite := range []bool{false, true} {
+		name := "before write"
+		if afterWrite {
+			name = "after write"
+		}
+		test.Run(name, func(test *testing.T) {
+			vault := &syncTestVault{writeErr: errors.New("private backend details"), writeBeforeError: afterWrite}
+			app, host := startSyncTargetHost(test, vault, nil)
+			waitSyncTargetIdle(app, host)
+			if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-only-first-secret")); !errors.Is(err, syncprofile.ErrCredential) {
+				test.Fatal(err)
+			}
+			state := syncHostState(app, host)
+			if !state.Configured || state.CredentialReady != afterWrite || state.Unavailable {
+				test.Fatal("credential failure lost target or reported an invented state")
+			}
+			vault.mu.Lock()
+			vault.writeErr = nil
+			vault.mu.Unlock()
+			if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-only-second-secret")); err != nil {
+				test.Fatal(err)
+			}
+			if state := syncHostState(app, host); !state.CredentialReady || state.Problem != "" {
+				test.Fatal("retry did not clear failure")
+			}
+			changed := fixtureSyncTarget()
+			changed.Endpoint = "https://other.example.test/nspark.enc"
+			if err := saveSyncTarget(app, host, test.Context(), changed, []byte("wrong-target-secret")); !errors.Is(err, syncprofile.ErrChanged) {
+				test.Fatal(err)
+			}
+			vault.mu.Lock()
+			defer vault.mu.Unlock()
+			if vault.writes != 2 || len(vault.values) != 1 {
+				test.Fatal("retarget request changed credentials")
+			}
+		})
+	}
+}
+
+func TestSyncTargetSaveRejectsCanceledAndPreservesConfirmedLateWrite(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	if err := saveSyncTarget(app, host, ctx, fixtureSyncTarget(), []byte("unused-test-secret")); !errors.Is(err, context.Canceled) {
+		test.Fatal(err)
+	}
+	ctx, cancel = context.WithCancel(test.Context())
+	defer cancel()
+	vault.mu.Lock()
+	vault.onSet = cancel
+	vault.mu.Unlock()
+	if err := saveSyncTarget(app, host, ctx, fixtureSyncTarget(), []byte("confirmed-test-secret")); err != nil {
+		test.Fatalf("late cancellation denied confirmed write: %v", err)
+	}
+	if state := syncHostState(app, host); !state.CredentialReady {
+		test.Fatal("late write missing")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 1 {
+		test.Fatal("pre-canceled request wrote credentials")
+	}
+}
+
+func TestSyncTargetInitializationBlocksConcurrentSave(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("初始化并发控制在无头模式验证")
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	vault := &syncTestVault{onGet: func() { once.Do(func() { close(entered); <-release }) }}
+	var unblock sync.Once
+	defer unblock.Do(func() { close(release) })
+	app, host := startSyncTargetHost(test, vault, func(owner *core.Scope) {
+		directory, err := syncprofile.EnsureDirectory(test.Context(), owner.DataDir(), "sync")
+		if err != nil {
+			test.Fatal(err)
+		}
+		profile, err := syncprofile.Create(test.Context(), directory, fixtureSyncTarget())
+		if err != nil {
+			test.Fatal(err)
+		}
+		if err := profile.Close(); err != nil {
+			test.Fatal(err)
+		}
+	})
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		test.Fatal("credential read did not start")
+	}
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("unused-test-secret")); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+		test.Fatal(err)
+	}
+	unblock.Do(func() { close(release) })
+	waitSyncTargetIdle(app, host)
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 0 {
+		test.Fatal("save raced initialization")
+	}
+}
+
+func TestSyncTargetHostDoesNotRecreateDamagedIdentity(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, func(owner *core.Scope) {
+		directory, err := syncprofile.EnsureDirectory(test.Context(), owner.DataDir(), "sync")
+		if err != nil {
+			test.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(directory, "state.json"), []byte(`{"retained":"evidence"}`), 0o600); err != nil {
+			test.Fatal(err)
+		}
+	})
+	waitSyncTargetIdle(app, host)
+	if state := syncHostState(app, host); !state.Unavailable || state.Configured {
+		test.Fatal("orphan journal treated as unconfigured target")
+	}
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("unused-test-secret")); !errors.Is(err, syncprofile.ErrInvalidProfile) {
+		test.Fatal(err)
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 0 || vault.reads != 0 {
+		test.Fatal("damaged identity touched credential store")
+	}
+}
+
+func TestSyncTargetHostRejectsChangedProfileBeforeCredentialWrite(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("original-test-secret")); err != nil {
+		test.Fatal(err)
+	}
+	filename := filepath.Join(host.dataDir, "sync", "profile.json")
+	if err := os.WriteFile(filename, []byte(`{"damaged":"identity"}`), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("unused-test-secret")); !errors.Is(err, syncprofile.ErrInvalidProfile) {
+		test.Fatal(err)
+	}
+	if state := syncHostState(app, host); !state.Configured || !state.Unavailable {
+		test.Fatal("changed profile did not stop further modifications")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 1 {
+		test.Fatal("changed profile accepted credential replacement")
+	}
+	for _, secret := range vault.values {
+		if string(secret) != "original-test-secret" {
+			test.Fatal("changed profile lost original credential")
+		}
+	}
+}
+
+func TestSyncTargetHostCloseWaitsAndSuppressesLateCallback(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("阻塞系统调用与关闭顺序在无头模式验证")
+	}
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	vault := &syncTestVault{onSet: func() { close(entered); <-release }}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	callbacks := 0
+	app.Post(func() {
+		host.configure(test.Context(), fixtureSyncTarget(), []byte("retained-test-secret"), func(error) { callbacks++ })
+	})
+	app.Settle()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		test.Fatal("credential write did not start")
+	}
+	checked := make(chan error, 1)
+	go func() {
+		defer unblock()
+		select {
+		case <-host.ctx.Done():
+			opened, err := syncprofile.Open(test.Context(), filepath.Join(host.dataDir, "sync"))
+			if opened != nil {
+				_ = opened.Close()
+			}
+			checked <- err
+		case <-test.Context().Done():
+			checked <- test.Context().Err()
+		}
+	}()
+	app.Post(host.Close)
+	app.Settle()
+	if err := <-checked; !errors.Is(err, syncjournal.ErrLocked) {
+		test.Fatal("profile lock released before blocked credential write completed")
+	}
+	app.Settle()
+	if callbacks != 0 || host.profile != nil {
+		test.Fatal("closed host delivered a stale result or retained its profile")
+	}
+	reopened, err := syncprofile.Open(test.Context(), filepath.Join(host.dataDir, "sync"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer reopened.Close()
+	secret, err := vault.Get(reopened.ID())
+	defer clear(secret)
+	if err != nil || string(secret) != "retained-test-secret" {
+		test.Fatal("close deleted a late confirmed credential")
+	}
+}
+
+func TestApplicationSyncTargetSettingsUsesIsolatedCredentialVault(test *testing.T) {
+	vault := &syncTestVault{}
+	host := New(nil, noApplications, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	host.EnablePreferencePersistence()
+	host.EnableSyncTargetSettings()
+	host.syncCredentials = vault
+	app := nsgotest.StartApp(test, func(owner *core.Scope) { host.start(test.Context(), owner) }, testDesktopEnvironment())
+	panel := launcherPanel(test, app)
+	panel.Type("id:launcher-query", "同步设置")
+	panel.Key("enter")
+	panel.WaitFor("id:app-settings-sync", 3*time.Second)
+	panel.WaitUntil(5*time.Second, func() bool { return !panel.Find("id:app-settings-sync-save").Props.Disabled })
+	panel.Type("id:app-settings-sync-endpoint", fixtureSyncTarget().Endpoint)
+	panel.Type("id:app-settings-sync-username", fixtureSyncTarget().Username)
+	panel.ScrollIntoView("id:app-settings-sync-credential")
+	panel.Type("id:app-settings-sync-credential", "ui-test-access-secret")
+	panel.ScrollIntoView("id:app-settings-sync-save")
+	panel.Press("id:app-settings-sync-save")
+	panel.WaitFor("id:app-settings-sync-credential-status", 5*time.Second)
+	if panel.Find("id:app-settings-sync-credential-status").Text != "本机访问凭据已保存" {
+		test.Fatal("formal target UI did not confirm local credential")
+	}
+	if panel.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("access secret left in UI")
+	}
+	panel.Press("id:app-settings-nav-general")
+	panel.Press("id:app-settings-nav-sync")
+	panel.WaitFor("id:app-settings-sync-credential-status", 2*time.Second)
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 1 || len(vault.values) != 1 {
+		test.Fatal("formal target UI did not use injected vault exactly once")
+	}
+}

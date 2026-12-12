@@ -1,6 +1,6 @@
 //go:build windows && integration
 
-package syncprofile
+package syncprofile_test
 
 import (
 	"bytes"
@@ -20,11 +20,47 @@ import (
 	"github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
+	"github.com/nspark-dev/nspark/internal/syncmerge"
+	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
+
+type credentialFunc func(string) ([]byte, error)
+
+func (read credentialFunc) Get(id string) ([]byte, error) { return read(id) }
+
+func connectionOptions(test *testing.T, profile *syncprofile.Profile, client *http.Client) syncprofile.ConnectOptions {
+	test.Helper()
+	codec, err := settings.NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	return syncprofile.ConnectOptions{
+		Enabled: true, Codec: codec, HTTPClient: client,
+		Credentials: credentialFunc(func(id string) ([]byte, error) {
+			if id != profile.ID() {
+				test.Error("credential identity mismatch")
+			}
+			return []byte("test-only-access-secret"), nil
+		}),
+	}
+}
+
+func localSnapshot(test *testing.T) syncmerge.Snapshot {
+	test.Helper()
+	codec, err := settings.NewSyncPreferencesCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	snapshot, err := codec.Snapshot(map[string]string{"appearance": "dark"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	return snapshot
+}
 
 // 本地 TLS 服务验证真实传输和日志配对；不使用用户凭据，不访问真实远端账号。
 func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
-	for _, kind := range []string{WebDAV, GitHub} {
+	for _, kind := range []string{syncprofile.WebDAV, syncprofile.GitHub} {
 		test.Run(kind, func(test *testing.T) {
 			var mutex sync.Mutex
 			var payload []byte
@@ -33,7 +69,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				mutex.Lock()
 				defer mutex.Unlock()
-				if kind == WebDAV {
+				if kind == syncprofile.WebDAV {
 					username, pw, ok := request.BasicAuth()
 					if !ok || username != "sync-user" || pw != "test-only-access-secret" || request.URL.Path != "/dav/object.enc" {
 						test.Error("WebDAV target or credential mismatch")
@@ -54,7 +90,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						response.WriteHeader(http.StatusNotFound)
 						return
 					}
-					if kind == WebDAV {
+					if kind == syncprofile.WebDAV {
 						_, _ = response.Write(payload)
 					} else {
 						data, err := json.Marshal(map[string]any{
@@ -72,7 +108,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 					if err != nil {
 						test.Error(err)
 					}
-					if kind == WebDAV {
+					if kind == syncprofile.WebDAV {
 						if request.Header.Get("If-None-Match") != "*" {
 							test.Error("missing create condition")
 						}
@@ -102,14 +138,14 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 				}
 			}))
 			defer server.Close()
-			target := webDAVTarget()
-			target.Endpoint = server.URL + "/dav/object.enc"
-			if kind == GitHub {
-				target = githubTarget()
-				target.Endpoint = server.URL + "/api/v3"
+			target := syncprofile.Target{Kind: kind, Endpoint: server.URL + "/dav/object.enc", Username: "sync-user"}
+			if kind == syncprofile.GitHub {
+				target = syncprofile.Target{
+					Kind: kind, Endpoint: server.URL + "/api/v3", Owner: "example", Repository: "config", Path: "sync/nspark.enc",
+				}
 			}
 			directory := test.TempDir()
-			profile, err := Create(test.Context(), directory, target)
+			profile, err := syncprofile.Create(test.Context(), directory, target)
 			if err != nil {
 				test.Fatal(err)
 			}
@@ -137,7 +173,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			if err := profile.Close(); err != nil {
 				test.Fatal(err)
 			}
-			profile, err = Open(test.Context(), directory)
+			profile, err = syncprofile.Open(test.Context(), directory)
 			if err != nil {
 				test.Fatal(err)
 			}
@@ -178,7 +214,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			if err != nil {
 				test.Fatal(err)
 			}
-			profileBytes, err := os.ReadFile(filepath.Join(directory, profileFilename))
+			profileBytes, err := os.ReadFile(filepath.Join(directory, "profile.json"))
 			if err != nil {
 				test.Fatal(err)
 			}

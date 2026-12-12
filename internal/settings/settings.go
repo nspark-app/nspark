@@ -36,6 +36,8 @@ const (
 const (
 	// SectionGeneral 标识通用设置分组，当前提供全局呼出快捷键设置。
 	SectionGeneral = "general"
+	// SectionSync 标识同步目标设置分组。
+	SectionSync = "sync"
 	// SectionAppearance 标识外观设置分组。
 	SectionAppearance = "appearance"
 	// SectionPlugins 标识已安装插件分组。
@@ -490,6 +492,10 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 		content = core.Func(func(scope *core.Scope) core.Node {
 			return generalSettingsPage(scope, settings, colors)
 		})
+	case SectionSync:
+		content = core.Func(func(scope *core.Scope) core.Node {
+			return syncTargetPage(scope, settings.SyncTarget, colors)
+		})
 	case SectionPlugins:
 		content = core.Func(func(page *core.Scope) core.Node {
 			colors.view = page
@@ -552,6 +558,9 @@ func settingsSidebar(colors settingsTheme, section *core.Signal[string], setting
 				Style:   core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold},
 			},
 			settingsNavButton(colors, section, settings, SectionGeneral, "通用设置", "app-settings-nav-general"),
+			core.Show{When: func() bool { return settings.SyncTarget.State != nil }, Then: func(*core.Scope) core.Node {
+				return settingsNavButton(colors, section, settings, SectionSync, "同步", "app-settings-nav-sync")
+			}},
 			settingsNavButton(colors, section, settings, SectionAppearance, "外观", "app-settings-nav-appearance"),
 			settingsNavButton(colors, section, settings, SectionPlugins, "已安装插件", "app-settings-nav-plugins"),
 			core.Show{When: func() bool { return settings.Market.State != nil }, Then: func(*core.Scope) core.Node {
@@ -620,6 +629,8 @@ func settingsNavButton(colors settingsTheme, section *core.Signal[string], setti
 // settingsNavigationIcon 只使用通用 Lucide 图标，不复制参考产品的品牌素材。
 func settingsNavigationIcon(section string) *core.SVG {
 	switch section {
+	case SectionSync:
+		return lucide.CloudSync()
 	case SectionPlugins:
 		return lucide.Puzzle()
 	case SectionMarket:

@@ -3,6 +3,7 @@ package syncprofile
 import (
 	"bytes"
 	"context"
+	"encoding/json/jsontext"
 	"errors"
 	"io"
 	"net/http"
@@ -13,10 +14,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/nspark-dev/nspark/internal/settings"
+	"github.com/google/jsonschema-go/jsonschema"
+
 	"github.com/nspark-dev/nspark/internal/synccredential"
 	"github.com/nspark-dev/nspark/internal/syncflow"
+	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
+	"github.com/nspark-dev/nspark/internal/syncpayload"
 )
 
 type credentialFunc func(string) ([]byte, error)
@@ -29,12 +33,33 @@ func (roundTrip transportFunc) RoundTrip(request *http.Request) (*http.Response,
 	return roundTrip(request)
 }
 
+type testCheckpointCodec struct{ *syncpayload.Codec }
+
+func (testCheckpointCodec) ValidateCheckpoint(_ syncmerge.Snapshot, data []byte) error {
+	checkpoint, err := syncinventory.DecodeCheckpoint(data)
+	if err != nil {
+		return err
+	}
+	return checkpoint.CheckBaseline(syncmerge.Snapshot{})
+}
+
 func connectionOptions(test *testing.T, profile *Profile, client *http.Client) ConnectOptions {
 	test.Helper()
-	codec, err := settings.NewSyncConfigurationCodec()
+	payload, err := syncpayload.New(2, &jsonschema.Schema{
+		Type: "object", Required: []string{"preferences"},
+		Properties: map[string]*jsonschema.Schema{
+			"preferences": {Properties: map[string]*jsonschema.Schema{
+				"tombstone": {Const: jsonschema.Ptr(any(false))},
+				"fields": {Type: "object", Properties: map[string]*jsonschema.Schema{
+					"appearance": {Type: "string", Enum: []any{"light", "dark"}},
+				}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}}},
+			}},
+		}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+	})
 	if err != nil {
 		test.Fatal(err)
 	}
+	codec := testCheckpointCodec{Codec: payload}
 	return ConnectOptions{
 		Enabled: true, Codec: codec, HTTPClient: client,
 		Credentials: credentialFunc(func(id string) ([]byte, error) {
@@ -48,15 +73,9 @@ func connectionOptions(test *testing.T, profile *Profile, client *http.Client) C
 
 func localSnapshot(test *testing.T) syncmerge.Snapshot {
 	test.Helper()
-	codec, err := settings.NewSyncPreferencesCodec()
-	if err != nil {
-		test.Fatal(err)
-	}
-	snapshot, err := codec.Snapshot(map[string]string{"appearance": "dark"})
-	if err != nil {
-		test.Fatal(err)
-	}
-	return snapshot
+	return syncmerge.Snapshot{"preferences": {ID: "preferences", Fields: map[string]jsontext.Value{
+		"appearance": jsontext.Value(`"dark"`),
+	}}}
 }
 
 func TestConnectRejectsDisabledMissingAndInvalidCredentials(test *testing.T) {

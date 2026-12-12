@@ -30,6 +30,7 @@ const (
 	Version         = "0.1.0"
 	appSettingsID   = "nspark:settings"
 	appGeneralID    = "nspark:settings-general"
+	appSyncID       = "nspark:settings-sync"
 	appAppearanceID = "nspark:settings-appearance"
 	appPluginsID    = "nspark:plugins"
 	appMarketID     = "nspark:market"
@@ -63,6 +64,9 @@ type Application struct {
 	automaticUpdateCheck bool
 	// durablePreferences 由正式组合根开启；测试默认保留注入的 NSGo 内存存储。
 	durablePreferences bool
+	// syncTargets 由正式组合根启用本机目标设置；不表示启用远端同步。
+	syncTargets     bool
+	syncCredentials credentialVault
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
@@ -95,6 +99,15 @@ func (a *Application) EnableAutomaticUpdateCheck() {
 // EnablePreferencePersistence 为六项主应用偏好启用受检、整份提交的本机存储。
 func (a *Application) EnablePreferencePersistence() {
 	a.durablePreferences = true
+}
+
+// EnableSyncTargetSettings 开放本机目标与凭据设置，不启用后台同步。
+func (a *Application) EnableSyncTargetSettings() {
+	a.syncTargets = true
+	a.settings = mergeEntries(a.settings, []search.Entry{{
+		ID: appSyncID, Title: "同步设置", Kind: search.HostSetting,
+		Keywords: []string{"WebDAV", "GitHub", "同步目标"},
+	}})
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -205,6 +218,9 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
 		host.openPlugin, host.closePlugin, telemetryRecords...,
 	)
+	if a.syncTargets {
+		settings.SyncTarget = newSyncTargetHost(cx, a.syncCredentials).options()
+	}
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
 	host.dynamicSearch = newDynamicSearchHost(cx, dynamicSearchOptions{
@@ -439,12 +455,13 @@ func (a *Application) launcherContent(
 							return errors.New("app: settings panel is unavailable")
 						}
 						openSettings()
-					case appGeneralID, appAppearanceID, appPluginsID, appMarketID, appAboutID:
+					case appGeneralID, appSyncID, appAppearanceID, appPluginsID, appMarketID, appAboutID:
 						if a.openSettingsSection == nil {
 							return errors.New("app: settings sections are unavailable")
 						}
 						sections := map[string]string{
 							appGeneralID:    settingsview.SectionGeneral,
+							appSyncID:       settingsview.SectionSync,
 							appAppearanceID: settingsview.SectionAppearance,
 							appPluginsID:    settingsview.SectionPlugins,
 							appMarketID:     settingsview.SectionMarket,

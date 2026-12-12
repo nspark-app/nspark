@@ -211,6 +211,8 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 - GitHub 使用默认分支的 Contents API，更新传入读取所得 blob SHA，创建不携带 SHA，新版本从 `content.sha` 获取。按 [GitHub Contents API 小文件边界](https://docs.github.com/en/rest/repos/contents?apiVersion=2022-11-28#get-repository-content)，当前保守限制为 1,000,000 字节；不实现大文件 raw/blob 路径或仓库级事务。
 - 所有写入都必须带条件，失败不会自动覆盖重试。提交后响应丢失可能意味着远端已写入，调用方必须重新读取核对，不能把错误当作“远端未改变”。本地 TLS 服务器和注入传输测试不能替代真实 WebDAV/GitHub 兼容性验收。
 
+`internal/syncproto` 只编解码候选外壳：通过 JSON Schema、严格 JSON 和规范 Base64 检查结构与大小；算法标识和正整数载荷 schema 版本仅作不透明字段保存，不表示宿主已支持。密码学层仍须拒绝不支持的套件和载荷版本，并在认证解密成功后才能使用数据，不能把格式校验当作加密或认证证明。
+
 同步的 KDF/AEAD 参数、载荷 schema、密钥轮换、凭据安全保存和冲突界面仍待完成；现有本地加密备份不等于远端同步协议。
 
 ## 测试

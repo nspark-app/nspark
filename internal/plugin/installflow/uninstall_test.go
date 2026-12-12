@@ -17,6 +17,13 @@ import (
 func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	t.Parallel()
 	installer, dataDir, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "retained", "value"); err != nil {
+		t.Fatal(err)
+	}
 
 	dataFile := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID, "kept.txt")
 	tempFile := filepath.Join(dataDir, storeDirname, "plugin-temp", record.Manifest.ID, "scratch.tmp")
@@ -50,6 +57,9 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "保留" {
 		t.Fatalf("插件数据被修改：%q, %v", data, err)
 	}
+	if value, found, err := pluginData.GetItem(t.Context(), "retained"); err != nil || !found || value != "value" {
+		t.Fatalf("插件 KV 数据未保留：(%q, %v, %v)", value, found, err)
+	}
 	if _, err := os.Lstat(filepath.Dir(tempFile)); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("卸载未清理临时数据：%v", err)
 	}
@@ -60,6 +70,13 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 func TestPluginWorkerUninstallWithDataRemovesData(t *testing.T) {
 	t.Parallel()
 	installer, dataDir, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "removed", "value"); err != nil {
+		t.Fatal(err)
+	}
 
 	// 持久化数据位于安装根（dataDir/plugins）下的 plugin-data/<id>。
 	dataDirPath := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID)
@@ -84,6 +101,9 @@ func TestPluginWorkerUninstallWithDataRemovesData(t *testing.T) {
 	}
 	if _, err := os.Lstat(dataDirPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("插件数据目录仍存在或检查失败：%v", err)
+	}
+	if _, found, err := pluginData.GetItem(t.Context(), "removed"); err != nil || found {
+		t.Fatalf("插件 KV 数据仍存在或读取失败：found=%v, err=%v", found, err)
 	}
 }
 

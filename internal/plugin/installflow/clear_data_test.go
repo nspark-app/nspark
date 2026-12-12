@@ -12,6 +12,13 @@ import (
 func TestPluginWorkerClearDataRemovesOnlyData(t *testing.T) {
 	t.Parallel()
 	installer, dataDir, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "removed", "value"); err != nil {
+		t.Fatal(err)
+	}
 
 	dataPath := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID)
 	dataFile := filepath.Join(dataPath, "gone.txt")
@@ -41,6 +48,9 @@ func TestPluginWorkerClearDataRemovesOnlyData(t *testing.T) {
 	}
 	if _, err := os.Lstat(dataPath); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("插件数据目录仍存在或检查失败：%v", err)
+	}
+	if _, found, err := pluginData.GetItem(t.Context(), "removed"); err != nil || found {
+		t.Fatalf("插件 KV 数据仍存在或读取失败：found=%v, err=%v", found, err)
 	}
 	if _, err := os.Stat(filepath.Join(dataDir, storeDirname, record.Manifest.ID)); err != nil {
 		t.Fatalf("清除数据误删了插件安装目录：%v", err)

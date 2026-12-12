@@ -19,7 +19,7 @@ const (
 	// 提交点把整个插件目录重命名到 staging 下，使 Catalog 扫描不再看到它；
 	// 恢复阶段只清理带合法事务 ID 的这一前缀目录，不触碰其他暂存内容。
 	uninstallStagingPrefix = "nspark-uninstall-"
-	// pluginDataDirname 是按插件 ID 隔离的持久化数据目录；与安装文件和暂存分开。
+	// pluginDataDirname 是按插件 ID 隔离的持久化数据目录。
 	pluginDataDirname = "plugin-data"
 	// pluginTempDirname 是按插件 ID 隔离的临时数据目录；卸载可无条件清理。
 	pluginTempDirname = "plugin-temp"
@@ -150,7 +150,27 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 //
 // 本方法不读取或执行清单、入口或辅助程序，也不提供 OS 级隔离或跨资源事务保证。
 func (s *Store) RemovePluginData(ctx context.Context, id string) error {
-	return s.removePluginSubdir(ctx, pluginDataDirname, id)
+	if s == nil || s.opsLock == nil || s.catalog == nil {
+		return ErrStoreClosed
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if !manifest.ValidID(id) {
+		return fmt.Errorf("%w: invalid plugin id", ErrInvalidMetadata)
+	}
+	release, err := s.acquire(ctx)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if err := s.checkWritable(); err != nil {
+		return err
+	}
+	if s.storage == nil {
+		return ErrStoreClosed
+	}
+	return s.storage.RemovePluginData(ctx, id)
 }
 
 // RemovePluginTemp 按插件 ID 删除安装根下的临时数据目录。

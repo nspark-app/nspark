@@ -14,6 +14,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 // 安装根内的固定名称与工程边界。
@@ -161,6 +162,7 @@ type Store struct {
 	lockFile *os.File
 	catalog  *catalog.Catalog
 	ops      storeOperations
+	storage  *pluginstorage.Registry
 
 	opsLock chan struct{}
 
@@ -212,6 +214,12 @@ func OpenStore(ctx context.Context, root string) (*Store, error) {
 		opsLock:  make(chan struct{}, 1),
 	}
 	if err := store.ensureStagingDir(); err != nil {
+		_ = store.closeHandles()
+
+		return nil, err
+	}
+	store.storage, err = pluginstorage.Open(rootPath)
+	if err != nil {
 		_ = store.closeHandles()
 
 		return nil, err
@@ -567,6 +575,14 @@ func (s *Store) Snapshot() []catalog.Record {
 	return s.catalog.Snapshot()
 }
 
+// PluginStorage 返回与安装生命周期共用根目录的插件数据空间。
+func (s *Store) PluginStorage(id string) (*pluginstorage.Plugin, error) {
+	if s == nil || s.storage == nil {
+		return nil, ErrStoreClosed
+	}
+	return s.storage.Plugin(id)
+}
+
 // Close 释放写入锁并关闭安装根句柄。
 //
 // 已提交或仍由调用方持有的 Prepared 不会被删除；重复调用返回 nil。Close
@@ -645,6 +661,12 @@ func (s *Store) markNeedsRecovery() {
 // closeHandles 释放文件锁与安装根句柄；失败时返回组合错误。
 func (s *Store) closeHandles() error {
 	var errs []error
+	if s.storage != nil {
+		if err := s.storage.Close(); err != nil {
+			errs = append(errs, fmt.Errorf("install: close plugin storage: %w", err))
+		}
+		s.storage = nil
+	}
 	if s.root != nil {
 		if err := s.root.Close(); err != nil {
 			errs = append(errs, fmt.Errorf("install: close store root: %w", err))

@@ -407,7 +407,7 @@ func NewMigration(
 		state: State{Phase: PhaseReady}, source: candidate.Source, bundleSource: candidate.Source,
 		isMigration: true, capabilities: []string{capability.Storage}, life: life,
 		cancel: cancel, done: make(chan struct{}),
-		storage: newStorageBridge(life, storage),
+		storage: newMigrationStorageBridge(life, storage),
 		entry:   newEntryBridge(nil, candidate.Manifest.DataMigrationEntry, nil, nil, false, true),
 	}
 	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })

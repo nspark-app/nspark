@@ -50,6 +50,10 @@ type Registry struct {
 	root    *os.Root
 	plugins map[string]*Plugin
 	closed  bool
+	// installRoot 只存在于正式数据 Registry；迁移快照没有临时目录访问权。
+	installRoot *os.Root
+	temporaryMu sync.Mutex
+	temporary   map[string]os.FileInfo
 }
 
 // Plugin 是按插件 ID 隔离、供该插件多实例共享的持久化键值空间。
@@ -80,19 +84,14 @@ func Open(installRoot string) (*Registry, error) {
 		return nil, errors.Join(err, root.Close())
 	}
 	dataRoot, err := root.OpenRoot(pluginDataDirname)
-	closeErr := root.Close()
-	if err != nil || closeErr != nil {
-		if dataRoot != nil {
-			closeErr = errors.Join(closeErr, dataRoot.Close())
-		}
-		var openErr error
-		if err != nil {
-			openErr = fmt.Errorf("%w: open data directory: %w", ErrInvalidRoot, err)
-		}
-		return nil, errors.Join(openErr, closeErr)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("%w: open data directory: %w", ErrInvalidRoot, err), root.Close())
 	}
 
-	return newRegistry(dataRoot), nil
+	registry := newRegistry(dataRoot)
+	registry.installRoot = root
+	registry.temporary = make(map[string]os.FileInfo)
+	return registry, nil
 }
 
 // newRegistry 以已经打开的数据根创建 Registry；调用方负责确认根目录形态。
@@ -138,12 +137,16 @@ func (r *Registry) Close() error {
 		return nil
 	}
 	r.closed = true
-	if r.root == nil {
-		return nil
+	var errs []error
+	if r.installRoot != nil {
+		errs = append(errs, r.closeTemporaryDirectories(), r.installRoot.Close())
+		r.installRoot = nil
 	}
-	err := r.root.Close()
-	r.root = nil
-	return err
+	if r.root != nil {
+		errs = append(errs, r.root.Close())
+		r.root = nil
+	}
+	return errors.Join(errs...)
 }
 
 // GetItem 读取一个键；键不存在时 found 为 false。

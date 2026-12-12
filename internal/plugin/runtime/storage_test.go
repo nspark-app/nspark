@@ -16,6 +16,18 @@ func TestDecodeStorageRequest(t *testing.T) {
 		wantErr bool
 	}{
 		{
+			name: "temporary directory", method: PluginStorageGetTempDirectoryMethod,
+			data: map[string]any{"version": 1}, want: storageRequest{Version: 1},
+		},
+		{
+			name: "temporary directory rejects namespace", method: PluginStorageGetTempDirectoryMethod,
+			data: map[string]any{"version": 1, "pluginID": "dev.other.plugin"}, wantErr: true,
+		},
+		{
+			name: "temporary directory rejects wrong version", method: PluginStorageGetTempDirectoryMethod,
+			data: map[string]any{"version": 2}, wantErr: true,
+		},
+		{
 			name:   "get allows empty key",
 			method: PluginStorageGetItemMethod,
 			data:   map[string]any{"version": 1, "key": ""},

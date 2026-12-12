@@ -75,6 +75,7 @@ func TestSyncWritesPluginStorageDTO(t *testing.T) {
 	for _, want := range []string{
 		`"plugin.storage.getItem"`, `"plugin.storage.setItem"`, `"plugin.storage.removeItem"`,
 		`"plugin.storage.keys"`, `"plugin.storage.clear"`, "version: 1", "found: boolean",
+		`"plugin.storage.getTempDirectory"`, "PluginStorageGetTempDirectoryResponse", "path: string",
 		"keys: string[]", "namespace 由宿主会话绑定", "按 UTF-8 字节序排序",
 	} {
 		if !strings.Contains(string(data), want) {

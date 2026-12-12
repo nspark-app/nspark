@@ -26,7 +26,11 @@ func TestPluginWorkerUninstallRemovesRecordAndKeepsData(t *testing.T) {
 	}
 
 	dataFile := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID, "kept.txt")
-	tempFile := filepath.Join(dataDir, storeDirname, "plugin-temp", record.Manifest.ID, "scratch.tmp")
+	tempDirectory, err := pluginData.TemporaryDirectory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tempFile := filepath.Join(tempDirectory, "scratch.tmp")
 	for _, path := range []string{dataFile, tempFile} {
 		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 			t.Fatal(err)

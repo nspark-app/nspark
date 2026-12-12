@@ -42,6 +42,9 @@ func TestSandboxDisablesNSGoStorageAndExposesHostStorageByGrant(t *testing.T) {
 			if sandbox.Limits == nil || sandbox.Limits.Storage != 0 {
 				t.Fatalf("NSGo Storage quota = %v, want 0", sandbox.Limits)
 			}
+			if sandbox.Capabilities.FS != nil || sandbox.Grant.FS != nil {
+				t.Fatal("plugin.storage 不应附带通用文件系统权限")
+			}
 			for _, method := range storageMethods() {
 				if got := slices.Contains(sandbox.Capabilities.Host, method); got != tc.enabled {
 					t.Errorf("Host method %q available = %v, want %v", method, got, tc.enabled)
@@ -116,5 +119,6 @@ func storageMethods() []string {
 		PluginStorageRemoveItemMethod,
 		PluginStorageKeysMethod,
 		PluginStorageClearMethod,
+		PluginStorageGetTempDirectoryMethod,
 	}
 }

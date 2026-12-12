@@ -178,14 +178,6 @@ func (s *Store) RemovePluginData(ctx context.Context, id string) error {
 // 临时数据与持久化数据分属不同目录：卸载始终可以清理临时数据，而持久化
 // 数据只在用户显式选择时删除。目录不存在视为成功。
 func (s *Store) RemovePluginTemp(ctx context.Context, id string) error {
-	return s.removePluginSubdir(ctx, pluginTempDirname, id)
-}
-
-// removePluginSubdir 删除安装根下 <dirname>/<id> 直属目录。
-//
-// 只接受合法插件 ID；父目录必须是真实目录，不能是链接或重解析点。不存在
-// 视为成功，不按模式匹配删除其他内容。
-func (s *Store) removePluginSubdir(ctx context.Context, dirname, id string) error {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return ErrStoreClosed
 	}
@@ -205,25 +197,10 @@ func (s *Store) removePluginSubdir(ctx context.Context, dirname, id string) erro
 	if err := s.checkWritable(); err != nil {
 		return err
 	}
-	if s.root == nil {
+	if s.storage == nil {
 		return ErrStoreClosed
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-
-	info, err := s.root.Lstat(dirname)
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	if err != nil {
-		return fmt.Errorf("install: inspect %q: %w", dirname, err)
-	}
-	if info.Mode()&os.ModeSymlink != 0 || iconPathUnsafe(info) || !info.IsDir() {
-		return fmt.Errorf("%w: %q is not a real directory", ErrUnsafeMetadata, dirname)
-	}
-
-	return s.ops.removeAll(s.root, dirname+"/"+id)
+	return s.storage.RemovePluginTemp(ctx, id)
 }
 
 // verifyUninstallPaths 只确认待删除目录身份，不读取清单或入口内容。

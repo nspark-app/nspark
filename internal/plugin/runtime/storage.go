@@ -28,6 +28,8 @@ const (
 	PluginStorageKeysMethod = "plugin.storage.keys"
 	// PluginStorageClearMethod 清空当前插件空间的 KV 数据。
 	PluginStorageClearMethod = "plugin.storage.clear"
+	// PluginStorageGetTempDirectoryMethod 查询当前插件共享的宿主管理临时目录。
+	PluginStorageGetTempDirectoryMethod = "plugin.storage.getTempDirectory"
 
 	storageOperationTimeout        = 25 * time.Second
 	storageMaxConcurrentOperations = 4
@@ -65,30 +67,48 @@ type storageKeysResponse struct {
 	Keys    []string `json:"keys"`
 }
 
+type storageTempDirectoryResponse struct {
+	Version int    `json:"version"`
+	Path    string `json:"path"`
+}
+
 type storageBridge struct {
-	mu       sync.Mutex
-	closed   bool
-	life     context.Context
-	store    *pluginstorage.Plugin
-	slots    chan struct{}
-	attached map[*core.Host]struct{}
+	mu        sync.Mutex
+	closed    bool
+	life      context.Context
+	store     *pluginstorage.Plugin
+	slots     chan struct{}
+	attached  map[*core.Host]struct{}
+	temporary bool
 }
 
 func newStorageBridge(life context.Context, store *pluginstorage.Plugin) *storageBridge {
 	return &storageBridge{
 		life: life, store: store, slots: make(chan struct{}, storageMaxConcurrentOperations),
-		attached: make(map[*core.Host]struct{}),
+		attached:  make(map[*core.Host]struct{}),
+		temporary: store.HasTemporaryDirectory(),
 	}
+}
+
+// newMigrationStorageBridge 不因调用方误传正式存储而把临时目录开放给迁移代码。
+func newMigrationStorageBridge(life context.Context, store *pluginstorage.Plugin) *storageBridge {
+	bridge := newStorageBridge(life, store)
+	bridge.temporary = false
+	return bridge
 }
 
 func (b *storageBridge) methods() []string {
 	if b == nil || b.store == nil {
 		return nil
 	}
-	return []string{
+	methods := []string{
 		PluginStorageGetItemMethod, PluginStorageSetItemMethod, PluginStorageRemoveItemMethod,
 		PluginStorageKeysMethod, PluginStorageClearMethod,
 	}
+	if b.temporary {
+		methods = append(methods, PluginStorageGetTempDirectoryMethod)
+	}
+	return methods
 }
 
 func (b *storageBridge) attach(host *core.Host) {
@@ -109,6 +129,9 @@ func (b *storageBridge) attach(host *core.Host) {
 	host.Handle(PluginStorageRemoveItemMethod, b.handleRemoveItem)
 	host.Handle(PluginStorageKeysMethod, b.handleKeys)
 	host.Handle(PluginStorageClearMethod, b.handleClear)
+	if b.temporary {
+		host.Handle(PluginStorageGetTempDirectoryMethod, b.handleGetTempDirectory)
+	}
 }
 
 func (b *storageBridge) detach(host *core.Host) {
@@ -146,6 +169,7 @@ func (b *storageBridge) removeFrom(host *core.Host) {
 	host.RemoveHandler(PluginStorageRemoveItemMethod)
 	host.RemoveHandler(PluginStorageKeysMethod)
 	host.RemoveHandler(PluginStorageClearMethod)
+	host.RemoveHandler(PluginStorageGetTempDirectoryMethod)
 }
 
 func (b *storageBridge) handleGetItem(call *core.HostCall) {
@@ -215,6 +239,24 @@ func (b *storageBridge) handleClear(call *core.HostCall) {
 			return nil, err
 		}
 		return storageMutationResponse{Version: PluginStorageVersion}, nil
+	})
+}
+
+func (bridge *storageBridge) handleGetTempDirectory(call *core.HostCall) {
+	if !bridge.temporary {
+		call.Reject(&core.Error{Code: core.CodeDenied, Message: "temporary directory is unavailable"})
+		return
+	}
+	if _, err := decodeStorageRequest(call.Data, PluginStorageGetTempDirectoryMethod); err != nil {
+		call.Reject(storageOperationError(err))
+		return
+	}
+	bridge.run(call, func(ctx context.Context) (any, error) {
+		directory, err := bridge.store.TemporaryDirectory(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return storageTempDirectoryResponse{Version: PluginStorageVersion, Path: directory}, nil
 	})
 }
 
@@ -344,13 +386,14 @@ var storageSchemas = sync.OnceValues(func() (map[string]*jsonschema.Resolved, er
 	version := &jsonschema.Schema{Type: "integer", Enum: []any{PluginStorageVersion}}
 	key := &jsonschema.Schema{Type: "string"}
 	value := &jsonschema.Schema{Type: "string"}
-	schemas := make(map[string]*jsonschema.Resolved, 5)
+	schemas := make(map[string]*jsonschema.Resolved, 6)
 	for method, fields := range map[string]map[string]*jsonschema.Schema{
-		PluginStorageGetItemMethod:    {"version": version, "key": key},
-		PluginStorageSetItemMethod:    {"version": version, "key": key, "value": value},
-		PluginStorageRemoveItemMethod: {"version": version, "key": key},
-		PluginStorageKeysMethod:       {"version": version},
-		PluginStorageClearMethod:      {"version": version},
+		PluginStorageGetItemMethod:          {"version": version, "key": key},
+		PluginStorageSetItemMethod:          {"version": version, "key": key, "value": value},
+		PluginStorageRemoveItemMethod:       {"version": version, "key": key},
+		PluginStorageKeysMethod:             {"version": version},
+		PluginStorageClearMethod:            {"version": version},
+		PluginStorageGetTempDirectoryMethod: {"version": version},
 	} {
 		required := make([]string, 0, len(fields))
 		for name := range fields {

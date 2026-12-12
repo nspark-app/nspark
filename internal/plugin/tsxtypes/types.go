@@ -172,7 +172,13 @@ export type PluginStorageMethod =
   | "plugin.storage.setItem"
   | "plugin.storage.removeItem"
   | "plugin.storage.keys"
-  | "plugin.storage.clear";
+  | "plugin.storage.clear"
+  | "plugin.storage.getTempDirectory";
+export interface PluginStorageGetTempDirectoryRequest { version: 1 }
+/** 按插件身份共享的临时目录；正常关闭宿主或卸载清理，不得用于持久化。
+ * 查询目录不授予 filesystem.read/write 能力；受控迁移会话不提供此方法。
+ */
+export interface PluginStorageGetTempDirectoryResponse { version: 1; path: string }
 export interface PluginStorageGetItemRequest { version: 1; key: string }
 export interface PluginStorageGetItemResponse {
   version: 1;
@@ -191,6 +197,7 @@ export interface PluginStorageRequests {
   "plugin.storage.removeItem": PluginStorageRemoveItemRequest;
   "plugin.storage.keys": PluginStorageKeysRequest;
   "plugin.storage.clear": PluginStorageClearRequest;
+  "plugin.storage.getTempDirectory": PluginStorageGetTempDirectoryRequest;
 }
 // namespace 由宿主会话绑定；getItem 未命中时 found=false，keys 按 UTF-8 字节序排序。
 `

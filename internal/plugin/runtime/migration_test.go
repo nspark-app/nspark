@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"testing"
 
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
@@ -89,6 +90,9 @@ func TestNewMigrationCreatesStorageOnlyNoUISession(t *testing.T) {
 	if session.filesystem != nil || session.windows != nil || session.processes != nil ||
 		session.dynamicSearch != nil || !reflect.DeepEqual(session.capabilities, []string{capability.Storage}) {
 		t.Fatal("migration session exposed a non-storage capability")
+	}
+	if slices.Contains(session.sandbox().Capabilities.Host, PluginStorageGetTempDirectoryMethod) {
+		t.Fatal("迁移会话暴露了正式插件临时目录")
 	}
 	if reader.policy.Host.Capabilities == nil || len(reader.policy.Host.Capabilities) < 2 {
 		t.Fatal("candidate read did not receive the complete compatibility support set")

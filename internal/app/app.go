@@ -21,6 +21,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/telemetry"
 )
 
 const (
@@ -110,7 +111,7 @@ func New(settings []search.Entry, loadApplications func(context.Context) ([]sear
 			},
 			{
 				ID: appGeneralID, Title: "通用设置", Kind: search.HostSetting,
-				Keywords: []string{"快捷键", "开机启动", "插件恢复"},
+				Keywords: []string{"快捷键", "开机启动", "插件恢复", "匿名统计"},
 			},
 			{
 				ID: appAppearanceID, Title: "外观设置", Kind: search.HostSetting,
@@ -166,14 +167,31 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host := &launcherHost{
 		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
 	}
+	telemetryManager, telemetryErr := telemetry.New(ctx, cx.Storage(), nil, telemetry.Options{
+		Disabled: !settingsview.ReadSavedTelemetry(cx),
+	})
+	if telemetryErr != nil {
+		if a.log != nil {
+			a.log.Warn("匿名统计初始化失败；统计设置暂不可用")
+		}
+	} else {
+		host.telemetry = telemetryManager
+		cx.Cleanup(telemetryManager.Close)
+	}
 	pluginOptions := a.pluginInstall
 	if pluginOptions.RunDataMigration == nil {
 		pluginOptions.RunDataMigration = host.runDataMigration
 	}
+	var telemetryRecords []func(telemetry.Event)
+	if telemetryManager != nil {
+		telemetryRecords = append(telemetryRecords, func(event telemetry.Event) {
+			_ = telemetryManager.Record(event)
+		})
+	}
 	settings, receivePackages, startupRefresh, installer, market := pluginSettingsOptions(
 		ctx, cx, pluginOptions, a.log, host.showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
-		host.openPlugin, host.closePlugin,
+		host.openPlugin, host.closePlugin, telemetryRecords...,
 	)
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
@@ -226,6 +244,16 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	updates := core.NewSignal(cx, settingsview.ReadSavedPluginUpdateCheck(cx))
 	settings.PluginUpdates = settingsview.PluginUpdateOptions{
 		Value: updates.Get, Change: updates.Set,
+	}
+	if telemetryManager != nil {
+		telemetryEnabled := core.NewSignal(cx, telemetryManager.Enabled())
+		settings.Telemetry = settingsview.TelemetryOptions{
+			Value: telemetryEnabled.Get,
+			Change: func(enabled bool) {
+				telemetryManager.SetEnabled(enabled)
+				telemetryEnabled.Set(enabled)
+			},
+		}
 	}
 	settings.About = settingsview.AboutOptions{
 		Version: func() string { return Version }, Icon: brand,

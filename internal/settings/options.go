@@ -82,6 +82,13 @@ type PluginUpdateOptions struct {
 	Change func(bool)
 }
 
+// TelemetryOptions 传递匿名统计开关；关闭后宿主必须立即停止后续事件入队和上报。
+// 保存由设置页完成；Change 只在写入成功后通知宿主应用新值。
+type TelemetryOptions struct {
+	Value  func() bool
+	Change func(bool)
+}
+
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
 // Import 使用内容首次创建的稳定 Scope，不能绑定到主题重绘的短命 Scope。
 type InstallViewOptions struct {
@@ -173,6 +180,7 @@ type Options struct {
 	PluginRecovery PluginRecoveryOptions
 	AutoPaste      AutoPasteOptions
 	PluginUpdates  PluginUpdateOptions
+	Telemetry      TelemetryOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
 	About          AboutOptions

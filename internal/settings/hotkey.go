@@ -406,6 +406,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 					pluginRecoveryRow(scope, settings.PluginRecovery, colors),
 					autoPasteRow(scope, settings.AutoPaste, colors),
 					pluginUpdateCheckRow(scope, settings.PluginUpdates, colors),
+					telemetryRow(scope, settings.Telemetry, colors),
 				},
 			},
 			core.Dynamic(func(*core.Scope) core.Node {

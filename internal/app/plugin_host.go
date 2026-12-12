@@ -15,6 +15,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/telemetry"
 )
 
 // pluginSettingsOptions 将应用拥有的后台安装路径接到统一主面板中的设置内容。
@@ -23,17 +24,58 @@ import (
 func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installflow.Options,
 	log *slog.Logger, showSettings func(), publishSearch func(*search.Index),
 	openPlugin func(string) error, closePlugin func(string),
+	telemetryRecords ...func(telemetry.Event),
 ) (settingsview.Options, func([]string), func(), *installflow.Installer, *marketSession) {
 	state := core.NewSignal(cx, &installflow.State{})
 	notice := core.NewSignal(cx, "")
 	section := core.NewSignal(cx, settingsview.SectionAppearance)
 	publishSnapshot := pluginSnapshotPublisher(state, publishSearch)
+	var recordTelemetry func(telemetry.Event)
+	if len(telemetryRecords) > 0 {
+		recordTelemetry = telemetryRecords[0]
+	}
+	var previousRecords []catalog.Record
+	recordPluginChanges := func(next installflow.State) {
+		if recordTelemetry == nil {
+			previousRecords = cloneCatalogRecords(next.Records)
+			return
+		}
+		if next.Phase == installflow.Complete {
+			previousByID := make(map[string]catalog.Record, len(previousRecords))
+			for _, record := range previousRecords {
+				previousByID[record.Manifest.ID] = record
+			}
+			for _, record := range next.Records {
+				previous, ok := previousByID[record.Manifest.ID]
+				if !ok {
+					recordTelemetry(telemetry.Event{
+						Type:          telemetry.EventInstall,
+						PluginID:      record.Manifest.ID,
+						PluginVersion: record.Manifest.Version,
+					})
+					continue
+				}
+				if previous.Manifest.Version != record.Manifest.Version {
+					recordTelemetry(telemetry.Event{
+						Type:          telemetry.EventUpdate,
+						PluginID:      record.Manifest.ID,
+						PluginVersion: record.Manifest.Version,
+					})
+				}
+			}
+		}
+		previousRecords = cloneCatalogRecords(next.Records)
+	}
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
 		candidate := pluginSearchIndex(snapshot)
-		cx.Post(func() { publishSnapshot(snapshot, candidate) })
+		cx.Post(func() {
+			recordPluginChanges(snapshot)
+			publishSnapshot(snapshot, candidate)
+		})
 	})
 	initial := installer.Snapshot()
+	previousRecords = cloneCatalogRecords(initial.Records)
 	publishSnapshot(initial, pluginSearchIndex(initial))
 
 	// 卸载勾选“同时删除数据”时，等记录确认从快照移除后再清 NSGo 存储分区，
@@ -269,6 +311,15 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 
 	return settings, receive, startupRefresh, installer, market
+}
+
+// cloneCatalogRecords 深复制记录，避免变化检测持有安装器快照的可变切片。
+func cloneCatalogRecords(records []catalog.Record) []catalog.Record {
+	cloned := make([]catalog.Record, len(records))
+	for index, record := range records {
+		cloned[index] = record.Clone()
+	}
+	return cloned
 }
 
 // pluginSnapshotPublisher 只在图线程消费独立快照，展示状态与有效搜索各自单调前进。

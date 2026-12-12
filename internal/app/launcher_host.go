@@ -21,6 +21,7 @@ import (
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/telemetry"
 )
 
 // launcherInstance 保存一次启动器窗口及其独立的插件运行器。
@@ -41,6 +42,8 @@ type launcherHost struct {
 	log   *slog.Logger
 	// installer 在插件设置初始化后可用；在此之前打开插件会明确失败。
 	installer *installflow.Installer
+	// telemetry 只接收最小的插件使用事件；发送失败不能影响插件打开。
+	telemetry *telemetry.Manager
 	// settings 是所有启动器共享的内置设置选项；安装器与预览状态只有一份。
 	settings settingsview.Options
 	recovery func() time.Duration
@@ -385,6 +388,7 @@ func (h *launcherHost) openPluginEntry(entry search.Entry) error {
 		if err := h.noUIEntries.Start(record, payload, granted); err != nil {
 			return err
 		}
+		h.recordPluginUse(entry)
 		if h.current != nil && h.current.panel != nil && h.current.panel.Visible() {
 			h.current.panel.Hide()
 		}
@@ -411,6 +415,7 @@ func (h *launcherHost) focusRunning(id string, entry search.Entry) (bool, error)
 		if err := inst.runner.UpdateEntry(entry); err != nil {
 			return true, err
 		}
+		h.recordPluginUse(entry)
 		return true, nil
 	}
 	return false, nil
@@ -421,10 +426,28 @@ func (h *launcherHost) openInto(inst *launcherInstance, entry search.Entry) erro
 	if err := inst.runner.Open(entry); err != nil {
 		return err
 	}
+	h.recordPluginUse(entry)
 	if !inst.panel.Visible() {
 		inst.panel.Focus()
 	}
 	return nil
+}
+
+// recordPluginUse 在宿主接受打开请求后记录一次使用事件，不读取输入、搜索词或文件内容。
+func (h *launcherHost) recordPluginUse(entry search.Entry) {
+	if h == nil || h.telemetry == nil {
+		return
+	}
+	id, _ := splitPluginEntryID(entry.ID)
+	record, ok := h.lookup(id)
+	if !ok {
+		return
+	}
+	_ = h.telemetry.Record(telemetry.Event{
+		Type:          telemetry.EventUse,
+		PluginID:      record.Manifest.ID,
+		PluginVersion: record.Manifest.Version,
+	})
 }
 
 // closePlugin 在卸载前结束所有实例与隐藏会话；独立窗口随对应实例关闭。

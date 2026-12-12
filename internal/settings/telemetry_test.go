@@ -1,0 +1,116 @@
+package settings
+
+import (
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
+)
+
+// TestTelemetryPersistence 验证默认值、固定持久化值、默认键删除和损坏值回退。
+func TestTelemetryPersistence(t *testing.T) {
+	var (
+		initial, enabled, disabled, corrupt bool
+		defaultErr, disabledErr             error
+		stored                              string
+		storedOK                            bool
+	)
+	nsgotest.StartApp(t, func(scope *core.Scope) {
+		initial = ReadSavedTelemetry(scope)
+		defaultErr = SaveTelemetry(scope, false)
+		disabled = ReadSavedTelemetry(scope)
+		disabledErr = SaveTelemetry(scope, true)
+		enabled = ReadSavedTelemetry(scope)
+		stored, storedOK = scope.Storage().GetItem(telemetryStorageKey)
+		_ = scope.Storage().SetItem(telemetryStorageKey, "broken")
+		corrupt = ReadSavedTelemetry(scope)
+	}, nsgotest.Storage(map[string]string{telemetryStorageKey: "1"}))
+
+	if !initial || defaultErr != nil || disabled || disabledErr != nil || !enabled || storedOK || stored != "" || !corrupt {
+		t.Fatalf("统计持久化 = initial:%v defaultErr:%v disabled:%v disabledErr:%v enabled:%v stored:%q/%v corrupt:%v",
+			initial, defaultErr, disabled, disabledErr, enabled, stored, storedOK, corrupt)
+	}
+}
+
+// TestTelemetrySetting 验证保存成功后才通知宿主，且页面显示和开关状态同步。
+func TestTelemetrySetting(t *testing.T) {
+	var (
+		value   *core.Signal[bool]
+		changes []bool
+	)
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		value = core.NewSignal(scope, ReadSavedTelemetry(scope))
+		return generalSettingsPage(scope, Options{Telemetry: TelemetryOptions{
+			Value: value.Get,
+			Change: func(next bool) {
+				changes = append(changes, next)
+				value.Set(next)
+			},
+		}}, settingsColorsFor(false))
+	}, testDesktopEnvironment(), nsgotest.Size(800, 556))
+
+	if got := app.Find("id:app-settings-telemetry"); !got.Props.Checked {
+		t.Fatal("匿名统计默认未启用")
+	}
+	app.Press("id:app-settings-telemetry")
+	if value.Get() || len(changes) != 1 || changes[0] {
+		t.Fatalf("关闭匿名统计后 value=%v changes=%v", value.Get(), changes)
+	}
+	if stored, ok := app.Storage().GetItem(telemetryStorageKey); !ok || stored != "0" {
+		t.Fatalf("关闭匿名统计保存为 %q（存在 %v），期望 0", stored, ok)
+	}
+	if got := app.Find("id:app-settings-telemetry"); got.Props.Checked {
+		t.Fatal("匿名统计关闭后开关仍显示启用")
+	}
+	app.Press("id:app-settings-telemetry")
+	if !value.Get() || len(changes) != 2 || !changes[1] {
+		t.Fatalf("重新启用匿名统计后 value=%v changes=%v", value.Get(), changes)
+	}
+	if _, ok := app.Storage().GetItem(telemetryStorageKey); ok {
+		t.Fatal("恢复默认开启后仍保存匿名统计键")
+	}
+}
+
+// TestTelemetrySettingUnavailable 未注入宿主动作时明确显示不可用，不伪造开关状态。
+func TestTelemetrySettingUnavailable(t *testing.T) {
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		return generalSettingsPage(scope, Options{}, settingsColorsFor(false))
+	}, testDesktopEnvironment(), nsgotest.Size(800, 556))
+
+	if got := app.Find("id:app-settings-telemetry-status").Text; got != "匿名统计设置不可用" {
+		t.Fatalf("不可用说明 = %q", got)
+	}
+	if !app.Find("id:app-settings-telemetry").Props.Disabled {
+		t.Fatal("未接线的匿名统计开关未禁用")
+	}
+}
+
+// TestTelemetrySaveFailureHonest 验证写入失败时不通知宿主、不乐观改变开关。
+func TestTelemetrySaveFailureHonest(t *testing.T) {
+	var (
+		value   *core.Signal[bool]
+		changes int
+	)
+	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {
+		value = core.NewSignal(scope, true)
+		return generalSettingsPage(scope, Options{Telemetry: TelemetryOptions{
+			Value:  value.Get,
+			Change: func(bool) { changes++ },
+		}}, settingsColorsFor(false))
+	}, testDesktopEnvironment(), nsgotest.Storage(map[string]string{
+		"bloat": strings.Repeat("x", core.StorageQuota+1),
+	}))
+
+	app.Press("id:app-settings-telemetry")
+	if got := app.WaitFor("id:app-settings-telemetry-error", time.Second).Text; got != telemetrySaveFailedMessage {
+		t.Fatalf("保存失败提示 = %q", got)
+	}
+	if !value.Get() || changes != 0 {
+		t.Fatalf("保存失败后 value=%v changes=%d", value.Get(), changes)
+	}
+	if _, ok := app.Storage().GetItem(telemetryStorageKey); ok {
+		t.Fatal("保存失败写入了匿名统计键")
+	}
+}

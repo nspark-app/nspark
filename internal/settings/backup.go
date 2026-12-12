@@ -281,6 +281,8 @@ func validBackupValue(key, value string) bool {
 		return ok
 	case pluginUpdateCheckStorageKey:
 		return value == "0" || value == "1"
+	case telemetryStorageKey:
+		return value == "0" || value == "1"
 	default:
 		return false
 	}

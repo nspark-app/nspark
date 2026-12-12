@@ -3,6 +3,7 @@
 package settings
 
 import (
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -13,6 +14,49 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 )
+
+// TestNativeDiagnosticsFileDialog 核对真实磁盘导出与完整预览逐字相同，取消不报告成功。
+func TestNativeDiagnosticsFileDialog(test *testing.T) {
+	harness := startNativeSettingsFiles(test, Options{About: AboutOptions{
+		Version:         func() string { return "9.9.9" },
+		LastPluginError: func() string { return "插件运行出错。(NSP-PLUGIN-003)" },
+	}}, SectionAbout, nil)
+	open := func() {
+		harness.surface.Press("id:app-settings-about-diagnostics")
+		harness.surface.WaitFor("id:app-settings-diagnostics-dialog", time.Second)
+	}
+	confirm := func() { harness.surface.Press("id:app-settings-diagnostics-confirm") }
+	open()
+	harness.fileDialog(test, "", confirm)
+	if harness.surface.Exists("id:app-settings-about-diagnostics-status") {
+		test.Fatal("取消系统保存框仍显示成功或失败提示")
+	}
+	if entries, err := os.ReadDir(harness.root); err != nil || len(entries) != 0 {
+		test.Fatal("取消系统保存框创建了文件或无法核对临时目录")
+	}
+	for _, selection := range []struct {
+		name    string
+		include bool
+	}{{name: "默认 诊断.txt"}, {name: "包含错误 诊断.txt", include: true}} {
+		open()
+		if selection.include {
+			harness.surface.Press("id:app-settings-diagnostics-errors")
+		}
+		preview := harness.surface.Find("id:app-settings-diagnostics-preview").Text
+		if strings.Contains(preview, "NSP-PLUGIN-003") != selection.include {
+			test.Fatal("预览未遵循错误字段选择")
+		}
+		path := harness.fileDialog(test, selection.name, confirm)
+		harness.surface.WaitFor("id:app-settings-about-diagnostics-status", 5*time.Second)
+		if harness.surface.Find("id:app-settings-about-diagnostics-status").Text != "诊断信息已保存" {
+			test.Fatal("系统保存后未提示成功")
+		}
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != preview {
+			test.Fatalf("真实保存内容与预览不一致：%v", err)
+		}
+	}
+}
 
 // TestNativeDiagnosticsPreviewInteraction 只操作测试 panel 与合成插件记录，不打开系统保存框。
 // 单个宿主顺序覆盖原生焦点、字段选择、主题重绘和取消，并保存测试窗口截图供视觉复核。

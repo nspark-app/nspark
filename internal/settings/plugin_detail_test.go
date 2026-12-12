@@ -350,6 +350,78 @@ func TestPluginDetailUninstallCanDeleteData(t *testing.T) {
 	h.surface.Press("id:plugin-uninstall-cancel")
 }
 
+// TestPluginDetailUninstallCancellationKeepsDataDefault 验证取消过的删除选择不会进入后续卸载请求。
+func TestPluginDetailUninstallCancellationKeepsDataDefault(test *testing.T) {
+	record := detailTestRecord(test, true)
+	harness := startDetailTest(test, record)
+	for _, action := range []string{"button", "escape", "backdrop", "enter"} {
+		harness.surface.Press("id:plugin-detail-uninstall")
+		harness.surface.Press("id:plugin-uninstall-delete-data")
+		switch action {
+		case "button":
+			harness.surface.Press("id:plugin-uninstall-cancel")
+		case "escape":
+			harness.surface.Key("Escape")
+		case "backdrop":
+			harness.surface.PressAt("id:plugin-uninstall-backdrop", core.Point{X: 10, Y: 10})
+		case "enter":
+			harness.surface.Focus("id:plugin-uninstall-cancel")
+			harness.surface.Key("Enter")
+		}
+		harness.surface.WaitForGone("id:plugin-uninstall-dialog", time.Second)
+		if len(harness.uninstalls) != 0 {
+			test.Fatalf("%s 取消时提交了卸载", action)
+		}
+		harness.surface.Press("id:plugin-detail-uninstall")
+		if harness.surface.Find("id:plugin-uninstall-delete-data").Props.Checked {
+			test.Fatalf("%s 取消后仍继承了删除数据选择", action)
+		}
+		harness.surface.Press("id:plugin-uninstall-confirm")
+		select {
+		case request := <-harness.uninstalls:
+			if request.deleteData || !reflect.DeepEqual(request.record, record) {
+				test.Fatalf("%s 取消后的下一次卸载不再默认保留数据", action)
+			}
+		default:
+			test.Fatalf("%s 取消后未能再次确认卸载", action)
+		}
+	}
+}
+
+func TestPluginDetailDeleteDataIndicatorMatchesChoice(test *testing.T) {
+	harness := startDetailTest(test, detailTestRecord(test, true))
+	harness.app.Post(func() { harness.scope.SetAppearance(core.AppearanceLight) })
+	harness.app.Settle()
+	harness.surface.Press("id:plugin-detail-uninstall")
+	if harness.surface.Exists("id:plugin-uninstall-delete-data-mark") {
+		test.Fatal("默认保留数据却显示了勾选标记")
+	}
+	if nsgotest.Target() == "windows" {
+		harness.surface.Screenshot("plugin-uninstall-preserve-data")
+	}
+	harness.surface.Focus("id:plugin-uninstall-delete-data")
+	harness.surface.Key("Space")
+	if harness.surface.Find("id:plugin-uninstall-delete-data-mark").Text != "✓" {
+		test.Fatal("明确勾选删除数据后未显示标记")
+	}
+	harness.app.Post(func() { harness.scope.SetAppearance(core.AppearanceDark) })
+	harness.app.Settle()
+	if !harness.surface.Find("id:plugin-uninstall-delete-data").Props.Checked ||
+		harness.surface.Find("id:plugin-uninstall-delete-data-mark").Text != "✓" {
+		test.Fatal("主题重绘丢失当前确认框的删除选择")
+	}
+	if nsgotest.Target() == "windows" {
+		harness.surface.Screenshot("plugin-uninstall-delete-data-selected")
+	}
+	harness.surface.Press("id:plugin-uninstall-cancel")
+	harness.surface.Press("id:plugin-detail-uninstall")
+	if harness.surface.Exists("id:plugin-uninstall-delete-data-mark") ||
+		harness.surface.Find("id:plugin-uninstall-delete-data").Props.Checked || len(harness.uninstalls) != 0 {
+		test.Fatal("取消后保留了删除标记或触发卸载")
+	}
+	harness.surface.Press("id:plugin-uninstall-cancel")
+}
+
 // TestPluginDetailClearDataRequiresConfirmation 验证清除数据只在确认后提交，
 // 取消或 Esc 只关闭弹层，且不会触发卸载或改变插件状态。
 func TestPluginDetailClearDataRequiresConfirmation(t *testing.T) {

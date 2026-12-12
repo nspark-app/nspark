@@ -218,6 +218,7 @@ func pluginDetailUninstallButton(plugins InstallViewOptions, state installflow.S
 				return
 			}
 			// 只打开确认弹层，不在这里提交卸载。
+			detail.deleteData.Set(false)
 			detail.uninstallOpen.Set(true)
 		},
 		Children: []core.Node{core.Text{Content: "卸载"}},
@@ -234,14 +235,17 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 	name := pluginPreviewDisplayName(install.Preview{Manifest: record.Manifest})
 	warning := "卸载会先结束该插件的运行，再移除已安装的插件文件，无法恢复。插件数据目录默认保留。"
 	title := "确认卸载「" + name + "」"
+	// 主动按钮关闭不会触发受控 Dialog 的 OnOpenChange，各条关闭路径必须显式复位。
+	closeDialog := func() {
+		detail.deleteData.Set(false)
+		detail.uninstallOpen.Set(false)
+	}
 
 	return base.Dialog{
 		Open: detail.uninstallOpen.Get,
 		OnOpenChange: func(open bool, _ base.Reason) {
 			if !open {
-				detail.uninstallOpen.Set(false)
-				// 关闭确认框即复位删除选择，下一次打开默认回到“保留数据”。
-				detail.deleteData.Set(false)
+				closeDialog()
 			}
 		},
 		TestID:                   "plugin-uninstall-dialog",
@@ -282,10 +286,21 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 			},
 			base.Checkbox{
 				TestID: "plugin-uninstall-delete-data", Label: "同时删除插件数据",
-				Checked:   func() bool { return detail.deleteData.Get() },
-				OnChange:  func(checked bool) { detail.deleteData.Set(checked) },
-				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-				Indicator: core.Text{Content: "✓", Style: core.Style{Color: colors.text, FontSize: 12}},
+				Checked:  detail.deleteData.Get,
+				OnChange: detail.deleteData.Set,
+				Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+					FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
+				IndicatorStyle: core.Style{
+					Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink,
+					AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+					Background: colors.control, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 3,
+				},
+				Indicator: core.Text{TestID: "plugin-uninstall-delete-data-mark", ContentFunc: func() string {
+					if detail.deleteData.Get() {
+						return "✓"
+					}
+					return ""
+				}, Style: core.Style{Color: colors.text, FontSize: 12}},
 				Children: []core.Node{core.Text{
 					Content: "同时删除插件数据（无法恢复）",
 					Style:   core.Style{Color: colors.danger, FontSize: 13},
@@ -306,7 +321,7 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 						StyleFunc: colors.controlStyle,
 						AutoFocus: true,
 						OnPress: func(core.PressEvent) {
-							detail.uninstallOpen.Set(false)
+							closeDialog()
 						},
 						Children: []core.Node{core.Text{Content: "取消"}},
 					},
@@ -316,9 +331,7 @@ func pluginUninstallDialog(colors settingsTheme, plugins InstallViewOptions,
 						OnPress: func(core.PressEvent) {
 							// 真实确认按钮才关闭弹层并提交用户看到的完整记录与数据删除选择。
 							deleteData := detail.deleteData.Get()
-							// 读完即复位，确保下一次打开确认框默认保留数据。
-							detail.deleteData.Set(false)
-							detail.uninstallOpen.Set(false)
+							closeDialog()
 							if plugins.Uninstall != nil {
 								plugins.Uninstall(record.Clone(), deleteData)
 							}

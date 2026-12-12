@@ -247,6 +247,12 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		}
 		// 所有一级导航共用这一分组信号，包括更新提示和市场入口。
 		settings.Section = section
+		diagnostics := newDiagnosticsUI(view)
+		view.Effect(func() {
+			if section.Get() != SectionAbout {
+				diagnostics.close()
+			}
+		})
 		selected := core.NewSignal(view, appearanceValue(readSavedAppearance(cx)))
 		// 主题是应用级数据；另一实例保存后同步选择值，不重建正文或触发取消。
 		view.Effect(func() {
@@ -267,10 +273,10 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 			page = NewPageState(view)
 		}
 		detail := &pluginDetailState{
-			selectedID:    page.selectedID,
-			settingsOpen:  core.NewSignal(view, false),
-			uninstallOpen: core.NewSignal(view, false),
-			deleteData:    core.NewSignal(view, false),
+			selectedID:     page.selectedID,
+			settingsOpen:   core.NewSignal(view, false),
+			uninstallOpen:  core.NewSignal(view, false),
+			deleteData:     core.NewSignal(view, false),
 			clearDataOpen:  core.NewSignal(view, false),
 			grantsRevision: core.NewSignal(view, uint64(0)),
 		}
@@ -338,7 +344,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 
 		return core.Dynamic(func(inner *core.Scope) core.Node {
 			return settingsView(
-				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, market, filter,
+				inner, cx, view, settings, section, selected, materialSelected, saveErr, riskOpen, detail, market, filter, diagnostics,
 			)
 		})
 	}
@@ -484,7 +490,7 @@ func (colors settingsTheme) popupStyle() core.Style {
 func settingsView(view, cx, window *core.Scope, settings Options,
 	section, selected, materialSelected, saveErr *core.Signal[string],
 	riskOpen *core.Signal[bool], detail *pluginDetailState, market *marketPageState,
-	filter *core.Signal[string],
+	filter *core.Signal[string], diagnostics *diagnosticsUI,
 ) core.Node {
 	colors := settingsColorsFor(view.Env().Dark())
 	colors.view = view
@@ -505,7 +511,7 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 	case SectionMarket:
 		content = pluginMarketView(settings, colors, market)
 	case SectionAbout:
-		content = aboutSettingsPage(view, settings, colors)
+		content = aboutSettingsPage(view, settings, colors, diagnostics)
 	default:
 		content = appearanceSettingsPage(
 			view, cx, colors, selected, materialSelected, saveErr, settings,

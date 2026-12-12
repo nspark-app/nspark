@@ -76,6 +76,14 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 	}
 	surface := settingsTestSurface(t, app)
 	surface.Press("id:app-settings-about-diagnostics")
+	surface.WaitFor("id:app-settings-diagnostics-dialog", time.Second)
+	if len(app.Saves) != 0 {
+		t.Fatal("未确认诊断预览就打开了保存框")
+	}
+	surface.Press("id:app-settings-diagnostics-plugins")
+	surface.Press("id:app-settings-diagnostics-errors")
+	preview := surface.Find("id:app-settings-diagnostics-preview").Text
+	surface.Press("id:app-settings-diagnostics-confirm")
 	surface.WaitFor("id:app-settings-about-diagnostics-status", time.Second)
 	if got := surface.Find("id:app-settings-about-diagnostics-status").Text; got != "诊断信息已保存" {
 		t.Fatalf("诊断导出状态 = %q", got)
@@ -88,6 +96,9 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 		t.Fatalf("诊断导出文件信息 = %+v", save)
 	}
 	text := string(save.Data)
+	if text != preview {
+		t.Fatalf("保存内容与用户确认的预览不同：%q vs %q", text, preview)
+	}
 	if got := surface.Find("id:app-settings-about-last-plugin-error").Text; !strings.Contains(got, "NSP-PLUGIN-003") {
 		t.Fatalf("关于页最近插件错误 = %q", got)
 	}
@@ -112,7 +123,12 @@ func TestAboutDiagnosticsDefaultsToNoSave(t *testing.T) {
 	app.SaveFile = func(nsgotest.FileSave) string { return "" }
 	surface := settingsTestSurface(t, app)
 	surface.Press("id:app-settings-about-diagnostics")
+	surface.WaitFor("id:app-settings-diagnostics-dialog", time.Second)
+	surface.Press("id:app-settings-diagnostics-confirm")
 	if surface.Exists("id:app-settings-about-diagnostics-status") {
 		t.Fatal("取消保存不应显示诊断状态")
+	}
+	if len(app.Saves) != 1 || !surface.Enabled("id:app-settings-about-diagnostics") {
+		t.Fatal("取消保存没有结束当前导出请求")
 	}
 }

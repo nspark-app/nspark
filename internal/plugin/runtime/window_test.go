@@ -3,6 +3,8 @@ package runtime
 import (
 	"errors"
 	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 )
 
 func TestDecodeWindowCreateRequest(t *testing.T) {
@@ -70,5 +72,25 @@ func TestWindowBridgeMethodsAreCapabilityBound(t *testing.T) {
 	bridge.close()
 	if got := bridge.methods(); len(got) != 2 {
 		t.Fatalf("closed bridge methods changed = %v", got)
+	}
+}
+
+func TestSubwindowSandboxHasNoPluginStorageQuota(t *testing.T) {
+	t.Parallel()
+
+	session := &Session{
+		identity:       Identity{PluginID: "dev.example.demo"},
+		storageEnabled: true,
+		capabilities:   []string{capability.Storage},
+	}
+	sandbox := session.subwindowSandbox(nil)
+	if sandbox.Storage != "dev.example.demo" {
+		t.Fatalf("Storage 分区 = %q", sandbox.Storage)
+	}
+	if sandbox.DisableStorage {
+		t.Fatal("已授权存储的子窗口禁用了 Storage")
+	}
+	if sandbox.Limits == nil || sandbox.Limits.Storage != 0 {
+		t.Fatalf("Storage 分区配额 = %v，期望 0", sandbox.Limits)
 	}
 }

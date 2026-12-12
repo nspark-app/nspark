@@ -33,6 +33,20 @@ mount(() => <Text testID="storage-result">{out}</Text>);
   }
 })();`
 
+const largeStoragePluginSource = `import { mount, signal, Text, Storage } from "nsgo";
+const out = signal("waiting");
+mount(() => <Text testID="storage-result">{out}</Text>);
+(async () => {
+  try {
+    const value = "x".repeat(2 * 1024 * 1024);
+    await Storage.setItem("large", value);
+    const stored = await Storage.getItem("large");
+    out.set(stored.length === value.length ? "written" : "mismatch");
+  } catch (e) {
+    out.set("error:" + e.message);
+  }
+})();`
+
 // TestPluginStorageSharedAcrossInstances 验证声明 plugin.storage 后两个先后
 // 运行的会话共享同一插件分区：第一个写入，第二个读到相同值。
 func TestPluginStorageSharedAcrossInstances(t *testing.T) {
@@ -71,6 +85,28 @@ func TestPluginStorageSharedAcrossInstances(t *testing.T) {
 		phase.Set(1)
 	})
 	app.WaitUntil(5*time.Second, func() bool { return app.Find("id:storage-result").Text == "read:written" })
+}
+
+// TestPluginStorageAcceptsValueAboveFormerPartitionLimit 验证单插件数据超过
+// 原 1 MiB 分区限额时仍可写入；NSGo 共享 Store 的应用级总上限仍然生效。
+func TestPluginStorageAcceptsValueAboveFormerPartitionLimit(t *testing.T) {
+	code := compileSessionSource(t, largeStoragePluginSource)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Storage}
+	})
+	session := newFixtureSession(t, t.Context(), store, record)
+	t.Cleanup(session.Close)
+
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(10*time.Second, func() bool {
+		return app.Find("id:storage-result").Text == "written"
+	})
 }
 
 // TestPluginStorageRevokedDeniesStorage 验证声明 plugin.storage 但未授予时，

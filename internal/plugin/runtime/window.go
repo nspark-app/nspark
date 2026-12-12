@@ -472,6 +472,6 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 		Storage: identity.PluginID, DisableStorage: !storageEnabled,
 		Limits: &tsx.Limits{Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
-			Body: 64 << 20, Memory: 64 << 20, Storage: 1 << 20},
+			Body: 64 << 20, Memory: 64 << 20, Storage: pluginStorageQuota},
 	}
 }

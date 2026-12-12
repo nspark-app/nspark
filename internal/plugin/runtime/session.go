@@ -53,6 +53,10 @@ type BundleReader interface {
 		policy install.BundlePolicy) (install.Bundle, error)
 }
 
+// pluginStorageQuota 为 0 表示不限制单个插件分区；NSGo 0.5.0 的共享
+// core.Store 仍有应用级总上限，不能将其描述为无限总存储。
+const pluginStorageQuota = 0
+
 const maxErrorSnapshotBytes = 4096
 
 // openURLSchemes 是 system.openURL 可以交给系统默认处理程序的 scheme。
@@ -464,7 +468,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		Limits: &tsx.Limits{
 			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
-			Body: 64 << 20, Memory: 64 << 20, Storage: 1 << 20,
+			Body: 64 << 20, Memory: 64 << 20, Storage: pluginStorageQuota,
 		},
 		OnViewRuntime: s.publishRuntime,
 		OnStop: func(err error) {

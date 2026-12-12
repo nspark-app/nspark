@@ -21,6 +21,9 @@ func TestSandboxStorageFollowsManifest(t *testing.T) {
 			if sandbox.Storage != "dev.example.demo" {
 				t.Fatalf("Storage 分区 = %q", sandbox.Storage)
 			}
+			if sandbox.Limits == nil || sandbox.Limits.Storage != 0 {
+				t.Fatalf("Storage 分区配额 = %v，期望 0", sandbox.Limits)
+			}
 			if sandbox.DisableStorage == tc.enabled {
 				t.Fatalf("DisableStorage = %v，期望 %v", sandbox.DisableStorage, !tc.enabled)
 			}

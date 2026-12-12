@@ -1,7 +1,8 @@
-// Package syncproto 提供主应用同步载荷的候选 envelope 格式编解码。
+// Package syncproto 提供主应用同步载荷的候选 envelope 编解码及口令加密套件。
 //
-// 本包只校验结构和编码，不实现口令派生、加密、认证或远端传输，也不宣称
-// 支持任何载荷 schema 或密码套件。密码学协议及参数仍须安全评审后定稿。
+// Encode、Decode 只校验结构和编码；Cipher 另行固定算法及本地载荷版本、
+// 完成认证加解密。本包不定义载荷 schema、不传输或应用数据；候选协议及参数
+// 尚未接入正式同步，仍须安全评审、跨设备与性能验证后定稿。
 package syncproto
 
 import (
@@ -55,8 +56,8 @@ type Envelope struct {
 
 // Encode 校验并编码一个同步 envelope。
 //
-// Encode 不进行加密，也不会从明文配置构造 envelope；调用方必须先使用
-// 已经定稿并经过评审的密码学适配器产生字段，再交给本函数编码。
+// Encode 不进行加密，也不会从明文配置构造 envelope；候选 Cipher.Seal
+// 使用本函数编码密文。正式同步只能采用完成评审和兼容性验证的套件。
 func Encode(envelope Envelope) ([]byte, error) {
 	if err := Validate(envelope); err != nil {
 		return nil, err

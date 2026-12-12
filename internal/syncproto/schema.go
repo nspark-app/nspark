@@ -43,6 +43,34 @@ var resolveEnvelopeSchema = sync.OnceValues(func() (*jsonschema.Resolved, error)
 	}).Resolve(nil)
 })
 
+var resolvePlaintextSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	return (&jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"generation": {
+				Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(maxGenerationChars),
+				Pattern: `^[A-Za-z0-9._:-]+$`,
+			},
+			"dataBytes": {Type: "integer", Minimum: jsonschema.Ptr(1.0), Maximum: jsonschema.Ptr(float64(MaxPlaintextBytes))},
+		},
+		Required: []string{"generation", "dataBytes"}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+	}).Resolve(nil)
+})
+
+func validatePlaintext(payload Plaintext) error {
+	schema, err := resolvePlaintextSchema()
+	if err != nil {
+		return ErrInvalidPlaintext
+	}
+	// 只向校验器提交长度，不复制或字符串化秘密载荷。
+	if err := schema.Validate(map[string]any{
+		"generation": payload.Generation, "dataBytes": float64(len(payload.Data)),
+	}); err != nil {
+		return ErrInvalidPlaintext
+	}
+	return nil
+}
+
 func validateShape(raw any) error {
 	schema, err := resolveEnvelopeSchema()
 	if err != nil {

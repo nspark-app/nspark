@@ -61,6 +61,8 @@ type Application struct {
 	pluginLookup   func(string) (catalog.Record, bool)
 	// automaticUpdateCheck 由正式组合根启用；测试默认关闭，避免访问真实目录网络。
 	automaticUpdateCheck bool
+	// durablePreferences 由正式组合根开启；测试默认保留注入的 NSGo 内存存储。
+	durablePreferences bool
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
@@ -88,6 +90,11 @@ type Application struct {
 // 只有正式组合根调用；关闭时不会发起目录请求，手动打开市场仍可刷新。
 func (a *Application) EnableAutomaticUpdateCheck() {
 	a.automaticUpdateCheck = true
+}
+
+// EnablePreferencePersistence 为六项主应用偏好启用受检、整份提交的本机存储。
+func (a *Application) EnablePreferencePersistence() {
+	a.durablePreferences = true
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -155,6 +162,11 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { cx.Post(cx.Quit) })
 	cx.Cleanup(func() { stop() })
+	if a.durablePreferences {
+		if err := settingsview.BindLocalPreferences(cx); err != nil && a.log != nil {
+			a.log.Warn("主应用偏好持久化不可用；保留文件并拒绝覆盖")
+		}
+	}
 	settingsview.ApplySavedAppearance(cx)
 
 	// 应用和插件分别持有最后一次合法快照，合并 memo 保证任一来源更新时另一方不被覆盖。

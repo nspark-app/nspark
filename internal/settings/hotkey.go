@@ -101,29 +101,21 @@ func hotkeyMainKey(key string) bool {
 // ReadSavedHotkey 读取最后保存的合法组合；缺失、读失败或数据异常回到产品默认。
 // 最近一次写失败不会抹掉可读的旧值，不能仅凭 Storage.Err 推断配置缺失。
 func ReadSavedHotkey(cx *core.Scope) string {
-	value, _ := cx.Storage().GetItem(hotkeyStorageKey)
+	value, _ := preferenceValue(cx, hotkeyStorageKey)
 	if key, ok := NormalizeHotkey(value); ok {
 		return key
 	}
 	return DefaultHotkey
 }
 
-// SaveHotkey 将规范组合提交给应用私有 KV，失败保留旧值；默认值通过删除键表示。
-// NSGo 的文件后端异步落盘，此接口接受写入不等于已验证同步持久化完成。
+// SaveHotkey 将规范组合提交给偏好存储；默认值通过删除键表示。
+// 宿主必须先确认平台注册，保存失败后仍由宿主恢复原组合。
 func SaveHotkey(cx *core.Scope, value string) error {
 	key, ok := NormalizeHotkey(value)
 	if !ok {
 		return errInvalidHotkey
 	}
-	storage := cx.Storage()
-	if key == DefaultHotkey {
-		storage.RemoveItem(hotkeyStorageKey)
-		return storage.Err()
-	}
-	if err := storage.SetItem(hotkeyStorageKey, key); err != nil {
-		return err
-	}
-	return storage.Err()
+	return savePreferenceValue(cx, hotkeyStorageKey, key, key == DefaultHotkey)
 }
 
 // hotkeyRecorder 只拥有当前可见录入的局部状态，不拥有全局注册或保存值。
@@ -377,6 +369,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 		Style:  core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)},
 		Children: []core.Node{
 			core.Text{Content: "通用", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
+			preferenceStoreNotice(scope, colors),
 			core.View{
 				TestID:    "app-settings-general-basic",
 				Role:      core.RoleGroup,

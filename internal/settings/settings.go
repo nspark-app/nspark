@@ -114,7 +114,7 @@ func appearanceItems() []base.SelectItem {
 // readSavedAppearance 读取已保存的主题。读取失败时 NSGo 不返回值；
 // 最近一次写入失败则仍能读到原值，不能将它误当成未配置。
 func readSavedAppearance(cx *core.Scope) core.Appearance {
-	value, _ := cx.Storage().GetItem(appearanceStorageKey)
+	value, _ := preferenceValue(cx, appearanceStorageKey)
 	appearance, _ := parseAppearance(value)
 	return appearance
 }
@@ -127,20 +127,10 @@ func ApplySavedAppearance(cx *core.Scope) {
 	cx.SetAppearance(readSavedAppearance(cx))
 }
 
-// saveAppearance 把主题提交给应用私有 KV；若接口返回错误，保留原值。
-// 跟随系统通过删除键表示，因而 RemoveItem 后立即检查 Err。
-// NSGo 的文件后端异步落盘，落盘错误由框架日志记录，不会通过此接口回传。
+// saveAppearance 先保存偏好再发布主题；默认值通过删除键表示。
+// 正式宿主使用受检快照存储，未绑定的独立视图沿用 NSGo KV 的原有语义。
 func saveAppearance(cx *core.Scope, appearance core.Appearance) error {
-	storage := cx.Storage()
-	if appearance == core.AppearanceSystem {
-		storage.RemoveItem(appearanceStorageKey)
-		return storage.Err()
-	}
-
-	if err := storage.SetItem(appearanceStorageKey, appearanceValue(appearance)); err != nil {
-		return err
-	}
-	return storage.Err()
+	return savePreferenceValue(cx, appearanceStorageKey, appearanceValue(appearance), appearance == core.AppearanceSystem)
 }
 
 // windowMaterialStorageKey 保存应用的窗口材质；默认无材质通过删除键表示。
@@ -203,31 +193,23 @@ func windowMaterialItems() []base.SelectItem {
 	return items
 }
 
-// ReadSavedWindowMaterial 读取应用私有 KV，缺失、读取失败或异常值返回无材质。
-// GetItem 可响应同应用的 KV 变更；上次写入失败不影响仍可读的旧值。
+// ReadSavedWindowMaterial 读取应用偏好，缺失、读取失败或异常值返回无材质。
+// 读取会跟踪同应用的偏好变更；上次写入失败不影响仍可显示的旧值。
 // 本函数不改变窗口，实际绑定与 Windows 的底材初始化由应用组合层负责。
 func ReadSavedWindowMaterial(cx *core.Scope) desktop.WindowMaterial {
-	value, _ := cx.Storage().GetItem(windowMaterialStorageKey)
+	value, _ := preferenceValue(cx, windowMaterialStorageKey)
 	material, _ := parseWindowMaterial(value)
 	return material
 }
 
-// SaveWindowMaterial 提交 NSGo 原有的固定材质选项，失败保留旧值；默认删除本键。
-// NSGo 文件后端异步落盘，接口接受不等于已验证同步持久化或窗口实际显示该材质。
+// SaveWindowMaterial 提交固定材质选项，确认保存后才发布；默认删除本键。
+// 正式宿主使用受检快照存储，保存不证明窗口实际显示了该材质。
 func SaveWindowMaterial(cx *core.Scope, material desktop.WindowMaterial) error {
 	value, ok := windowMaterialValue(material)
 	if !ok {
 		return errInvalidWindowMaterial
 	}
-	storage := cx.Storage()
-	if material == desktop.WindowMaterialNone {
-		storage.RemoveItem(windowMaterialStorageKey)
-		return storage.Err()
-	}
-	if err := storage.SetItem(windowMaterialStorageKey, value); err != nil {
-		return err
-	}
-	return storage.Err()
+	return savePreferenceValue(cx, windowMaterialStorageKey, value, material == desktop.WindowMaterialNone)
 }
 
 // Content 构建可嵌入主面板的设置正文，不创建或聚焦任何窗口。

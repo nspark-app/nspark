@@ -60,28 +60,20 @@ func parseAutoPaste(value string) (time.Duration, bool) {
 
 // ReadSavedAutoPaste 读取自动粘贴窗口；缺失、读失败或数据异常回到默认。
 func ReadSavedAutoPaste(cx *core.Scope) time.Duration {
-	value, _ := cx.Storage().GetItem(autoPasteStorageKey)
+	value, _ := preferenceValue(cx, autoPasteStorageKey)
 	if window, ok := parseAutoPaste(value); ok {
 		return window
 	}
 	return DefaultAutoPaste
 }
 
-// SaveAutoPaste 提交固定选项，失败保留旧值；默认值通过删除键表示。
+// SaveAutoPaste 提交固定选项，确认保存后才发布；默认值通过删除键表示。
 func SaveAutoPaste(cx *core.Scope, window time.Duration) error {
 	key, ok := autoPasteKey(window)
 	if !ok {
 		return errInvalidAutoPaste
 	}
-	storage := cx.Storage()
-	if window == DefaultAutoPaste {
-		storage.RemoveItem(autoPasteStorageKey)
-		return storage.Err()
-	}
-	if err := storage.SetItem(autoPasteStorageKey, key); err != nil {
-		return err
-	}
-	return storage.Err()
+	return savePreferenceValue(cx, autoPasteStorageKey, key, window == DefaultAutoPaste)
 }
 
 // autoPasteRow 绘制“自动粘贴剪贴板内容”下拉；保存失败保留原选择。
@@ -174,7 +166,7 @@ func autoPasteRow(scope *core.Scope, options AutoPasteOptions, colors settingsTh
 							Height: core.Pt(30), Direction: core.Row, AlignItems: core.AlignCenter,
 							Padding: core.Symmetric(0, 10), CornerRadius: 4, Color: colors.text,
 							FontSize: 13, Hover: &core.Style{Background: colors.hover},
-							Focus: &core.Style{Background: colors.hover},
+							Focus:    &core.Style{Background: colors.hover},
 							Selected: &core.Style{Background: colors.selected},
 						},
 					},

@@ -72,29 +72,20 @@ func parsePluginRecovery(value string) (time.Duration, bool) {
 // ReadSavedPluginRecovery 读取已保存的恢复期；缺失、读失败或数据异常回到默认。
 // 最近一次写失败不会抹掉可读的旧值，不能仅凭 Storage.Err 推断配置缺失。
 func ReadSavedPluginRecovery(cx *core.Scope) time.Duration {
-	value, _ := cx.Storage().GetItem(pluginRecoveryStorageKey)
+	value, _ := preferenceValue(cx, pluginRecoveryStorageKey)
 	if duration, ok := parsePluginRecovery(value); ok {
 		return duration
 	}
 	return DefaultPluginRecovery
 }
 
-// SavePluginRecovery 将固定选项提交给应用私有 KV，失败保留旧值。
-// 默认值通过删除键表示；NSGo 的文件后端异步落盘，接口接受不等于已验证同步持久化。
+// SavePluginRecovery 将固定选项提交给偏好存储；默认值通过删除键表示。
 func SavePluginRecovery(cx *core.Scope, value time.Duration) error {
 	key, ok := pluginRecoveryKey(value)
 	if !ok {
 		return errInvalidPluginRecovery
 	}
-	storage := cx.Storage()
-	if value == DefaultPluginRecovery {
-		storage.RemoveItem(pluginRecoveryStorageKey)
-		return storage.Err()
-	}
-	if err := storage.SetItem(pluginRecoveryStorageKey, key); err != nil {
-		return err
-	}
-	return storage.Err()
+	return savePreferenceValue(cx, pluginRecoveryStorageKey, key, value == DefaultPluginRecovery)
 }
 
 // pluginRecoveryRow 绘制“插件隐藏后保留”下拉；保存失败时保留原选择并显示固定原因。

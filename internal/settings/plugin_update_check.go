@@ -17,7 +17,7 @@ const (
 // ReadSavedPluginUpdateCheck 读取自动检查开关；缺失、读失败或数据异常回到默认开启。
 // 最近一次写失败不会抹掉可读的旧值。
 func ReadSavedPluginUpdateCheck(cx *core.Scope) bool {
-	value, _ := cx.Storage().GetItem(pluginUpdateCheckStorageKey)
+	value, _ := preferenceValue(cx, pluginUpdateCheckStorageKey)
 	switch value {
 	case "0":
 		return false
@@ -28,20 +28,9 @@ func ReadSavedPluginUpdateCheck(cx *core.Scope) bool {
 	}
 }
 
-// SavePluginUpdateCheck 将开关提交给应用私有 KV，失败保留旧值。
-// 默认开启通过删除键表示；NSGo 的文件后端异步落盘，接口接受不等于已验证同步持久化。
+// SavePluginUpdateCheck 将开关提交给偏好存储；默认开启通过删除键表示。
 func SavePluginUpdateCheck(cx *core.Scope, enabled bool) error {
-	storage := cx.Storage()
-	if enabled == DefaultPluginUpdateCheck {
-		storage.RemoveItem(pluginUpdateCheckStorageKey)
-
-		return storage.Err()
-	}
-	if err := storage.SetItem(pluginUpdateCheckStorageKey, "0"); err != nil {
-		return err
-	}
-
-	return storage.Err()
+	return savePreferenceValue(cx, pluginUpdateCheckStorageKey, "0", enabled == DefaultPluginUpdateCheck)
 }
 
 // pluginUpdateCheckRow 绘制“自动检查插件更新”开关；只提示更新，不自动安装。

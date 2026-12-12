@@ -9,6 +9,7 @@ import (
 	"encoding/json/v2"
 	"errors"
 	"fmt"
+	"maps"
 	"strings"
 	"unicode/utf8"
 
@@ -105,6 +106,12 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 
 // captureBackupValues 仅在图线程读取存储，返回后台任务独占的设置快照。
 func captureBackupValues(cx *core.Scope) (map[string]string, error) {
+	if binding := preferenceOwner.Use(cx); binding != nil {
+		if binding.failure != nil {
+			return nil, binding.failure
+		}
+		return maps.Clone(binding.state.Get().Values), nil
+	}
 	values := make(map[string]string, len(backupKeys))
 	storage := cx.Storage()
 	for _, key := range backupKeys {
@@ -183,7 +190,7 @@ func encryptBackupValues(ctx context.Context, passphrase string, values map[stri
 
 // DecryptSettingsBackup 校验口令并恢复备份中的设置值。
 //
-// 先完整校验所有键值，再逐项写入；备份中缺失的键保持当前值不变。口令错误、
+// 先完整校验所有键值，再由偏好存储提交；备份中缺失的键保持当前值不变。口令错误、
 // 密文被改动或备份版本不符时不会写入任何设置。本同步接口须在图线程调用；
 // 交互入口在后台解密，只把已经验证的值送回图线程写入。
 func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error {
@@ -262,8 +269,14 @@ func decryptBackupValues(ctx context.Context, passphrase string, data []byte) (m
 	return validateBackupValues(payload.Values)
 }
 
-// restoreBackupValues 在图线程应用完整校验过的值；逐键存储不承诺事务原子性。
+// restoreBackupValues 在图线程应用完整校验过的值；缺失键仍保留当前值。
+// 正式宿主整份提交，未绑定受检存储的独立视图沿用逐键写入。
 func restoreBackupValues(cx *core.Scope, validated map[string]string) error {
+	if binding := preferenceOwner.Use(cx); binding != nil {
+		values := maps.Clone(binding.state.GetUntracked().Values)
+		maps.Copy(values, validated)
+		return binding.replace(cx, values)
+	}
 	storage := cx.Storage()
 	var errs []error
 	for key, value := range validated {

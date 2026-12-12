@@ -34,48 +34,17 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	if len(telemetryRecords) > 0 {
 		recordTelemetry = telemetryRecords[0]
 	}
-	var previousRecords []catalog.Record
-	recordPluginChanges := func(next installflow.State) {
-		if recordTelemetry == nil {
-			previousRecords = cloneCatalogRecords(next.Records)
-			return
-		}
-		if next.Phase == installflow.Complete {
-			previousByID := make(map[string]catalog.Record, len(previousRecords))
-			for _, record := range previousRecords {
-				previousByID[record.Manifest.ID] = record
-			}
-			for _, record := range next.Records {
-				previous, ok := previousByID[record.Manifest.ID]
-				if !ok {
-					recordTelemetry(telemetry.Event{
-						Type:          telemetry.EventInstall,
-						PluginID:      record.Manifest.ID,
-						PluginVersion: record.Manifest.Version,
-					})
-					continue
-				}
-				if previous.Manifest.Version != record.Manifest.Version {
-					recordTelemetry(telemetry.Event{
-						Type:          telemetry.EventUpdate,
-						PluginID:      record.Manifest.ID,
-						PluginVersion: record.Manifest.Version,
-					})
-				}
-			}
-		}
-		previousRecords = cloneCatalogRecords(next.Records)
-	}
+	pluginChangeTracker := &pluginTelemetryTracker{recordTelemetry: recordTelemetry}
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
 		candidate := pluginSearchIndex(snapshot)
 		cx.Post(func() {
-			recordPluginChanges(snapshot)
+			pluginChangeTracker.Apply(snapshot)
 			publishSnapshot(snapshot, candidate)
 		})
 	})
 	initial := installer.Snapshot()
-	previousRecords = cloneCatalogRecords(initial.Records)
+	pluginChangeTracker.Seed(initial)
 	publishSnapshot(initial, pluginSearchIndex(initial))
 
 	// 卸载勾选“同时删除数据”时，等记录确认从快照移除后再清 NSGo 存储分区，
@@ -311,6 +280,58 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 
 	return settings, receive, startupRefresh, installer, market
+}
+
+// pluginTelemetryTracker 以安装器 Revision 维护变化基线，迟到快照不能重复触发统计。
+// 它只在应用图线程调用；记录副本与安装器状态隔离，避免异步回调共享可变数据。
+type pluginTelemetryTracker struct {
+	revision        uint64
+	records         []catalog.Record
+	recordTelemetry func(telemetry.Event)
+}
+
+// Seed 设置安装器初始化快照；初始化快照不产生安装或更新事件。
+func (tracker *pluginTelemetryTracker) Seed(snapshot installflow.State) {
+	if tracker == nil {
+		return
+	}
+	tracker.revision = snapshot.Revision
+	tracker.records = cloneCatalogRecords(snapshot.Records)
+}
+
+// Apply 接收单调状态快照，仅在提交完成时比较安装记录变化。
+func (tracker *pluginTelemetryTracker) Apply(snapshot installflow.State) {
+	if tracker == nil || snapshot.Revision <= tracker.revision {
+		return
+	}
+
+	previous := tracker.records
+	tracker.revision = snapshot.Revision
+	if snapshot.Phase == installflow.Complete && tracker.recordTelemetry != nil {
+		previousByID := make(map[string]catalog.Record, len(previous))
+		for _, record := range previous {
+			previousByID[record.Manifest.ID] = record
+		}
+		for _, record := range snapshot.Records {
+			previousRecord, ok := previousByID[record.Manifest.ID]
+			if !ok {
+				tracker.recordTelemetry(telemetry.Event{
+					Type:          telemetry.EventInstall,
+					PluginID:      record.Manifest.ID,
+					PluginVersion: record.Manifest.Version,
+				})
+				continue
+			}
+			if previousRecord.Manifest.Version != record.Manifest.Version {
+				tracker.recordTelemetry(telemetry.Event{
+					Type:          telemetry.EventUpdate,
+					PluginID:      record.Manifest.ID,
+					PluginVersion: record.Manifest.Version,
+				})
+			}
+		}
+	}
+	tracker.records = cloneCatalogRecords(snapshot.Records)
 }
 
 // cloneCatalogRecords 深复制记录，避免变化检测持有安装器快照的可变切片。

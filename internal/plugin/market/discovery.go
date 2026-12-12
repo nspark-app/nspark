@@ -130,6 +130,9 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 		Source:    SourceThirdParty,
 		FetchedAt: client.now().UTC().Format(time.RFC3339),
 	}
+	if err := validateCatalog(snapshot.Catalog); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: invalid discovered catalog: %w", ErrDiscovery, err)
+	}
 	if client.ThirdPartyCache != nil {
 		if err := ctx.Err(); err != nil {
 			return Snapshot{}, err

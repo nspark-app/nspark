@@ -195,6 +195,42 @@ func TestDiscoverThirdPartyPreservesCacheOnRepositoryRequestFailure(t *testing.T
 	}
 }
 
+func TestDiscoverThirdPartyRejectsDuplicatePluginIDs(t *testing.T) {
+	cache, want := thirdPartyCacheFixture(t)
+	metadata := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.duplicate","name":"社区插件","releaseAsset":"community.nspp"}`
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/search":
+			writer.Write([]byte(`{"items":[{"full_name":"community/first"},{"full_name":"community/second"}]}`))
+		case "/community/first/HEAD/README.md", "/community/second/HEAD/README.md":
+			fmt.Fprintf(writer, "```nspark-plugin\n%s\n```\n", metadata)
+		case "/repos/community/first/releases", "/repos/community/second/releases":
+			writer.Write([]byte(`[{"tag_name":"v1.0.0","published_at":"2026-12-10T00:00:00Z","assets":[{"name":"community.nspp"}]}]`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+	client := &Client{
+		ThirdPartySearchURL:  server.URL + "/search",
+		ThirdPartyRawBaseURL: server.URL,
+		GitHubAPIBaseURL:     server.URL,
+		ThirdPartyCache:      cache,
+	}
+
+	snapshot, err := client.DiscoverThirdParty(t.Context())
+	if !errors.Is(err, ErrDiscovery) || !errors.Is(err, ErrInvalidCatalog) {
+		t.Fatalf("DiscoverThirdParty() error = %v, want ErrDiscovery and ErrInvalidCatalog", err)
+	}
+	if len(snapshot.Plugins) != 0 {
+		t.Fatalf("invalid duplicate-ID snapshot was returned: %+v", snapshot)
+	}
+	got, err := cache.Load()
+	if err != nil || !reflect.DeepEqual(got, want) {
+		t.Fatalf("duplicate-ID discovery replaced cache: got=%+v err=%v want=%+v", got, err, want)
+	}
+}
+
 func TestDiscoverThirdPartyCancellationPreservesCache(t *testing.T) {
 	cache, want := thirdPartyCacheFixture(t)
 	readmeStarted := make(chan struct{})

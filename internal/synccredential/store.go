@@ -1,7 +1,7 @@
 // Package synccredential 将同步访问凭据保存到当前 Windows 用户的凭据管理器。
 //
 // 只使用 NSpark 独立命名空间和不含账号信息的本地随机 ID，不枚举凭据、不写
-// 普通配置文件、不联网。当前尚未接入同步设置页，不自动保存同步口令。
+// 普通配置文件、不联网，不自动保存同步口令。
 package synccredential
 
 import (
@@ -76,7 +76,7 @@ func (store *Store) Get(id string) ([]byte, error) {
 }
 
 // Set 替换指定 ID 的单条秘密，不修改输入；它不提供多凭据事务或 CAS。
-// ID 应由 NewID 创建并保存在本地配置中，不得使用账号、URL、令牌或同步口令。
+// ID 由 NewID 或 syncprofile 的随机实例绑定生成并持久化，不得直接使用账号、URL、令牌或同步口令。
 func (store *Store) Set(id string, secret []byte) error {
 	target, err := store.target(id)
 	if err != nil {

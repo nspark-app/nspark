@@ -17,6 +17,7 @@ import (
 type credentialVault interface {
 	Get(string) ([]byte, error)
 	Set(string, []byte) error
+	Delete(string) error
 }
 
 // syncTargetHost 在图线程串行接受动作；后台只处理文件与凭据，不等待图线程回调。
@@ -49,7 +50,9 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 }
 
 func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
-	return settingsview.SyncTargetOptions{State: host.state.Get, Configure: host.configure}
+	return settingsview.SyncTargetOptions{
+		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
+	}
 }
 
 func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetState, error) {
@@ -167,6 +170,56 @@ func (host *syncTargetHost) save(
 	return state, nil
 }
 
+// removeCredential 复查固定身份后只删除该 ID；即使系统调用报错也读回实际状态。
+func (host *syncTargetHost) removeCredential(ctx context.Context, done func(error)) {
+	if done == nil || host.closed {
+		return
+	}
+	if host.busy {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(err)
+		return
+	}
+	previous := host.state.GetUntracked()
+	if previous.Unavailable {
+		done(syncprofile.ErrInvalidProfile)
+		return
+	}
+	if !previous.Configured {
+		done(syncprofile.ErrNotConfigured)
+		return
+	}
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		state := previous
+		state.Problem = ""
+		if host.profile == nil {
+			state.Unavailable = true
+			return state, syncprofile.ErrInvalidProfile
+		}
+		if err := host.profile.Check(operation); err != nil {
+			state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+			return state, err
+		}
+		if err := operation.Err(); err != nil {
+			return state, err
+		}
+		if err := host.ctx.Err(); err != nil {
+			return state, err
+		}
+		deleteErr := host.credentials.Delete(host.profile.ID())
+		secret, readErr := host.credentials.Get(host.profile.ID())
+		defer clear(secret)
+		state.CredentialReady = readErr == nil && validAccessSecret(secret)
+		if deleteErr != nil || !errors.Is(readErr, synccredential.ErrNotFound) {
+			return state, syncprofile.ErrCredential
+		}
+		return state, nil
+	}, done)
+}
+
 func (host *syncTargetHost) run(
 	ctx context.Context,
 	work func(context.Context) (settingsview.SyncTargetState, error),
@@ -220,7 +273,7 @@ func validAccessSecret(secret []byte) bool {
 func syncTargetProblem(err error) string {
 	switch {
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "保存已取消；已有目标和凭据未被删除"
+		return "操作已取消；已有目标和凭据未被删除"
 	case errors.Is(err, syncprofile.ErrCredential):
 		return "无法确认本机凭据状态，请重试；目标和恢复记录仍保留"
 	case errors.Is(err, syncprofile.ErrChanged):

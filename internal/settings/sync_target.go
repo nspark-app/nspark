@@ -23,6 +23,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	secret := core.NewSignal(scope, "")
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
+	deleteOpen := core.NewSignal(scope, false)
 	state := SyncTargetState{}
 	if options.State != nil {
 		state = core.Untracked(scope, options.State)
@@ -53,6 +54,10 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	disabled := func() bool {
 		current := stateFunc()
 		return options.State == nil || options.Configure == nil || current.Busy || current.Unavailable
+	}
+	deleteDisabled := func() bool {
+		current := stateFunc()
+		return options.RemoveCredential == nil || !current.Configured || current.Busy || current.Unavailable
 	}
 	labelStyle := core.Style{Color: colors.text, FontSize: 13}
 	inputStyle := core.Style{
@@ -179,6 +184,27 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		})
 		clear(secretBytes)
 	}
+	removeCredential := func() {
+		if deleteDisabled() || !deleteOpen.GetUntracked() {
+			return
+		}
+		deleteOpen.Set(false)
+		secret.Set("")
+		failed.Set(false)
+		status.Set("正在删除本机访问凭据…")
+		options.RemoveCredential(pageContext, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set(syncTargetError(err))
+				return
+			}
+			failed.Set(false)
+			status.Set("本机访问凭据已删除；目标、恢复记录和远端数据保留")
+		})
+	}
 	return core.View{TestID: "app-settings-sync", Style: core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)}, Children: []core.Node{
 		core.Text{Content: "同步", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
 		core.Text{Content: "为 WebDAV 或 GitHub 自有仓库配置加密同步目标。同步口令不会保存或上传。",
@@ -238,7 +264,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				OnPress:  func(core.PressEvent) { submit(stateFunc()) },
 				Children: []core.Node{core.Text{ContentFunc: func() string {
 					if stateFunc().Busy {
-						return "正在保存…"
+						return "正在处理…"
 					}
 					if stateFunc().Configured {
 						return "更新本机凭据"
@@ -246,6 +272,19 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					return "保存同步目标"
 				}}},
 			},
+			core.Show{When: func() bool { return stateFunc().Configured && options.RemoveCredential != nil }, Then: func(*core.Scope) core.Node {
+				return base.Button{
+					TestID: "app-settings-sync-delete", Label: "删除本机访问凭据", Disabled: deleteDisabled,
+					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) {
+						if !deleteDisabled() {
+							secret.Set("")
+							deleteOpen.Set(true)
+						}
+					},
+					Children: []core.Node{core.Text{Content: "删除本机访问凭据"}},
+				}
+			}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				message := status.Get()
 				if message == "" {
@@ -259,7 +298,51 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return text
 			}),
 		}},
+		syncCredentialDeleteDialog(colors, deleteOpen, deleteDisabled, removeCredential),
 	}}
+}
+
+func syncCredentialDeleteDialog(
+	colors settingsTheme,
+	open *core.Signal[bool],
+	disabled func() bool,
+	confirm func(),
+) core.Node {
+	warning := "只删除此同步目标的本机访问密码或令牌，下次使用需重新输入。目标配置、恢复记录和远端数据保留，不会撤销远端密码或令牌。"
+	return base.Dialog{
+		TestID: "app-settings-sync-delete-dialog", BackdropTestID: "app-settings-sync-delete-backdrop",
+		Open: open.Get, OnOpenChange: func(next bool, _ base.Reason) { open.Set(next) },
+		Role: core.RoleAlertDialog, Label: "删除本机访问凭据", AccessibilityDescription: warning,
+		BackdropStyle: core.Style{Background: core.RGBA(0x000000, 0.32)},
+		LayerStyle:    core.Style{Direction: core.Row},
+		Before:        []core.Node{core.View{Style: core.Style{Width: core.Pt(SidebarWidth)}}},
+		PopupStyle: core.Style{
+			Direction: core.Column, Width: core.Pct(100), MaxWidth: core.Pt(pluginSettingsDialogWidth),
+			Padding: core.All(20), Gap: 12, Background: colors.card,
+			BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6,
+		},
+		PopupStyleFunc: colors.popupStyle,
+		Children: []core.Node{
+			core.Text{Content: "删除本机访问凭据？", Style: core.Style{
+				Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold,
+			}},
+			core.Text{Content: warning,
+				Style: core.Style{Color: colors.subtle, FontSize: 13}},
+			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 12}, Children: []core.Node{
+				base.Button{
+					TestID: "app-settings-sync-delete-cancel", Label: "取消删除",
+					AutoFocus: true,
+					Style:     pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) { open.Set(false) }, Children: []core.Node{core.Text{Content: "取消"}},
+				},
+				base.Button{
+					TestID: "app-settings-sync-delete-confirm", Label: "确认删除本机访问凭据", Disabled: disabled,
+					Style: pluginSettingsDangerButtonStyle(colors), OnPress: func(core.PressEvent) { confirm() },
+					Children: []core.Node{core.Text{Content: "删除本机凭据"}},
+				},
+			}},
+		},
+	}
 }
 
 func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
@@ -286,6 +369,6 @@ func syncTargetError(err error) string {
 	case errors.Is(err, syncprofile.ErrExists):
 		return "已有目标配置无法覆盖；请核对当前设置"
 	default:
-		return "保存未完成，已停止修改；请重启后核对目标和凭据"
+		return "操作未完成，已停止修改；请重启后核对目标和凭据"
 	}
 }

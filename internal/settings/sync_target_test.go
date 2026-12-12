@@ -6,6 +6,7 @@ import (
 	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -21,17 +22,25 @@ type syncTargetTestRequest struct {
 	done     func(error)
 }
 
+type syncCredentialDeleteRequest struct {
+	ctx  context.Context
+	done func(error)
+}
+
 type syncTargetTestHarness struct {
-	app      *nsgotest.App
-	surface  *nsgotest.Surface
-	state    *core.Signal[SyncTargetState]
-	requests chan syncTargetTestRequest
+	app       *nsgotest.App
+	surface   *nsgotest.Surface
+	state     *core.Signal[SyncTargetState]
+	requests  chan syncTargetTestRequest
+	deletions chan syncCredentialDeleteRequest
 }
 
 // 页面测试只捕获用户动作，不创建真实目标或读取用户凭据。
 func startSyncTargetPage(test *testing.T, initial SyncTargetState) *syncTargetTestHarness {
 	test.Helper()
-	harness := &syncTargetTestHarness{requests: make(chan syncTargetTestRequest, 4)}
+	harness := &syncTargetTestHarness{
+		requests: make(chan syncTargetTestRequest, 4), deletions: make(chan syncCredentialDeleteRequest, 4),
+	}
 	harness.app = nsgotest.StartApp(test, func(scope *core.Scope) {
 		harness.state = core.NewSignal(scope, initial)
 		openSettingsTestContent(test, scope, Content(scope, Options{
@@ -42,6 +51,12 @@ func startSyncTargetPage(test *testing.T, initial SyncTargetState) *syncTargetTe
 					harness.requests <- syncTargetTestRequest{
 						ctx: ctx, target: target, secret: bytes.Clone(secret), borrowed: secret, done: done,
 					}
+					state := harness.state.GetUntracked()
+					state.Busy = true
+					harness.state.Set(state)
+				},
+				RemoveCredential: func(ctx context.Context, done func(error)) {
+					harness.deletions <- syncCredentialDeleteRequest{ctx: ctx, done: done}
 					state := harness.state.GetUntracked()
 					state.Busy = true
 					harness.state.Set(state)
@@ -221,8 +236,116 @@ func TestSyncTargetValidationAndFailureNeverExposeSecret(test *testing.T) {
 	harness.app.Settle()
 	message := harness.surface.Find("id:app-settings-sync-status")
 	if message.Props.Role != core.RoleAlert || strings.Contains(message.Text, "private-test-secret") ||
-		!strings.Contains(message.Text, "保存未完成") {
+		!strings.Contains(message.Text, "操作未完成") {
 		test.Fatal("保存失败泄露原始错误或未标记失败")
+	}
+}
+
+func (harness *syncTargetTestHarness) openDelete() {
+	harness.surface.ScrollIntoView("id:app-settings-sync-delete")
+	harness.surface.Press("id:app-settings-sync-delete")
+	harness.surface.WaitFor("id:app-settings-sync-delete-dialog", time.Second)
+}
+
+func (harness *syncTargetTestHarness) deleteRequest(test *testing.T) syncCredentialDeleteRequest {
+	test.Helper()
+	select {
+	case request := <-harness.deletions:
+		return request
+	default:
+		test.Fatal("未交付删除请求")
+		return syncCredentialDeleteRequest{}
+	}
+}
+
+func TestSyncTargetCredentialDeletionRequiresConfirmation(test *testing.T) {
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
+	initial := SyncTargetState{Target: target, Configured: true, CredentialReady: true}
+	harness := startSyncTargetPage(test, initial)
+	harness.enterSecret("discarded-test-input")
+	harness.openDelete()
+	if len(harness.deletions) != 0 {
+		test.Fatal("未确认就删除凭据")
+	}
+	if !harness.surface.Find("id:app-settings-sync-delete-cancel").Focused {
+		test.Fatal("删除确认默认焦点不在取消按钮")
+	}
+	harness.surface.Press("id:app-settings-sync-delete-cancel")
+	harness.surface.WaitForGone("id:app-settings-sync-delete-dialog", time.Second)
+	if harness.surface.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("删除确认保留了未提交的凭据输入")
+	}
+	harness.openDelete()
+	harness.surface.Key("escape")
+	harness.surface.WaitForGone("id:app-settings-sync-delete-dialog", time.Second)
+	if len(harness.deletions) != 0 {
+		test.Fatal("取消确认触发凭据删除")
+	}
+	harness.openDelete()
+	if nsgotest.Target() != "" {
+		harness.surface.Screenshot("sync-target/delete-confirm")
+	}
+	harness.surface.Press("id:app-settings-sync-delete-confirm")
+	request := harness.deleteRequest(test)
+	if request.ctx.Err() != nil || !harness.surface.Find("id:app-settings-sync-delete").Props.Disabled ||
+		!harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
+		test.Fatal("删除任务上下文或并发操作门禁错误")
+	}
+	if harness.surface.Find("id:app-settings-sync-credential-status").Text != "本机访问凭据已保存" {
+		test.Fatal("后台确认前乐观报告删除成功")
+	}
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true})
+		request.done(nil)
+	})
+	harness.app.Settle()
+	if message := harness.surface.Find("id:app-settings-sync-status").Text; !strings.Contains(message, "已删除") || !strings.Contains(message, "恢复记录和远端数据保留") {
+		test.Fatal("删除结果未说明保留的数据边界")
+	}
+	if harness.surface.Exists("id:app-settings-sync-endpoint") ||
+		harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
+		test.Fatal("删除凭据解锁了固定目标或阻止重新输入凭据")
+	}
+}
+
+func TestSyncTargetCredentialDeletionFailureAndLateResult(test *testing.T) {
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
+	initial := SyncTargetState{Target: target, Configured: true, CredentialReady: true}
+	harness := startSyncTargetPage(test, initial)
+	harness.openDelete()
+	harness.surface.Press("id:app-settings-sync-delete-confirm")
+	request := harness.deleteRequest(test)
+	harness.app.Post(func() {
+		harness.state.Set(initial)
+		request.done(errors.New("private-delete-details"))
+	})
+	harness.app.Settle()
+	message := harness.surface.Find("id:app-settings-sync-status")
+	if message.Props.Role != core.RoleAlert || strings.Contains(message.Text, "private-delete-details") {
+		test.Fatal("删除失败泄露细节或未显示失败")
+	}
+	harness.openDelete()
+	harness.publish(SyncTargetState{Target: target, Configured: true, Unavailable: true})
+	if !harness.surface.Find("id:app-settings-sync-delete-confirm").Props.Disabled {
+		test.Fatal("目标不可用后仍允许确认删除")
+	}
+	harness.surface.Press("id:app-settings-sync-delete-cancel")
+	harness.publish(initial)
+	harness.openDelete()
+	harness.surface.Press("id:app-settings-sync-delete-confirm")
+	late := harness.deleteRequest(test)
+	harness.surface.Press("id:app-settings-nav-general")
+	if !errors.Is(late.ctx.Err(), context.Canceled) {
+		test.Fatal("离页未取消删除请求")
+	}
+	harness.surface.Press("id:app-settings-nav-sync")
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true})
+		late.done(nil)
+	})
+	harness.app.Settle()
+	if harness.surface.Exists("id:app-settings-sync-status") {
+		test.Fatal("旧页删除回调污染新页面")
 	}
 }
 

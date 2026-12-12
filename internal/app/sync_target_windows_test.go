@@ -23,15 +23,20 @@ import (
 
 // 所有目标 UI/宿主测试注入隔离的凭据存储，不写入当前用户的 Windows 凭据管理器。
 type syncTestVault struct {
-	mu               sync.Mutex
-	values           map[string][]byte
-	writes           int
-	reads            int
-	writeErr         error
-	writeBeforeError bool
-	getErr           error
-	onSet            func()
-	onGet            func()
+	mu                sync.Mutex
+	values            map[string][]byte
+	writes            int
+	reads             int
+	writeErr          error
+	writeBeforeError  bool
+	getErr            error
+	onSet             func()
+	onGet             func()
+	deletes           int
+	deleteErr         error
+	deleteBeforeError bool
+	keepAfterDelete   bool
+	onDelete          func()
 }
 
 func (vault *syncTestVault) Get(id string) ([]byte, error) {
@@ -72,6 +77,24 @@ func (vault *syncTestVault) Set(id string, secret []byte) error {
 	}
 	vault.values[id] = bytes.Clone(secret)
 	return vault.writeErr
+}
+
+func (vault *syncTestVault) Delete(id string) error {
+	vault.mu.Lock()
+	vault.deletes++
+	callback := vault.onDelete
+	vault.mu.Unlock()
+	if callback != nil {
+		callback()
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.deleteErr != nil && !vault.deleteBeforeError || vault.keepAfterDelete {
+		return vault.deleteErr
+	}
+	clear(vault.values[id])
+	delete(vault.values, id)
+	return vault.deleteErr
 }
 
 func syncHostState(app *nsgotest.App, host *syncTargetHost) settingsview.SyncTargetState {
@@ -117,6 +140,183 @@ func saveSyncTarget(app *nsgotest.App, host *syncTargetHost, ctx context.Context
 		}
 	})
 	return savedErr
+}
+
+func deleteSyncCredential(app *nsgotest.App, host *syncTargetHost, ctx context.Context) error {
+	result := make(chan error, 1)
+	app.Post(func() { host.removeCredential(ctx, func(err error) { result <- err }) })
+	var removedErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case removedErr = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	return removedErr
+}
+
+func TestSyncTargetDeletePreservesProfileAndRecoveryEvidence(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("删除故障矩阵在无头模式验证")
+	}
+	for _, testCase := range []struct {
+		name        string
+		deleteErr   error
+		deleteFirst bool
+		keep        bool
+		getErr      error
+		wantReady   bool
+		wantFailure bool
+	}{
+		{name: "confirmed absent"},
+		{name: "failure before delete", deleteErr: errors.New("private backend details"), wantReady: true, wantFailure: true},
+		{name: "failure after delete", deleteErr: errors.New("private backend details"), deleteFirst: true, wantFailure: true},
+		{name: "silent nondeletion", keep: true, wantReady: true, wantFailure: true},
+		{name: "readback failure", getErr: errors.New("private read details"), wantFailure: true},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			vault := &syncTestVault{}
+			app, host := startSyncTargetHost(test, vault, nil)
+			waitSyncTargetIdle(app, host)
+			if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-only-secret")); err != nil {
+				test.Fatal(err)
+			}
+			profilePath := filepath.Join(host.dataDir, "sync", "profile.json")
+			profileData, err := os.ReadFile(profilePath)
+			if err != nil {
+				test.Fatal(err)
+			}
+			journalPath := filepath.Join(host.dataDir, "sync", "state.json")
+			evidence := []byte("opaque-test-recovery-evidence")
+			if err := os.WriteFile(journalPath, evidence, 0o600); err != nil {
+				test.Fatal(err)
+			}
+			vault.mu.Lock()
+			vault.values["unrelated-test-entry"] = []byte("unrelated-test-secret")
+			vault.deleteErr, vault.deleteBeforeError = testCase.deleteErr, testCase.deleteFirst
+			vault.keepAfterDelete, vault.getErr = testCase.keep, testCase.getErr
+			vault.mu.Unlock()
+			err = deleteSyncCredential(app, host, test.Context())
+			if testCase.wantFailure && !errors.Is(err, syncprofile.ErrCredential) || !testCase.wantFailure && err != nil {
+				test.Fatalf("delete result = %v", err)
+			}
+			state := syncHostState(app, host)
+			if !state.Configured || state.Unavailable || state.Target != fixtureSyncTarget() || state.CredentialReady != testCase.wantReady {
+				test.Fatal("delete lost target or invented credential status")
+			}
+			if testCase.wantFailure && state.Problem == "" {
+				test.Fatal("delete failure was not reported")
+			}
+			if current, err := os.ReadFile(profilePath); err != nil || !bytes.Equal(current, profileData) {
+				test.Fatal("delete changed profile")
+			}
+			if current, err := os.ReadFile(journalPath); err != nil || !bytes.Equal(current, evidence) {
+				test.Fatal("delete changed recovery evidence")
+			}
+			vault.mu.Lock()
+			unrelated := string(vault.values["unrelated-test-entry"])
+			vault.deleteErr, vault.getErr = nil, nil
+			vault.keepAfterDelete = false
+			vault.mu.Unlock()
+			if unrelated != "unrelated-test-secret" {
+				test.Fatal("delete touched unrelated credential")
+			}
+			if err := deleteSyncCredential(app, host, test.Context()); err != nil {
+				test.Fatalf("retry or idempotent delete failed: %v", err)
+			}
+			if state := syncHostState(app, host); state.CredentialReady || state.Problem != "" {
+				test.Fatal("retry did not clear credential and prior error")
+			}
+			if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("replacement-test-secret")); err != nil {
+				test.Fatal(err)
+			}
+		})
+	}
+}
+
+func TestSyncTargetDeleteChecksReadinessAndIdentity(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	if err := deleteSyncCredential(app, host, test.Context()); !errors.Is(err, syncprofile.ErrNotConfigured) {
+		test.Fatal(err)
+	}
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("retained-test-secret")); err != nil {
+		test.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	if err := deleteSyncCredential(app, host, ctx); !errors.Is(err, context.Canceled) {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(host.dataDir, "sync", "profile.json"), []byte("damaged"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := deleteSyncCredential(app, host, test.Context()); !errors.Is(err, syncprofile.ErrInvalidProfile) {
+		test.Fatal(err)
+	}
+	if err := deleteSyncCredential(app, host, test.Context()); !errors.Is(err, syncprofile.ErrInvalidProfile) {
+		test.Fatal(err)
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.deletes != 0 || len(vault.values) != 1 {
+		test.Fatal("invalid delete request touched credential store")
+	}
+}
+
+func TestSyncTargetDeleteSerializesAndConfirmsLateCancellation(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("阻塞删除的并发和取消顺序在无头模式验证")
+	}
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-only-secret")); err != nil {
+		test.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(test.Context())
+	defer cancel()
+	entered, release := make(chan struct{}), make(chan struct{})
+	unblock := sync.OnceFunc(func() { close(release) })
+	defer unblock()
+	vault.mu.Lock()
+	vault.onDelete = func() { close(entered); <-release; cancel() }
+	vault.mu.Unlock()
+	result := make(chan error, 1)
+	app.Post(func() { host.removeCredential(ctx, func(err error) { result <- err }) })
+	app.Settle()
+	select {
+	case <-entered:
+	case <-time.After(5 * time.Second):
+		test.Fatal("delete did not start")
+	}
+	if err := deleteSyncCredential(app, host, test.Context()); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+		test.Fatal(err)
+	}
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("unused-test-secret")); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+		test.Fatal(err)
+	}
+	unblock()
+	var removedErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case removedErr = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	if removedErr != nil || syncHostState(app, host).CredentialReady {
+		test.Fatal("late cancellation denied confirmed deletion")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 1 || vault.deletes != 1 {
+		test.Fatal("overlapping request reached credential store")
+	}
 }
 
 func TestSyncTargetHostPersistsAndKeepsApplicationLifetime(test *testing.T) {
@@ -409,9 +609,18 @@ func TestApplicationSyncTargetSettingsUsesIsolatedCredentialVault(test *testing.
 	panel.Press("id:app-settings-nav-general")
 	panel.Press("id:app-settings-nav-sync")
 	panel.WaitFor("id:app-settings-sync-credential-status", 2*time.Second)
+	panel.ScrollIntoView("id:app-settings-sync-delete")
+	panel.Press("id:app-settings-sync-delete")
+	panel.WaitFor("id:app-settings-sync-delete-dialog", time.Second)
+	panel.Press("id:app-settings-sync-delete-cancel")
+	panel.Press("id:app-settings-sync-delete")
+	panel.Press("id:app-settings-sync-delete-confirm")
+	panel.WaitUntil(5*time.Second, func() bool {
+		return panel.Find("id:app-settings-sync-credential-status").Text == "目标已保存，但本机访问凭据不可用；请重新输入"
+	})
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
-	if vault.writes != 1 || len(vault.values) != 1 {
-		test.Fatal("formal target UI did not use injected vault exactly once")
+	if vault.writes != 1 || vault.deletes != 1 || len(vault.values) != 0 {
+		test.Fatal("formal target UI did not save and explicitly delete from injected vault exactly once")
 	}
 }

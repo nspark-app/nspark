@@ -108,6 +108,9 @@ type SyncTargetState struct {
 type SyncTargetOptions struct {
 	State     func() SyncTargetState
 	Configure func(context.Context, syncprofile.Target, []byte, func(error))
+	// RemoveCredential 只删除当前固定目标的本机访问凭据，不删除目标、日志或远端数据。
+	// 生命周期和回调线程与 Configure 一致；页面须在调用前取得明确确认。
+	RemoveCredential func(context.Context, func(error))
 }
 
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。

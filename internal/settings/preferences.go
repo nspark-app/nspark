@@ -21,6 +21,7 @@ type preferenceBinding struct {
 	problem *core.Signal[string]
 	failure error
 	update  *PreferenceUpdate
+	guard   *PreferenceGuard
 }
 
 // BindLocalPreferences 在应用图线程、读取任何偏好前安装受检存储；由根作用域负责关闭。
@@ -167,7 +168,7 @@ func savePreferenceValue(scope *core.Scope, key, value string, remove bool) erro
 }
 
 func (binding *preferenceBinding) replace(scope *core.Scope, values map[string]string) error {
-	if binding.update != nil {
+	if binding.update != nil || binding.guard != nil {
 		return ErrPreferenceBusy
 	}
 	_, err := binding.persist(scope.Context(), binding.state.GetUntracked().Revision, values)

@@ -8,6 +8,7 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -51,8 +52,17 @@ func TestPreferenceApplyCommitsAfterPlatformConfirmation(test *testing.T) {
 	}
 	replies := 0
 	var applyErr error
+	var guard *settingsview.PreferenceGuard
 	app.Post(func() {
-		controller.applyPreferences(test.Context(), settingsview.PreferenceChange{Revision: before.Revision, Values: values}, func(err error) {
+		var err error
+		guard, err = settingsview.BeginPreferenceGuard(test.Context(), controller.owner)
+		if err != nil {
+			test.Error(err)
+			return
+		}
+		controller.applyPreferences(test.Context(), settingsview.PreferenceChange{
+			Revision: before.Revision, Values: values, Guard: guard,
+		}, func(err error) {
 			replies++
 			applyErr = err
 		})
@@ -67,12 +77,19 @@ func TestPreferenceApplyCommitsAfterPlatformConfirmation(test *testing.T) {
 		if replies != 1 || applyErr != nil || controller.value.Get() != next || controller.status.Get() != desktop.HotKeyRegistered || controller.busy.Get() {
 			test.Fatalf("application did not finish exactly once with confirmed registration: replies=%d error=%v", replies, applyErr)
 		}
-		current, err := settingsview.ReadPreferenceState(controller.owner)
+		current, err := guard.State()
 		if err != nil || !maps.Equal(current.Values, values) || current.Revision == before.Revision {
 			test.Fatal("successful application did not persist the whole candidate")
 		}
 		if settingsview.ReadSavedPluginRecovery(controller.owner) != settingsview.DefaultPluginRecovery {
 			test.Fatal("omitted preference retained the previous value")
+		}
+		if err := settingsview.SavePluginUpdateCheck(controller.owner, true); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("confirmed platform application released guard before caller finalization")
+		}
+		guard.Close()
+		if _, err := settingsview.ReadPreferenceState(controller.owner); err != nil {
+			test.Fatal("caller finalization did not release guard")
 		}
 	})
 	if appAppearance(test, app, controller.owner) != core.AppearanceDark {
@@ -326,5 +343,113 @@ func TestPreferenceApplyCompletionDoesNotInheritTemporaryOwner(test *testing.T) 
 		if callbackContext == nil || callbackContext.Err() != nil {
 			test.Fatal("application completion inherited a temporary or disposed owner")
 		}
+	})
+}
+
+func TestPreferenceApplyRetainsPreviewGuardThroughFinalization(test *testing.T) {
+	harness := startPreferenceApplyHarness(test, desktop.HotKeyRegistered, desktop.HotKeyPending)
+	var guard *settingsview.PreferenceGuard
+	values := map[string]string{"launcher.hotkey": "ctrl+alt+k", "appearance": "dark"}
+	postHotkey(test, harness.app, func() {
+		var err error
+		guard, err = settingsview.BeginPreferenceGuard(test.Context(), harness.controller.owner)
+		if err != nil {
+			test.Fatal(err)
+		}
+		harness.controller.applyPreferences(test.Context(), settingsview.PreferenceChange{
+			Revision: harness.before.Revision, Values: values, Guard: guard,
+		}, func(err error) { harness.replies = append(harness.replies, err) })
+		if _, err := guard.State(); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("preview exposed state before platform confirmation")
+		}
+		harness.states[1].Set(desktop.HotKeyRegistered)
+	})
+	postHotkey(test, harness.app, func() {
+		if len(harness.replies) != 1 || harness.replies[0] != nil || harness.controller.value.Get() != values["launcher.hotkey"] {
+			test.Fatal("guarded application did not confirm registration and persistence")
+		}
+		state, err := guard.State()
+		if err != nil || !maps.Equal(state.Values, values) || state.Revision == harness.before.Revision {
+			test.Fatal("guarded application did not publish confirmed revision")
+		}
+		if err := settingsview.SavePluginUpdateCheck(harness.controller.owner, false); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("application released preview barrier before finalization")
+		}
+		if _, err := settingsview.ReadPreferenceState(harness.controller.owner); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("unowned capture bypassed finalization barrier")
+		}
+		guard.Close()
+		if _, err := settingsview.ReadPreferenceState(harness.controller.owner); err != nil {
+			test.Fatal("finalization did not release preview barrier")
+		}
+	})
+}
+
+func TestPreferenceApplyGuardCloseCancelsPendingRegistration(test *testing.T) {
+	harness := startPreferenceApplyHarness(test, desktop.HotKeyRegistered, desktop.HotKeyPending)
+	postHotkey(test, harness.app, func() {
+		guard, err := settingsview.BeginPreferenceGuard(test.Context(), harness.controller.owner)
+		if err != nil {
+			test.Fatal(err)
+		}
+		harness.controller.applyPreferences(test.Context(), settingsview.PreferenceChange{
+			Revision: harness.before.Revision, Values: map[string]string{"launcher.hotkey": "ctrl+alt+k"}, Guard: guard,
+		}, func(err error) { harness.replies = append(harness.replies, err) })
+		guard.Close()
+		if err := settingsview.SavePluginUpdateCheck(harness.controller.owner, false); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("closing preview allowed edits before canceled application was observed")
+		}
+	})
+	harness.app.WaitUntil(time.Second, func() bool {
+		result := make(chan bool, 1)
+		harness.app.Post(func() { result <- len(harness.replies) != 0 })
+		harness.app.Settle()
+		return <-result
+	})
+	postHotkey(test, harness.app, func() {
+		if len(harness.replies) != 1 || !errors.Is(harness.replies[0], context.Canceled) || len(harness.keys) != 3 {
+			test.Fatal("closing preview did not promptly cancel and restore prior key")
+		}
+		state, err := settingsview.ReadPreferenceState(harness.controller.owner)
+		if err != nil || !reflect.DeepEqual(state, harness.before) {
+			test.Fatal("preview cancellation wrote a candidate or retained barrier")
+		}
+	})
+}
+
+func TestPreferenceApplyFailureDoesNotReleaseBorrowedGuard(test *testing.T) {
+	harness := startPreferenceApplyHarness(test, desktop.HotKeyRegistered, desktop.HotKeyTaken, desktop.HotKeyPending)
+	var guard *settingsview.PreferenceGuard
+	postHotkey(test, harness.app, func() {
+		var err error
+		guard, err = settingsview.BeginPreferenceGuard(test.Context(), harness.controller.owner)
+		if err != nil {
+			test.Fatal(err)
+		}
+		harness.controller.applyPreferences(test.Context(), settingsview.PreferenceChange{
+			Revision: harness.before.Revision, Values: map[string]string{"launcher.hotkey": "ctrl+alt+k"}, Guard: guard,
+		}, func(err error) { harness.replies = append(harness.replies, err) })
+	})
+	postHotkey(test, harness.app, func() {
+		if len(harness.keys) != 3 || len(harness.replies) != 0 {
+			test.Fatal("platform rollback was not pending")
+		}
+		if err := settingsview.SavePluginUpdateCheck(harness.controller.owner, false); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("rollback released borrowed guard")
+		}
+		harness.states[2].Set(desktop.HotKeyRegistered)
+	})
+	postHotkey(test, harness.app, func() {
+		if len(harness.replies) != 1 || !errors.Is(harness.replies[0], settingsview.ErrPreferenceKeyTaken) {
+			test.Fatal("rollback did not report original registration failure")
+		}
+		state, err := guard.State()
+		if err != nil || !reflect.DeepEqual(state, harness.before) {
+			test.Fatal("failed platform application changed guarded state")
+		}
+		if err := settingsview.SavePluginUpdateCheck(harness.controller.owner, false); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+			test.Fatal("failed application consumed caller's preview ownership")
+		}
+		guard.Close()
 	})
 }

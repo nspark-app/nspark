@@ -38,6 +38,7 @@ func (controller *launcherHotkey) applyPreferences(
 		deliver(err)
 		return
 	}
+	ctx = update.Context()
 	key := update.Hotkey()
 	finished, restoring := false, false
 	var stopCancel func() bool

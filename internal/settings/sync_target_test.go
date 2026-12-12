@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
 
@@ -372,5 +373,32 @@ func TestSyncTargetLeavingPageCancelsAndIgnoresLateResult(test *testing.T) {
 	}
 	if harness.surface.Find("id:app-settings-sync-credential-status").Text != "本机访问凭据已保存" {
 		test.Fatal("未显示宿主实际确认的凭据状态")
+	}
+}
+
+func TestSyncRecoveryObservationTextKeepsRecoveryBoundary(test *testing.T) {
+	for _, testCase := range []struct {
+		name        string
+		observation SyncRecoveryObservation
+		want        string
+	}{
+		{name: "uninspected", observation: SyncRecoveryUninspected, want: "存在未完成的同步恢复"},
+		{name: "missing", observation: SyncRecoveryRemoteMissing, want: "远端对象缺失"},
+		{name: "different", observation: SyncRecoveryRemoteDifferent, want: "远端内容与候选不同"},
+		{name: "candidate", observation: SyncRecoveryRemoteCandidate, want: "远端仍等于待应用候选"},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			text := syncRecoveryObservationText(testCase.observation)
+			if !strings.Contains(text, testCase.want) || strings.Contains(text, "已应用") {
+				test.Fatalf("recovery text = %q", text)
+			}
+		})
+	}
+}
+
+func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
+	message := syncTargetError(syncflow.ErrRecoveryRequired)
+	if !strings.Contains(message, "恢复核对") || strings.Contains(message, "操作已取消") {
+		test.Fatalf("recovery error message = %q", message)
 	}
 }

@@ -1,7 +1,9 @@
 package installflow
 
 import (
+	"context"
 	"sync"
+	"time"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 )
@@ -12,6 +14,7 @@ type SnapshotLease struct {
 	installer *Installer
 	records   []catalog.Record
 	once      sync.Once
+	closed    bool
 }
 
 // AcquireSnapshot 在安装器空闲且已成功读取安装根后取得稳定快照。
@@ -48,6 +51,55 @@ func (lease *SnapshotLease) Records() []catalog.Record {
 	return cloneSnapshotRecords(lease.records)
 }
 
+// CurrentRecords 返回租约期间安装器已确认的最新清单，用于本地应用后创建检查点。
+func (lease *SnapshotLease) CurrentRecords() []catalog.Record {
+	if lease == nil || lease.installer == nil {
+		return nil
+	}
+	lease.installer.mu.Lock()
+	defer lease.installer.mu.Unlock()
+	return cloneSnapshotRecords(lease.installer.state.Records)
+}
+
+// SetEnabledAndWait 修改已有插件的启用意图，并等待安装器发布确认结果。
+func (lease *SnapshotLease) SetEnabledAndWait(ctx context.Context, expected catalog.Record, enabled bool) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if err := lease.SetEnabled(expected, enabled); err != nil {
+		return err
+	}
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		state := lease.installer.Snapshot()
+		found := false
+		for _, record := range state.Records {
+			if record.Manifest.ID != expected.Manifest.ID {
+				continue
+			}
+			found = true
+			if record.Enabled == enabled && !state.Busy() {
+				return nil
+			}
+			if state.Error && !state.Busy() {
+				return ErrUnavailable
+			}
+		}
+		if !found && !state.Busy() {
+			return ErrUnavailable
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ticker.C:
+		}
+	}
+}
+
 // Close 释放安装清单编辑屏障，允许后续安装器动作继续受理。
 func (lease *SnapshotLease) Close() {
 	if lease == nil {
@@ -58,6 +110,7 @@ func (lease *SnapshotLease) Close() {
 			return
 		}
 		lease.installer.mu.Lock()
+		lease.closed = true
 		if lease.installer.snapshotLeases > 0 {
 			lease.installer.snapshotLeases--
 		}

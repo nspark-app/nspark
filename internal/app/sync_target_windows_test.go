@@ -15,8 +15,11 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncjournal"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
@@ -523,6 +526,54 @@ func TestSyncTargetHostRejectsChangedProfileBeforeCredentialWrite(test *testing.
 		if string(secret) != "original-test-secret" {
 			test.Fatal("changed profile lost original credential")
 		}
+	}
+}
+
+func TestValidateSyncPluginIntentRequiresExactInstalledSet(test *testing.T) {
+	current := []catalog.Record{
+		{Manifest: manifest.Manifest{ID: "dev.example.first", Version: "1.0.0"}, Enabled: true},
+		{Manifest: manifest.Manifest{ID: "dev.example.second", Version: "2.0.0"}, Enabled: false},
+	}
+	for _, testCase := range []struct {
+		name    string
+		plugins []syncinventory.Plugin
+		wantErr bool
+	}{
+		{
+			name: "exact set",
+			plugins: []syncinventory.Plugin{
+				{ID: "dev.example.first", Version: "1.0.0", Enabled: false},
+				{ID: "dev.example.second", Version: "2.0.0", Enabled: true},
+			},
+		},
+		{
+			name:    "remote missing local plugin",
+			plugins: []syncinventory.Plugin{{ID: "dev.example.first", Version: "1.0.0"}},
+			wantErr: true,
+		},
+		{
+			name: "remote adds unavailable plugin",
+			plugins: []syncinventory.Plugin{
+				{ID: "dev.example.first", Version: "1.0.0"},
+				{ID: "dev.example.third", Version: "3.0.0"},
+			},
+			wantErr: true,
+		},
+		{
+			name: "remote changes installed version",
+			plugins: []syncinventory.Plugin{
+				{ID: "dev.example.first", Version: "1.1.0"},
+				{ID: "dev.example.second", Version: "2.0.0"},
+			},
+			wantErr: true,
+		},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			_, err := validateSyncPluginIntent(current, testCase.plugins)
+			if (err != nil) != testCase.wantErr {
+				test.Fatalf("validateSyncPluginIntent() error = %v, want error %v", err, testCase.wantErr)
+			}
+		})
 	}
 }
 

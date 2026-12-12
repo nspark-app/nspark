@@ -99,6 +99,25 @@ type SyncPreviewValue struct {
 	Value     string
 }
 
+// SyncPreviewChoice 是用户对一项冲突选择的来源。
+type SyncPreviewChoice string
+
+const (
+	SyncPreviewChoiceBase   SyncPreviewChoice = "base"
+	SyncPreviewChoiceLocal  SyncPreviewChoice = "local"
+	SyncPreviewChoiceRemote SyncPreviewChoice = "remote"
+)
+
+// SyncRecoveryObservation 是只读核对远端恢复现场后的摘要，不授权应用或清理。
+type SyncRecoveryObservation uint8
+
+const (
+	SyncRecoveryUninspected SyncRecoveryObservation = iota
+	SyncRecoveryRemoteMissing
+	SyncRecoveryRemoteDifferent
+	SyncRecoveryRemoteCandidate
+)
+
 // SyncPreviewConflict 是可供设置页展示的字段级或记录级冲突。
 // 它不包含口令、访问凭据或插件代码；实际范围由同步 codec 决定。
 type SyncPreviewConflict struct {
@@ -108,6 +127,7 @@ type SyncPreviewConflict struct {
 	Base     SyncPreviewValue
 	Local    SyncPreviewValue
 	Remote   SyncPreviewValue
+	Choice   SyncPreviewChoice
 }
 
 // SyncPreviewConflicts 保存一次预览的独立冲突列表；发布后只读。
@@ -123,6 +143,8 @@ type SyncTargetState struct {
 	Busy              bool
 	Unavailable       bool
 	Problem           string
+	RecoveryRequired  bool
+	RecoveryObserved  SyncRecoveryObservation
 	PreviewBusy       bool
 	PreviewReady      bool
 	PreviewConflicts  *SyncPreviewConflicts
@@ -141,6 +163,12 @@ type SyncTargetOptions struct {
 	// Preview 读取已应用基线、捕获当前本地配置并生成远端合并预览；不提交远端。
 	// passphrase 由调用方在回调返回后清理，宿主不得保存口令。
 	Preview func(context.Context, []byte, func(error))
+	// SetPreviewChoice 只更新当前预览的冲突选择，不提交远端或本地配置。
+	SetPreviewChoice func(int, SyncPreviewChoice)
+	// CommitPreview 按用户选择提交远端候选，再应用本地偏好并完成配套检查点。
+	CommitPreview func(context.Context, []byte, []SyncPreviewChoice, func(error))
+	// InspectRecovery 只读取并核对待恢复现场，不应用配置或清理恢复日志。
+	InspectRecovery func(context.Context, []byte, func(SyncRecoveryObservation, error))
 	// CancelPreview 取消进行中的预览或丢弃已生成计划，并释放本地编辑屏障。
 	CancelPreview func()
 }

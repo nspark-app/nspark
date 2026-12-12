@@ -148,6 +148,14 @@ func (plan *Plan) Preview() (syncflow.Preview, error) {
 	return plan.plan.Preview()
 }
 
+// Resolve 返回用户决议后的候选快照，不提交远端，也不消费计划。
+func (plan *Plan) Resolve(choices map[syncmerge.ConflictKey]syncmerge.ResolutionChoice) (syncmerge.Snapshot, error) {
+	if plan == nil || plan.plan == nil {
+		return nil, syncflow.ErrConsumed
+	}
+	return plan.plan.Resolve(choices)
+}
+
 func (plan *Plan) Commit(
 	ctx context.Context,
 	passphrase []byte,

@@ -222,6 +222,27 @@ func (plan *Plan) Preview() (Preview, error) {
 	}, nil
 }
 
+// Resolve 校验并生成一次用户决议后的候选快照，不提交远端、不消费计划。
+// 宿主可在提交前检查本地应用能力，避免把无法落地的插件意图写入恢复日志。
+func (plan *Plan) Resolve(choices map[syncmerge.ConflictKey]syncmerge.ResolutionChoice) (syncmerge.Snapshot, error) {
+	if plan == nil {
+		return nil, ErrConsumed
+	}
+	plan.mu.Lock()
+	defer plan.mu.Unlock()
+	if plan.consumed || plan.client == nil {
+		return nil, ErrConsumed
+	}
+	resolved, err := plan.merged.Resolve(choices)
+	if err != nil {
+		if errors.Is(err, syncmerge.ErrUnresolvedConflict) {
+			return nil, ErrUnresolved
+		}
+		return nil, ErrInvalidResolution
+	}
+	return resolved, nil
+}
+
 // Commit 要求完整决议，重新校验合并结果，再加密并按冻结版本条件写入。
 // 一旦尝试写入，成功、失败或取消都会消耗计划；失败必须重新读取远端，不能
 // 原样重试或去掉条件覆盖。成功后的晚到取消不丢弃已确认的写入结果。

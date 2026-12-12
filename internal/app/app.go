@@ -218,10 +218,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
 		host.openPlugin, host.closePlugin, telemetryRecords...,
 	)
+	var syncHost *syncTargetHost
 	if a.syncTargets {
-		syncHost := newSyncTargetHost(cx, a.syncCredentials)
+		syncHost = newSyncTargetHost(cx, a.syncCredentials)
 		syncHost.installer = installer
-		settings.SyncTarget = syncHost.options()
 	}
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
@@ -259,6 +259,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.Hotkey = key.options()
 	if a.durablePreferences {
 		settings.ApplyPreferences = key.applyPreferences
+	}
+	if syncHost != nil {
+		syncHost.applyPreferences = settings.ApplyPreferences
+		settings.SyncTarget = syncHost.options()
 	}
 	settings.LaunchAtLogin = login.options()
 	// 恢复期由设置页保存；信号让运行器在之后每次隐藏时读取最新值。

@@ -10,6 +10,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
 
@@ -215,7 +216,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}
 	previewDisabled := func() bool {
 		current := stateFunc()
-		return options.Preview == nil || !current.Configured || !current.CredentialReady || current.PreviewBusy || current.Unavailable
+		return options.Preview == nil || !current.Configured || !current.CredentialReady || current.PreviewBusy || current.RecoveryRequired || current.Unavailable
 	}
 	startPreview := func() {
 		if previewDisabled() {
@@ -242,6 +243,35 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			failed.Set(false)
 			status.Set("同步预览已生成；尚未应用本地配置或写入远端")
+		})
+		clear(secretBytes)
+	}
+	inspectRecovery := func() {
+		current := stateFunc()
+		if options.InspectRecovery == nil || !current.RecoveryRequired || current.Busy {
+			return
+		}
+		value := passphrase.GetUntracked()
+		passphrase.Set("")
+		if strings.TrimSpace(value) == "" {
+			failed.Set(true)
+			status.Set("请输入同步口令以核对本机恢复记录")
+			return
+		}
+		failed.Set(false)
+		status.Set("正在认证本机恢复记录并只读核对远端…")
+		secretBytes := []byte(value)
+		options.InspectRecovery(pageContext, secretBytes, func(observation SyncRecoveryObservation, err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set(syncTargetError(err))
+				return
+			}
+			failed.Set(false)
+			status.Set(syncRecoveryObservationText(observation))
 		})
 		clear(secretBytes)
 	}
@@ -281,6 +311,34 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return core.Text{TestID: "app-settings-sync-problem", Role: core.RoleAlert, Content: problem,
 					Style: core.Style{Color: colors.danger, FontSize: 12}}
 			}),
+			core.Dynamic(func(*core.Scope) core.Node {
+				current := stateFunc()
+				if !current.RecoveryRequired {
+					return nil
+				}
+				children := []core.Node{
+					core.Text{TestID: "app-settings-sync-recovery-status", Role: core.RoleStatus,
+						Content: syncRecoveryObservationText(current.RecoveryObserved),
+						Style:   core.Style{Color: colors.danger, FontSize: 12}},
+				}
+				if options.InspectRecovery != nil {
+					children = append(children, base.Button{
+						TestID: "app-settings-sync-recovery-inspect", Label: "核对恢复现场",
+						Disabled: func() bool {
+							return stateFunc().Busy || !stateFunc().CredentialReady || strings.TrimSpace(passphrase.GetUntracked()) == ""
+						},
+						Style:   pluginSettingsSecondaryButtonStyle(colors),
+						OnPress: func(core.PressEvent) { inspectRecovery() },
+						Children: []core.Node{core.Text{ContentFunc: func() string {
+							if stateFunc().Busy {
+								return "正在核对…"
+							}
+							return "核对恢复现场"
+						}}},
+					})
+				}
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
+			}),
 			core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
 				core.Text{ContentFunc: credentialLabel, Style: labelStyle},
 				core.Input{
@@ -298,7 +356,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
 						Masked: true, MaxLength: 1024, Value: passphrase.Get, OnChange: passphrase.Set,
 						Disabled: func() bool { return stateFunc().PreviewBusy || stateFunc().Unavailable || !stateFunc().Configured }, Style: inputStyle},
-					core.Text{Content: "预览会读取远端密文并显示合并结果，不会上传或覆盖本地设置。",
+					core.Text{Content: "预览只读取远端；恢复核对只检查现场，不应用配置或清理恢复记录。",
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
 			}},
@@ -326,8 +384,56 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				if !current.PreviewReady {
 					return nil
 				}
-				return syncPreviewDiff(colors, current.PreviewConflicts)
+				return syncPreviewDiff(colors, current.PreviewConflicts, options.SetPreviewChoice)
 			}),
+			core.Show{When: func() bool {
+				current := stateFunc()
+				return current.PreviewReady && options.CommitPreview != nil
+			}, Then: func(*core.Scope) core.Node {
+				return base.Button{TestID: "app-settings-sync-apply", Label: "应用同步结果",
+					Disabled: func() bool {
+						current := stateFunc()
+						return current.PreviewBusy || !current.PreviewReady || !syncPreviewChoicesComplete(current.PreviewConflicts) || strings.TrimSpace(passphrase.GetUntracked()) == ""
+					},
+					Style: pluginSettingsPrimaryButtonStyle(colors),
+					OnPress: func(core.PressEvent) {
+						if options.CommitPreview == nil {
+							return
+						}
+						value := passphrase.GetUntracked()
+						passphrase.Set("")
+						current := stateFunc()
+						if !syncPreviewChoicesComplete(current.PreviewConflicts) {
+							failed.Set(true)
+							status.Set("请为每项冲突选择要保留的值")
+							return
+						}
+						choices := syncPreviewChoices(current.PreviewConflicts)
+						failed.Set(false)
+						status.Set("正在提交并应用同步结果…")
+						secretBytes := []byte(value)
+						options.CommitPreview(pageContext, secretBytes, choices, func(err error) {
+							if scope.Disposed() {
+								return
+							}
+							if err != nil {
+								failed.Set(true)
+								status.Set(syncTargetError(err))
+								return
+							}
+							failed.Set(false)
+							status.Set("同步结果已应用；远端和本机恢复基线已确认")
+						})
+						clear(secretBytes)
+					},
+					Children: []core.Node{core.Text{ContentFunc: func() string {
+						if stateFunc().Busy {
+							return "正在应用…"
+						}
+						return "应用同步结果"
+					}}},
+				}
+			}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				current := stateFunc()
 				if current.CredentialReady {
@@ -385,7 +491,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}}
 }
 
-func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts) core.Node {
+func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setChoice func(int, SyncPreviewChoice)) core.Node {
 	if conflicts == nil || len(conflicts.Items) == 0 {
 		return core.Text{TestID: "app-settings-sync-preview-result", Content: "预览完成：没有冲突，可以继续。",
 			Style: core.Style{Color: colors.subtle, FontSize: 12}}
@@ -409,9 +515,82 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts) core
 					syncPreviewColumn("本机", conflict.RecordID, field, conflict.Local, colors),
 					syncPreviewColumn("远端", conflict.RecordID, field, conflict.Remote, colors),
 				}},
+				syncPreviewChoiceSelect(conflict, index, setChoice, colors),
 			}})
 	}
 	return core.View{TestID: "app-settings-sync-preview-diff", Style: core.Style{Direction: core.Column, Gap: 8}, Children: rows}
+}
+
+func syncPreviewChoiceSelect(conflict SyncPreviewConflict, index int, setChoice func(int, SyncPreviewChoice), colors settingsTheme) core.Node {
+	choice := string(conflict.Choice)
+	selectView := settingsSelect(colors)
+	selectView.TestID = fmt.Sprintf("app-settings-sync-conflict-choice-%d", index)
+	selectView.Label = "冲突选择"
+	selectView.Items = func() []base.SelectItem {
+		return []base.SelectItem{
+			{Value: string(SyncPreviewChoiceBase), Title: "保留共同基线"},
+			{Value: string(SyncPreviewChoiceLocal), Title: "保留本机"},
+			{Value: string(SyncPreviewChoiceRemote), Title: "保留远端"},
+		}
+	}
+	selectView.Value = func() *string { return &choice }
+	selectView.OnChange = func(next *string) {
+		if next == nil || setChoice == nil {
+			return
+		}
+		setChoice(index, SyncPreviewChoice(*next))
+	}
+	selectView.Trigger = settingsSelectTrigger(colors, fmt.Sprintf("app-settings-sync-conflict-choice-%d-value", index), func() string {
+		switch conflict.Choice {
+		case SyncPreviewChoiceBase:
+			return "保留共同基线"
+		case SyncPreviewChoiceLocal:
+			return "保留本机"
+		case SyncPreviewChoiceRemote:
+			return "保留远端"
+		default:
+			return "请选择"
+		}
+	})
+	return selectView
+}
+
+func syncPreviewChoicesComplete(conflicts *SyncPreviewConflicts) bool {
+	if conflicts == nil {
+		return false
+	}
+	for _, conflict := range conflicts.Items {
+		switch conflict.Choice {
+		case SyncPreviewChoiceBase, SyncPreviewChoiceLocal, SyncPreviewChoiceRemote:
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+func syncPreviewChoices(conflicts *SyncPreviewConflicts) []SyncPreviewChoice {
+	if conflicts == nil {
+		return nil
+	}
+	choices := make([]SyncPreviewChoice, len(conflicts.Items))
+	for index, conflict := range conflicts.Items {
+		choices[index] = conflict.Choice
+	}
+	return choices
+}
+
+func syncRecoveryObservationText(observation SyncRecoveryObservation) string {
+	switch observation {
+	case SyncRecoveryRemoteMissing:
+		return "待恢复现场已认证；远端对象缺失，恢复记录保留，未修改本机或远端。"
+	case SyncRecoveryRemoteDifferent:
+		return "待恢复现场已认证；远端内容与候选不同，恢复记录保留，未修改本机或远端。"
+	case SyncRecoveryRemoteCandidate:
+		return "待恢复现场已认证；远端仍等于待应用候选，检查点尚未完成，恢复记录保留。"
+	default:
+		return "存在未完成的同步恢复；输入同步口令后可只读核对现场。"
+	}
 }
 
 func syncPreviewColumn(title, recordID, field string, value SyncPreviewValue, colors settingsTheme) core.Node {
@@ -504,6 +683,8 @@ func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
 
 func syncTargetError(err error) string {
 	switch {
+	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
+		return "同步结果需要恢复核对；已停止新的同步操作"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "操作已取消；已有目标和凭据未被删除"
 	case errors.Is(err, synccredential.ErrInvalidInput):

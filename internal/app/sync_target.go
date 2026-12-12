@@ -27,22 +27,26 @@ type credentialVault interface {
 	Delete(string) error
 }
 
+// errSyncPluginApply 表示远端插件意图无法映射到当前已安装版本，不能猜测安装或卸载。
+var errSyncPluginApply = errors.New("app: synchronized plugin intent cannot be applied locally")
+
 // syncTargetHost 在图线程串行接受动作；后台只处理文件与凭据，不等待图线程回调。
 // profile 只由唯一 worker 访问，Close 取消并等待 worker 后释放；页面销毁不销毁长期 profile。
 type syncTargetHost struct {
-	owner       *core.Scope
-	ctx         context.Context
-	cancel      context.CancelFunc
-	dataDir     string
-	credentials credentialVault
-	state       *core.Signal[settingsview.SyncTargetState]
-	workers     sync.WaitGroup
-	profile     *syncprofile.Profile
-	installer   *installflow.Installer
-	previewJob  *syncPreviewJob
-	httpClient  *http.Client
-	busy        bool
-	closed      bool
+	owner            *core.Scope
+	ctx              context.Context
+	cancel           context.CancelFunc
+	dataDir          string
+	credentials      credentialVault
+	state            *core.Signal[settingsview.SyncTargetState]
+	workers          sync.WaitGroup
+	profile          *syncprofile.Profile
+	installer        *installflow.Installer
+	previewJob       *syncPreviewJob
+	httpClient       *http.Client
+	applyPreferences settingsview.PreferenceApplier
+	busy             bool
+	closed           bool
 }
 
 func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTargetHost {
@@ -62,7 +66,8 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 	return settingsview.SyncTargetOptions{
 		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
-		Preview: host.preview, CancelPreview: host.cancelPreview,
+		Preview: host.preview, SetPreviewChoice: host.setPreviewChoice,
+		CommitPreview: host.commitPreview, InspectRecovery: host.inspectRecovery, CancelPreview: host.cancelPreview,
 	}
 }
 
@@ -71,20 +76,22 @@ const syncPreviewTimeout = 30 * time.Second
 // syncPreviewJob 记录一次预览的全部资源。网络阶段结束后才取得图线程编辑屏障
 // 和安装清单租约；关闭应用时不依赖回调是否仍在队列中才能找回这些资源。
 type syncPreviewJob struct {
-	mu          sync.Mutex
-	ctx         context.Context
-	cancel      context.CancelFunc
-	passphrase  []byte
-	connection  *syncprofile.Connection
-	applied     syncflow.AppliedState
-	checkpoint  *syncinventory.Checkpoint
-	preferences syncmerge.Snapshot
-	records     []catalog.Record
-	guard       *settingsview.PreferenceGuard
-	lease       *installflow.SnapshotLease
-	plan        *syncprofile.Plan
-	done        func(error)
-	running     sync.WaitGroup
+	mu              sync.Mutex
+	ctx             context.Context
+	cancel          context.CancelFunc
+	passphrase      []byte
+	connection      *syncprofile.Connection
+	applied         syncflow.AppliedState
+	checkpoint      *syncinventory.Checkpoint
+	preferences     syncmerge.Snapshot
+	records         []catalog.Record
+	guard           *settingsview.PreferenceGuard
+	lease           *installflow.SnapshotLease
+	plan            *syncprofile.Plan
+	done            func(error)
+	running         sync.WaitGroup
+	operationCancel context.CancelFunc
+	operation       context.Context
 }
 
 // preview 在图线程冻结偏好和插件快照，后台只读取远端并准备一次性计划。
@@ -102,7 +109,7 @@ func (host *syncTargetHost) preview(ctx context.Context, passphrase []byte, done
 		return
 	}
 	state := host.state.GetUntracked()
-	if !state.Configured || !state.CredentialReady || state.Unavailable || host.profile == nil {
+	if !state.Configured || !state.CredentialReady || state.Unavailable || state.RecoveryRequired || host.profile == nil {
 		done(syncprofile.ErrCredential)
 		return
 	}
@@ -252,6 +259,11 @@ func (host *syncTargetHost) cancelPreview() {
 	job := host.previewJob
 	if job != nil {
 		job.cancel()
+		job.mu.Lock()
+		if job.operationCancel != nil {
+			job.operationCancel()
+		}
+		job.mu.Unlock()
 		if !host.busy {
 			host.releasePreviewResources(job)
 			host.previewJob = nil
@@ -263,6 +275,356 @@ func (host *syncTargetHost) cancelPreview() {
 		state.PreviewBusy, state.Busy = false, false
 	}
 	host.state.Set(state)
+}
+
+func (host *syncTargetHost) setPreviewChoice(index int, choice settingsview.SyncPreviewChoice) {
+	if host == nil || host.closed || host.previewJob == nil || host.busy {
+		return
+	}
+	state := host.state.GetUntracked()
+	if !state.PreviewReady || state.PreviewConflicts == nil || index < 0 || index >= len(state.PreviewConflicts.Items) {
+		return
+	}
+	items := make([]settingsview.SyncPreviewConflict, len(state.PreviewConflicts.Items))
+	copy(items, state.PreviewConflicts.Items)
+	items[index].Choice = choice
+	state.PreviewConflicts = &settingsview.SyncPreviewConflicts{Items: items}
+	host.state.Set(state)
+}
+
+type syncCommitResult struct {
+	result  syncflow.CommitResult
+	values  map[string]string
+	plugins []syncinventory.Plugin
+}
+
+func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte, choices []settingsview.SyncPreviewChoice, done func(error)) {
+	if done == nil || host == nil || host.closed || host.busy || host.previewJob == nil {
+		if done != nil {
+			done(settingsview.ErrPreferenceBusy)
+		}
+		return
+	}
+	state := host.state.GetUntracked()
+	if !state.PreviewReady || host.applyPreferences == nil {
+		done(settingsview.ErrPreferenceStore)
+		return
+	}
+	job := host.previewJob
+	codec, err := settingsview.NewSyncConfigurationCodec()
+	if err != nil {
+		done(err)
+		return
+	}
+	previewChoices := make(map[syncmerge.ConflictKey]syncmerge.ResolutionChoice, len(choices))
+	if state.PreviewConflicts == nil || len(choices) != len(state.PreviewConflicts.Items) {
+		done(syncflow.ErrUnresolved)
+		return
+	}
+	for index, conflict := range state.PreviewConflicts.Items {
+		var resolution syncmerge.ResolutionChoice
+		switch choices[index] {
+		case settingsview.SyncPreviewChoiceBase:
+			resolution = syncmerge.ChoiceBase
+		case settingsview.SyncPreviewChoiceLocal:
+			resolution = syncmerge.ChoiceLocal
+		case settingsview.SyncPreviewChoiceRemote:
+			resolution = syncmerge.ChoiceRemote
+		default:
+			done(syncflow.ErrUnresolved)
+			return
+		}
+		previewChoices[syncmerge.ConflictKey{RecordID: conflict.RecordID, Field: conflict.Field, Record: conflict.Record}] = resolution
+	}
+	value := bytes.Clone(passphrase)
+	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
+	job.mu.Lock()
+	job.operationCancel = cancel
+	job.operation = operation
+	job.mu.Unlock()
+	host.busy = true
+	state.Busy, state.PreviewBusy = true, true
+	host.state.Set(state)
+	job.running.Add(1)
+	host.workers.Go(func() {
+		defer job.running.Done()
+		defer clear(value)
+		job.mu.Lock()
+		plan, connection := job.plan, job.connection
+		job.mu.Unlock()
+		if plan == nil || connection == nil {
+			host.finishCommit(job, syncCommitResult{}, settingsview.ErrPreferenceConsumed, done)
+			return
+		}
+		_, err := plan.Resolve(previewChoices)
+		if err == nil {
+			result, commitErr := plan.Commit(operation, value, previewChoices)
+			committed := syncCommitResult{result: result}
+			err = commitErr
+			if err == nil {
+				committed.values, err = codec.Values(result.Snapshot)
+				if err == nil {
+					committed.plugins, err = codec.Plugins(result.Snapshot)
+				}
+				if err == nil {
+					job.mu.Lock()
+					job.plan = nil
+					job.passphrase = bytes.Clone(value)
+					job.mu.Unlock()
+					host.owner.Post(func() {
+						host.applyCommitted(job, committed, done)
+					})
+					return
+				}
+			}
+			host.finishCommit(job, committed, err, done)
+			return
+		}
+		host.finishCommit(job, syncCommitResult{}, err, done)
+	})
+}
+
+func (host *syncTargetHost) inspectRecovery(
+	ctx context.Context,
+	passphrase []byte,
+	done func(settingsview.SyncRecoveryObservation, error),
+) {
+	if done == nil || host == nil || host.closed || host.busy || host.profile == nil {
+		if done != nil {
+			done(settingsview.SyncRecoveryUninspected, settingsview.ErrPreferenceBusy)
+		}
+		return
+	}
+	state := host.state.GetUntracked()
+	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired {
+		done(settingsview.SyncRecoveryUninspected, syncflow.ErrRecoveryRequired)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(settingsview.SyncRecoveryUninspected, err)
+		return
+	}
+	value := bytes.Clone(passphrase)
+	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
+	stop := context.AfterFunc(host.ctx, cancel)
+	host.busy = true
+	state.Busy = true
+	host.state.Set(state)
+	host.workers.Go(func() {
+		defer clear(value)
+		defer cancel()
+		defer stop()
+		codec, err := settingsview.NewSyncConfigurationCodec()
+		var observation settingsview.SyncRecoveryObservation
+		if err == nil {
+			var connection *syncprofile.Connection
+			connection, err = host.profile.Connect(operation, syncprofile.ConnectOptions{
+				Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
+			})
+			if err == nil {
+				var report syncflow.RecoveryReport
+				report, err = connection.InspectRecovery(operation, value)
+				if err == nil {
+					observation = syncRecoveryObservation(report.RemoteState)
+				}
+				clearSyncSnapshot(report.Before)
+				clearSyncSnapshot(report.Candidate)
+				clearSyncSnapshot(report.Remote)
+			}
+		}
+		host.owner.Post(func() {
+			if host.closed {
+				return
+			}
+			host.busy = false
+			current := host.state.GetUntracked()
+			current.Busy = false
+			if err == nil {
+				current.RecoveryRequired = true
+				current.RecoveryObserved = observation
+				current.Problem = ""
+			} else {
+				current.Problem = syncTargetProblem(err)
+			}
+			host.state.Set(current)
+			done(observation, err)
+		})
+	})
+}
+
+func syncRecoveryObservation(state syncflow.RecoveryRemoteState) settingsview.SyncRecoveryObservation {
+	switch state {
+	case syncflow.RecoveryRemoteMissing:
+		return settingsview.SyncRecoveryRemoteMissing
+	case syncflow.RecoveryRemoteDifferent:
+		return settingsview.SyncRecoveryRemoteDifferent
+	case syncflow.RecoveryRemoteCandidate:
+		return settingsview.SyncRecoveryRemoteCandidate
+	default:
+		return settingsview.SyncRecoveryUninspected
+	}
+}
+
+func clearSyncSnapshot(snapshot syncmerge.Snapshot) {
+	for _, record := range snapshot {
+		for _, value := range record.Fields {
+			clear(value)
+		}
+		clear(record.Fields)
+	}
+	clear(snapshot)
+}
+
+func (host *syncTargetHost) applyCommitted(job *syncPreviewJob, committed syncCommitResult, done func(error)) {
+	job.mu.Lock()
+	operation := job.operation
+	guard := job.guard
+	job.mu.Unlock()
+	if host.closed || host.previewJob != job || job.ctx.Err() != nil || operation == nil || operation.Err() != nil || guard == nil {
+		host.finishCommit(job, committed, context.Canceled, done)
+		return
+	}
+	guardState, err := guard.State()
+	if err != nil {
+		host.finishCommit(job, committed, err, done)
+		return
+	}
+	applyContext, cancel := context.WithTimeout(operation, syncPreviewTimeout)
+	host.applyPreferences(applyContext, settingsview.PreferenceChange{
+		Revision: guardState.Revision, Values: committed.values, Guard: guard,
+	}, func(applyErr error) {
+		cancel()
+		job.mu.Lock()
+		operationErr := error(nil)
+		if job.operation != nil {
+			operationErr = job.operation.Err()
+		}
+		job.mu.Unlock()
+		if host.closed || host.previewJob != job || job.ctx.Err() != nil || operationErr != nil {
+			host.finishCommit(job, committed, context.Canceled, done)
+			return
+		}
+		if applyErr != nil {
+			host.finishCommit(job, committed, applyErr, done)
+			return
+		}
+		job.running.Add(1)
+		host.workers.Go(func() {
+			defer job.running.Done()
+			job.mu.Lock()
+			checkpointPassphrase := bytes.Clone(job.passphrase)
+			operation := job.operation
+			job.mu.Unlock()
+			defer clear(checkpointPassphrase)
+			applyErr := host.applyPluginIntent(operation, job, committed.plugins)
+			if applyErr == nil {
+				checkpoint, checkpointErr := settingsview.NewSyncConfigurationCodec()
+				if checkpointErr == nil {
+					var records []catalog.Record
+					if job.lease != nil {
+						records = job.lease.CurrentRecords()
+					}
+					localCheckpoint, buildErr := checkpoint.InventoryCheckpoint(committed.result.Snapshot, records)
+					if buildErr != nil {
+						checkpointErr = buildErr
+					} else {
+						data, encodeErr := syncinventory.EncodeCheckpoint(localCheckpoint)
+						if encodeErr != nil {
+							checkpointErr = encodeErr
+						} else {
+							_, checkpointErr = job.connection.CompleteApplied(operation, checkpointPassphrase, committed.result.RecoveryRevision, data)
+							clear(data)
+						}
+					}
+				}
+				applyErr = checkpointErr
+			}
+			if applyErr != nil {
+				host.finishCommit(job, committed, applyErr, done)
+				return
+			}
+			host.finishCommit(job, committed, nil, done)
+		})
+	})
+}
+
+func (host *syncTargetHost) applyPluginIntent(ctx context.Context, job *syncPreviewJob, plugins []syncinventory.Plugin) error {
+	if job == nil || job.lease == nil {
+		return installflow.ErrUnavailable
+	}
+	current := job.lease.CurrentRecords()
+	desired, err := validateSyncPluginIntent(current, plugins)
+	if err != nil {
+		return err
+	}
+	for _, record := range current {
+		enabled := desired[record.Manifest.ID]
+		if enabled == record.Enabled {
+			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if err := job.lease.SetEnabledAndWait(ctx, record, enabled); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateSyncPluginIntent(current []catalog.Record, plugins []syncinventory.Plugin) (map[string]bool, error) {
+	desired := make(map[string]bool, len(plugins))
+	desiredVersions := make(map[string]string, len(plugins))
+	for _, plugin := range plugins {
+		desired[plugin.ID] = plugin.Enabled
+		desiredVersions[plugin.ID] = plugin.Version
+	}
+	currentByID := make(map[string]catalog.Record, len(current))
+	for _, record := range current {
+		currentByID[record.Manifest.ID] = record
+	}
+	for id, version := range desiredVersions {
+		record, ok := currentByID[id]
+		if !ok || record.Manifest.Version != version {
+			return nil, errSyncPluginApply
+		}
+	}
+	for _, record := range current {
+		version, ok := desiredVersions[record.Manifest.ID]
+		if !ok || version != record.Manifest.Version {
+			return nil, errSyncPluginApply
+		}
+	}
+	return desired, nil
+}
+
+func (host *syncTargetHost) finishCommit(job *syncPreviewJob, committed syncCommitResult, err error, done func(error)) {
+	if err != nil && committed.result.RemoteVersion != "" {
+		err = errors.Join(syncflow.ErrRecoveryRequired, err)
+	}
+	host.owner.Post(func() {
+		if host.closed || host.previewJob != job {
+			host.releasePreviewResources(job)
+			return
+		}
+		host.releasePreviewResources(job)
+		host.previewJob = nil
+		host.busy = false
+		state := host.state.GetUntracked()
+		state.Busy, state.PreviewBusy, state.PreviewReady = false, false, false
+		state.PreviewConflicts, state.PreviewGeneration = nil, ""
+		if err != nil {
+			state.Problem = syncTargetProblem(err)
+			state.RecoveryRequired = errors.Is(err, syncflow.ErrRecoveryRequired) || errors.Is(err, syncflow.ErrCommitUncertain)
+		} else {
+			state.Problem = ""
+			state.RecoveryRequired = false
+		}
+		host.state.Set(state)
+		if done != nil {
+			done(err)
+		}
+	})
 }
 
 func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previews ...syncflow.Preview) {
@@ -300,6 +662,7 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 		current.PreviewConflicts, current.PreviewGeneration = nil, ""
 		if err != nil {
 			current.Problem = syncTargetProblem(err)
+			current.RecoveryRequired = errors.Is(err, syncflow.ErrRecoveryRequired) || errors.Is(err, syncflow.ErrCommitUncertain)
 		}
 		host.state.Set(current)
 		if job.done != nil {
@@ -312,10 +675,19 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	if job == nil {
 		return
 	}
+	job.cancel()
+	job.mu.Lock()
+	if job.operationCancel != nil {
+		job.operationCancel()
+	}
+	job.mu.Unlock()
+	job.running.Wait()
 	job.mu.Lock()
 	plan, guard, lease, checkpoint := job.plan, job.guard, job.lease, job.applied.Checkpoint
 	job.plan, job.guard, job.lease = nil, nil, nil
 	job.applied.Checkpoint = nil
+	job.operation = nil
+	job.operationCancel = nil
 	job.mu.Unlock()
 	if plan != nil {
 		_ = plan.Discard()
@@ -327,7 +699,7 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 		lease.Close()
 	}
 	clear(checkpoint)
-	job.cancel()
+	job.clearPassphrase()
 }
 
 func (job *syncPreviewJob) clearPassphrase() {
@@ -369,14 +741,25 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 	}
 	host.profile = profile
 	state := settingsview.SyncTargetState{Target: profile.Target(), Configured: true}
+	state.RecoveryRequired, err = profile.HasPendingRecovery(ctx)
+	if err != nil {
+		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
+		return state, err
+	}
 	secret, err := host.credentials.Get(profile.ID())
 	defer clear(secret)
 	state.CredentialReady = err == nil && validAccessSecret(secret)
 	if errors.Is(err, synccredential.ErrNotFound) {
+		if state.RecoveryRequired {
+			state.Problem = syncTargetProblem(syncflow.ErrRecoveryRequired)
+		}
 		return state, nil
 	}
 	if !state.CredentialReady {
 		return state, syncprofile.ErrCredential
+	}
+	if state.RecoveryRequired {
+		state.Problem = syncTargetProblem(syncflow.ErrRecoveryRequired)
 	}
 	return state, nil
 }
@@ -445,6 +828,7 @@ func (host *syncTargetHost) save(
 	}
 	state := settingsview.SyncTargetState{
 		Target: host.profile.Target(), Configured: true, CredentialReady: previous.CredentialReady,
+		RecoveryRequired: previous.RecoveryRequired, RecoveryObserved: previous.RecoveryObserved,
 	}
 	if err := host.profile.Check(ctx); err != nil {
 		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
@@ -561,6 +945,11 @@ func (host *syncTargetHost) Close() {
 	host.cancel()
 	if host.previewJob != nil {
 		host.previewJob.cancel()
+		host.previewJob.mu.Lock()
+		if host.previewJob.operationCancel != nil {
+			host.previewJob.operationCancel()
+		}
+		host.previewJob.mu.Unlock()
 	}
 	host.workers.Wait()
 	if host.previewJob != nil {
@@ -579,6 +968,10 @@ func validAccessSecret(secret []byte) bool {
 
 func syncTargetProblem(err error) string {
 	switch {
+	case errors.Is(err, errSyncPluginApply):
+		return "同步已提交，但本机插件清单未能安全应用；请先完成本机插件处理后恢复"
+	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
+		return "同步结果需要恢复核对；已停止新的同步操作"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "操作已取消；已有目标和凭据未被删除"
 	case errors.Is(err, syncprofile.ErrCredential):

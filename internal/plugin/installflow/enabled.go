@@ -10,6 +10,19 @@ import (
 // SetEnabled 非阻塞请求将明确选定的完整记录设为指定启用状态，不按最新记录反转。
 // 只接收已打开 Store 的稳定详情动作；磁盘复核与写入仍由唯一 worker 完成。
 func (p *Installer) SetEnabled(expected catalog.Record, enabled bool) error {
+	return p.setEnabled(expected, enabled, nil)
+}
+
+// SetEnabled 在同步预览持有的清单租约内修改已存在插件的启用意图。
+// 租约仍阻止卸载、刷新和其它未经同步流程授权的清单变化。
+func (lease *SnapshotLease) SetEnabled(expected catalog.Record, enabled bool) error {
+	if lease == nil || lease.installer == nil {
+		return ErrUnavailable
+	}
+	return lease.installer.setEnabled(expected, enabled, lease)
+}
+
+func (p *Installer) setEnabled(expected catalog.Record, enabled bool, lease *SnapshotLease) error {
 	p.mu.Lock()
 	if p.closed || p.state.Phase == Closed {
 		p.mu.Unlock()
@@ -31,7 +44,7 @@ func (p *Installer) SetEnabled(expected catalog.Record, enabled bool) error {
 
 		return ErrUnavailable
 	}
-	if p.snapshotLeases > 0 {
+	if p.snapshotLeases > 0 && (lease == nil || lease.installer != p || lease.closed) {
 		p.mu.Unlock()
 
 		return ErrBusy

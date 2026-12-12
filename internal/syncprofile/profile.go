@@ -214,6 +214,20 @@ func (profile *Profile) Check(ctx context.Context) error {
 	return nil
 }
 
+// HasPendingRecovery 只读取本机日志标记，让宿主在用户输入同步口令前显示恢复入口。
+func (profile *Profile) HasPendingRecovery(ctx context.Context) (bool, error) {
+	operation, finish, err := profile.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer finish()
+	state, err := profile.journal.Load(operation)
+	if err != nil {
+		return false, err
+	}
+	return state.Pending != nil, operation.Err()
+}
+
 func (profile *Profile) Close() error {
 	if profile == nil {
 		return nil

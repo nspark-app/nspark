@@ -156,6 +156,34 @@ func TestProfileRejectsJournalFromAnotherTarget(test *testing.T) {
 	}
 }
 
+func TestProfileReportsPendingRecovery(test *testing.T) {
+	test.Parallel()
+	directory := test.TempDir()
+	profile := createProfile(test, directory)
+	cipher, err := syncproto.NewCipher(2)
+	if err != nil {
+		test.Fatal(err)
+	}
+	sealed, err := cipher.Seal(test.Context(), []byte("test-only-passphrase"), syncproto.Plaintext{
+		Generation: "test-generation", Data: []byte(`{"value":true}`),
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := profile.journal.Stage(test.Context(), "", syncjournal.Pending{
+		Before: sealed, Candidate: sealed, RequireAbsent: true,
+	}); err != nil {
+		test.Fatal(err)
+	}
+	pending, err := profile.HasPendingRecovery(test.Context())
+	if err != nil || !pending {
+		test.Fatalf("HasPendingRecovery() = %v, %v", pending, err)
+	}
+	if err := profile.Close(); err != nil {
+		test.Fatal(err)
+	}
+}
+
 func TestProfileCancellationAndInvalidRoots(test *testing.T) {
 	test.Parallel()
 	for _, directory := range []string{"", ".", filepath.Join(test.TempDir(), "missing")} {

@@ -166,8 +166,12 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host := &launcherHost{
 		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
 	}
+	pluginOptions := a.pluginInstall
+	if pluginOptions.RunDataMigration == nil {
+		pluginOptions.RunDataMigration = host.runDataMigration
+	}
 	settings, receivePackages, startupRefresh, installer, market := pluginSettingsOptions(
-		ctx, cx, a.pluginInstall, a.log, host.showSettings,
+		ctx, cx, pluginOptions, a.log, host.showSettings,
 		func(candidate *search.Index) { pluginIndex.Set(candidate) },
 		host.openPlugin, host.closePlugin,
 	)
@@ -179,7 +183,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 			if settings.Plugins.State == nil {
 				return nil
 			}
-			return core.Untracked(cx, settings.Plugins.State).Records
+			records := core.Untracked(cx, settings.Plugins.State).Records
+			return slices.DeleteFunc(records, func(record catalog.Record) bool {
+				return host.pluginMigrationActive(record.Manifest.ID)
+			})
 		},
 		Grants: func(id string, declared []string) []string {
 			return settingsview.ReadPluginGrants(cx, id, declared)

@@ -921,6 +921,7 @@ func (p *Installer) handleConfirm(ctx context.Context, timer *pluginWorkerTimer)
 	preview := session.Preview()
 	var result install.CommitResult
 	var err error
+	var releaseMigration func()
 	if preview.Current != nil {
 		var plan manifest.MigrationPlan
 		plan, err = manifest.PlanMigration(preview.Current.Manifest, preview.Manifest)
@@ -929,7 +930,10 @@ func (p *Installer) handleConfirm(ctx context.Context, timer *pluginWorkerTimer)
 				err = install.ErrDataMigrationUnavailable
 			} else {
 				var migration *pluginstorage.DataMigration
-				migration, err = p.options.RunDataMigration(ctx, session)
+				migration, releaseMigration, err = p.options.RunDataMigration(ctx, session)
+				if releaseMigration != nil {
+					defer releaseMigration()
+				}
 				if err == nil && migration == nil {
 					err = install.ErrDataMigrationUnavailable
 				}

@@ -47,7 +47,7 @@ type Options struct {
 	OpenStore func(context.Context, string) (*install.Store, error)
 	// RunDataMigration 在确认阶段执行受控迁移入口。回调负责关闭旧运行会话、
 	// 创建并运行候选迁移会话；返回的代次必须来自传入 Session。
-	RunDataMigration func(context.Context, *install.Session) (*pluginstorage.DataMigration, error)
+	RunDataMigration func(context.Context, *install.Session) (*pluginstorage.DataMigration, func(), error)
 }
 
 // DefaultPolicy 返回正式本地安装使用的显式策略副本。

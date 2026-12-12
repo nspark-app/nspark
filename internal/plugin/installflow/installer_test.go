@@ -136,7 +136,7 @@ func migrationTestPackage(t *testing.T, dir, name, version string, schema uint32
 	return path
 }
 
-func migrationTestOptions(run func(context.Context, *install.Session) (*pluginstorage.DataMigration, error)) Options {
+func migrationTestOptions(run func(context.Context, *install.Session) (*pluginstorage.DataMigration, func(), error)) Options {
 	options := testOptions()
 	options.Policy.Host.Capabilities = append(options.Policy.Host.Capabilities, "plugin.storage")
 	options.RunDataMigration = run
@@ -656,21 +656,21 @@ func TestPluginWorkerDataMigrationCommit(t *testing.T) {
 	first := migrationTestPackage(t, packageDir, "first.nspp", "1.0.0", 1)
 	second := migrationTestPackage(t, packageDir, "second.nspp", "2.0.0", 2)
 	var calls atomic.Int32
-	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, error) {
+	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, func(), error) {
 		calls.Add(1)
 		migration, err := session.PrepareDataMigration(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		plugin, err := migration.Plugin()
 		if err != nil {
-			return migration, err
+			return migration, nil, err
 		}
 		if err := plugin.SetItem(ctx, "schema", "2"); err != nil {
-			return migration, err
+			return migration, nil, err
 		}
 
-		return migration, nil
+		return migration, nil, nil
 	})
 	installer, _ := newTestInstaller(t, t.Context(), dataDir, options)
 	firstState := installTestPackage(t, installer, first)
@@ -754,20 +754,20 @@ func TestPluginWorkerDataMigrationFailureRollsBackTemporaryData(t *testing.T) {
 	first := migrationTestPackage(t, packageDir, "first.nspp", "1.0.0", 1)
 	second := migrationTestPackage(t, packageDir, "second.nspp", "2.0.0", 2)
 	injected := errors.New("injected migration failure")
-	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, error) {
+	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, func(), error) {
 		migration, err := session.PrepareDataMigration(ctx)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		plugin, err := migration.Plugin()
 		if err != nil {
-			return migration, err
+			return migration, nil, err
 		}
 		if err := plugin.SetItem(ctx, "schema", "temporary"); err != nil {
-			return migration, err
+			return migration, nil, err
 		}
 
-		return migration, injected
+		return migration, nil, injected
 	})
 	installer, _ := newTestInstaller(t, t.Context(), dataDir, options)
 	firstState := installTestPackage(t, installer, first)

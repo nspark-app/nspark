@@ -64,6 +64,8 @@ type launcherHost struct {
 	live        []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession *settingsSession
+	// migrating 只由图线程读写，阻止迁移窗口期间再次启动目标插件。
+	migrating map[string]struct{}
 }
 
 // launcherClipboard 是启动器用于内容匹配的剪贴板快照。
@@ -348,6 +350,9 @@ func (h *launcherHost) showSettings() {
 
 // openPlugin 在当前启动器内打开已安装插件；没有启动器时先创建一个。
 func (h *launcherHost) openPlugin(id string) error {
+	if h.pluginMigrationActive(id) {
+		return errPluginMigrationActive
+	}
 	inst := h.ensure()
 	if record, ok := h.lookup(id); ok && record.Manifest.Singleton {
 		entry := search.Entry{ID: "plugin:" + id, Kind: search.Plugin}
@@ -361,6 +366,9 @@ func (h *launcherHost) openPlugin(id string) error {
 // openPluginEntry 打开插件入口；清单声明 singleton 时更新并聚焦已有实例。
 func (h *launcherHost) openPluginEntry(entry search.Entry) error {
 	id, _ := splitPluginEntryID(entry.ID)
+	if h.pluginMigrationActive(id) {
+		return errPluginMigrationActive
+	}
 	record, ok := h.lookup(id)
 	if !ok || !record.Enabled {
 		return errPluginNotRunnable
@@ -421,15 +429,33 @@ func (h *launcherHost) openInto(inst *launcherInstance, entry search.Entry) erro
 
 // closePlugin 在卸载前结束所有实例与隐藏会话；独立窗口随对应实例关闭。
 func (h *launcherHost) closePlugin(id string) {
+	h.closePluginSessions(id)
+}
+
+func (h *launcherHost) closePluginSessions(id string) []<-chan struct{} {
+	var done []<-chan struct{}
 	for _, inst := range slices.Clone(h.live) {
+		if inst.runner != nil && inst.runner.CurrentID() == id && inst.runner.session != nil {
+			done = append(done, inst.runner.session.Done())
+		}
 		inst.runner.CloseID(id)
 	}
 	if h.dynamicSearch != nil {
+		if session := h.dynamicSearch.sessions[id]; session != nil && session.session != nil {
+			done = append(done, session.session.Done())
+		}
 		h.dynamicSearch.ClosePlugin(id)
 	}
 	if h.noUIEntries != nil {
+		for task := range h.noUIEntries.tasks {
+			if task.record.Manifest.ID == id && task.session != nil {
+				done = append(done, task.session.Done())
+			}
+		}
 		h.noUIEntries.ClosePlugin(id)
 	}
+
+	return done
 }
 
 // openDynamicSession 读取固定版本并建立只启用动态搜索 Host 的隐藏会话。

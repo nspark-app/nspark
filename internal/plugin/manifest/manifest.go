@@ -20,6 +20,7 @@ import (
 	"golang.org/x/mod/semver"
 
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 )
 
 const (
@@ -197,6 +198,8 @@ var (
 	ErrIncompatibleNSGo = errors.New("incompatible nsgo runtime version")
 	// ErrUnsupportedCapability 表示清单声明的能力不在宿主支持集内。
 	ErrUnsupportedCapability = errors.New("unsupported plugin capability")
+	// ErrMigrationStorageRequired 表示迁移入口没有声明插件持久化能力。
+	ErrMigrationStorageRequired = errors.New("plugin manifest: data migration requires plugin storage")
 )
 
 // ParseError 描述清单解析或校验失败的具体字段与原因。
@@ -398,6 +401,9 @@ func validateDataMigrationEntry(m Manifest) error {
 	}
 	if m.DataSchemaVersion == 0 {
 		return &ParseError{Field: "dataSchemaVersion", Err: fmt.Errorf("%w: migration entry requires a non-zero schema version", ErrInvalidManifest)}
+	}
+	if !slices.Contains(m.Capabilities, capability.Storage) {
+		return &ParseError{Field: "capabilities", Err: ErrMigrationStorageRequired}
 	}
 	for _, entry := range m.Entries {
 		if entry.Code != m.DataMigrationEntry {

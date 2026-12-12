@@ -274,6 +274,7 @@ func TestNewRejectsDataMigrationEntry(t *testing.T) {
 	store, record, _ := sessionFixture(t, "throw new Error('migration entry must not run');", func(r *catalog.Record) {
 		r.Manifest.DataSchemaVersion = 1
 		r.Manifest.DataMigrationEntry = "migrate"
+		r.Manifest.Capabilities = []string{"plugin.storage"}
 		r.Manifest.Entries = []manifest.Entry{{Code: "migrate", Title: "数据迁移", Mode: manifest.EntryModeNone}}
 	})
 	options := sessionOptions()

@@ -498,6 +498,7 @@ func TestPluginSearchEntriesMultiEntry(t *testing.T) {
 	}
 	record.Manifest.DataSchemaVersion = 1
 	record.Manifest.DataMigrationEntry = "migrate"
+	record.Manifest.Capabilities = []string{"plugin.storage"}
 	entries, err := pluginSearchEntries([]catalog.Record{record})
 	if err != nil {
 		t.Fatal(err)

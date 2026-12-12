@@ -92,7 +92,12 @@ func Open(installRoot string) (*Registry, error) {
 		return nil, errors.Join(openErr, closeErr)
 	}
 
-	return &Registry{root: dataRoot, plugins: make(map[string]*Plugin)}, nil
+	return newRegistry(dataRoot), nil
+}
+
+// newRegistry 以已经打开的数据根创建 Registry；调用方负责确认根目录形态。
+func newRegistry(root *os.Root) *Registry {
+	return &Registry{root: root, plugins: make(map[string]*Plugin)}
 }
 
 // Plugin 返回指定插件的共享存储对象，不接受路径或插件传入的 namespace。

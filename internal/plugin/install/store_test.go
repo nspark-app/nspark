@@ -35,6 +35,7 @@ func storeManifestWithSchema(version string, schema uint32, migrationEntry strin
 	fields := fmt.Sprintf(`"dataSchemaVersion": %d`, schema)
 	if migrationEntry != "" {
 		fields += fmt.Sprintf(`, "dataMigrationEntry": %q, "entries": [{"code": %q, "title": "数据迁移", "mode": "none"}]`, migrationEntry, migrationEntry)
+		data = strings.Replace(data, `"capabilities": ["clipboard.read"]`, `"capabilities": ["plugin.storage"]`, 1)
 	}
 	return strings.Replace(data, `"capabilities":`, fields+`, "capabilities":`, 1)
 }
@@ -490,13 +491,25 @@ func TestStoreRejectsUnplannedDataMigrationBeforePublishing(t *testing.T) {
 		}
 	}()
 
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
 	initial := writePackage(t, sourceDir, "initial.nspp", storePackageEntries(t,
 		storeManifestWithSchema("1.0.0", 1, ""), "1.0.0")...)
-	first := mustCommit(t, store, mustPrepare(t, store, initial), "")
+	firstPrepared, err := store.Prepare(ctx, initial, policy)
+	if err != nil {
+		t.Fatalf("Prepare(initial) error = %v", err)
+	}
+	first, err := store.Commit(ctx, firstPrepared, "")
+	if err != nil {
+		t.Fatalf("Commit(initial) error = %v", err)
+	}
 
 	withoutEntry := writePackage(t, sourceDir, "without-entry.nspp", storePackageEntries(t,
 		storeManifestWithSchema("2.0.0", 2, ""), "2.0.0")...)
-	prepared := mustPrepare(t, store, withoutEntry)
+	prepared, err := store.Prepare(ctx, withoutEntry, policy)
+	if err != nil {
+		t.Fatalf("Prepare(without entry) error = %v", err)
+	}
 	if _, err := store.Commit(ctx, prepared, first.Record.TransactionID); !errors.Is(err, manifest.ErrMigrationRequired) {
 		t.Fatalf("Commit(without migration entry) error = %v, want ErrMigrationRequired", err)
 	}
@@ -506,7 +519,10 @@ func TestStoreRejectsUnplannedDataMigrationBeforePublishing(t *testing.T) {
 
 	withEntry := writePackage(t, sourceDir, "with-entry.nspp", storePackageEntries(t,
 		storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...)
-	prepared = mustPrepare(t, store, withEntry)
+	prepared, err = store.Prepare(ctx, withEntry, policy)
+	if err != nil {
+		t.Fatalf("Prepare(with entry) error = %v", err)
+	}
 	if _, err := store.Commit(ctx, prepared, first.Record.TransactionID); !errors.Is(err, ErrDataMigrationUnavailable) {
 		t.Fatalf("Commit(with migration entry) error = %v, want ErrDataMigrationUnavailable", err)
 	}

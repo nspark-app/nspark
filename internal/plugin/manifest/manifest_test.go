@@ -168,6 +168,7 @@ func TestParseValid(t *testing.T) {
 		m := parseValid(t, minimalManifestJSON)
 		m.DataSchemaVersion = 2
 		m.DataMigrationEntry = "migrate"
+		m.Capabilities = []string{"plugin.storage"}
 		m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone}}
 		data, err := json.Marshal(m)
 		if err != nil {
@@ -423,18 +424,26 @@ func TestParseSemanticErrors(t *testing.T) {
 			m.DataMigrationEntry = "migrate"
 			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone}}
 		}, want: ErrInvalidManifest, field: "dataSchemaVersion"},
+		{name: "migration entry requires storage capability", mutate: func(m *Manifest) {
+			m.DataSchemaVersion = 1
+			m.DataMigrationEntry = "migrate"
+			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone}}
+		}, want: ErrMigrationStorageRequired, field: "capabilities"},
 		{name: "migration entry must be declared", mutate: func(m *Manifest) {
 			m.DataSchemaVersion = 1
 			m.DataMigrationEntry = "migrate"
+			m.Capabilities = []string{"plugin.storage"}
 		}, want: ErrInvalidManifest, field: "dataMigrationEntry"},
 		{name: "migration entry must be no-ui", mutate: func(m *Manifest) {
 			m.DataSchemaVersion = 1
 			m.DataMigrationEntry = "migrate"
+			m.Capabilities = []string{"plugin.storage"}
 			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移"}}
 		}, want: ErrInvalidManifest, field: "dataMigrationEntry"},
 		{name: "migration entry cannot be dynamic", mutate: func(m *Manifest) {
 			m.DataSchemaVersion = 1
 			m.DataMigrationEntry = "migrate"
+			m.Capabilities = []string{"plugin.storage"}
 			m.Entries = []Entry{{Code: "migrate", Title: "数据迁移", Mode: EntryModeNone, MainPush: true}}
 		}, want: ErrInvalidManifest, field: "entries[0].mode"},
 

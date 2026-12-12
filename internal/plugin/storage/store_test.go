@@ -215,3 +215,80 @@ func TestPluginStorageHonorsCanceledContextAndClosedRegistry(t *testing.T) {
 		t.Fatalf("GetItem(closed) error = %v, want ErrClosed", err)
 	}
 }
+
+func TestPluginStorageDataMigrationSwapsCompletePluginDirectory(t *testing.T) {
+	registry, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+	plugin, err := registry.Plugin("dev.example.migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "old", "value"); err != nil {
+		t.Fatal(err)
+	}
+	attachment := filepath.Join(registry.root.Name(), "dev.example.migration", "attachment.txt")
+	if err := os.WriteFile(attachment, []byte("old attachment"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	migration, err := registry.PrepareMigration(t.Context(), "dev.example.migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := migrated.GetItem(t.Context(), "old"); err != nil || !found || got != "value" {
+		t.Fatalf("migrated old item = (%q, %v, %v)", got, found, err)
+	}
+	if err := migrated.SetItem(t.Context(), "new", "migrated"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := migration.Commit(t.Context())
+	if err != nil || !result.Committed {
+		t.Fatalf("Commit() = %+v, %v", result, err)
+	}
+	if err := migration.Close(); err != nil {
+		t.Fatalf("Close() after commit = %v", err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "new"); err != nil || !found || got != "migrated" {
+		t.Fatalf("committed new item = (%q, %v, %v)", got, found, err)
+	}
+	if data, err := os.ReadFile(attachment); err != nil || string(data) != "old attachment" {
+		t.Fatalf("attachment after migration = %q, %v", data, err)
+	}
+}
+
+func TestPluginStorageDataMigrationCancellationKeepsSource(t *testing.T) {
+	registry, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+	plugin, err := registry.Plugin("dev.example.migration-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "key", "source"); err != nil {
+		t.Fatal(err)
+	}
+	migration, err := registry.PrepareMigration(t.Context(), "dev.example.migration-cancel")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := migration.Commit(ctx); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Commit(canceled) error = %v, want context.Canceled", err)
+	}
+	if err := migration.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "key"); err != nil || !found || got != "source" {
+		t.Fatalf("source after canceled migration = (%q, %v, %v)", got, found, err)
+	}
+}

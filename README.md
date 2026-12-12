@@ -202,6 +202,17 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 
 本命令验证的是内部安装目录、版本指针和启用状态，不创建运行会话，不能替代图形宿主的安装确认测试或运行测试。Store 使用 Windows 进程锁和文件替换原语，但不执行数据迁移，也不提供 OS 沙箱、跨资源原子事务或断电一致性保证。
 
+## 同步基础模块（尚未接入应用）
+
+`internal/syncremote` 提供 WebDAV 对象与 GitHub 自有仓库文件的读写适配器，不是可启用的同步功能。它不加密、不保存凭据、不创建后台任务；后续调用方必须在用户主动启用同步且本地加密成功后才能发送载荷。
+
+- 只接受无内嵌凭据、查询串和片段的 HTTPS 目标，禁止所有重定向；每次请求受调用方取消及 20 秒超时约束。错误不回显目标路径、凭据或响应正文。
+- WebDAV 更新要求单个强 ETag，首次创建使用 `If-None-Match: *`；读写响应缺少可用强 ETag 时失败。适配器最多处理 128 MiB 对象，不创建目录，也不能保证忽略条件头的服务端安全。
+- GitHub 使用默认分支的 Contents API，更新传入读取所得 blob SHA，创建不携带 SHA，新版本从 `content.sha` 获取。按 [GitHub Contents API 小文件边界](https://docs.github.com/en/rest/repos/contents?apiVersion=2022-11-28#get-repository-content)，当前保守限制为 1,000,000 字节；不实现大文件 raw/blob 路径或仓库级事务。
+- 所有写入都必须带条件，失败不会自动覆盖重试。提交后响应丢失可能意味着远端已写入，调用方必须重新读取核对，不能把错误当作“远端未改变”。本地 TLS 服务器和注入传输测试不能替代真实 WebDAV/GitHub 兼容性验收。
+
+同步的 KDF/AEAD 参数、载荷 schema、密钥轮换、凭据安全保存和冲突界面仍待完成；现有本地加密备份不等于远端同步协议。
+
 ## 测试
 
 ```powershell

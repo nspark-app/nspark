@@ -116,6 +116,7 @@ type Manager struct {
 	sender      Sender
 	sendTimeout time.Duration
 	sendCancel  context.CancelFunc
+	life        context.Context
 	stop        chan struct{}
 	done        chan struct{}
 	cancel      context.CancelFunc
@@ -158,6 +159,7 @@ func New(ctx context.Context, store Store, sender Sender, options Options) (*Man
 		queue:       make(chan Report, options.QueueSize),
 		sender:      sender,
 		sendTimeout: options.SendTimeout,
+		life:        life,
 		stop:        make(chan struct{}),
 		done:        make(chan struct{}),
 		cancel:      cancel,
@@ -178,7 +180,7 @@ func (m *Manager) Enabled() bool {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.enabled && !m.closed
+	return m.enabled && !m.closed && m.life.Err() == nil
 }
 
 // InstallID 返回当前匿名安装 ID。该值不包含设备指纹，用户可通过
@@ -208,7 +210,7 @@ func (m *Manager) SetEnabled(enabled bool) {
 		return
 	}
 	m.mu.Lock()
-	if m.closed {
+	if m.closed || m.life.Err() != nil {
 		m.mu.Unlock()
 		return
 	}
@@ -235,7 +237,7 @@ func (m *Manager) Record(event Event) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.life.Err() != nil {
 		return ErrClosed
 	}
 	if !m.enabled {
@@ -267,6 +269,12 @@ func (m *Manager) ResetInstallID(store Store) error {
 	if m == nil {
 		return ErrClosed
 	}
+	m.mu.Lock()
+	if m.closed || m.life.Err() != nil {
+		m.mu.Unlock()
+		return ErrClosed
+	}
+	m.mu.Unlock()
 	installID, err := newInstallID()
 	if err != nil {
 		return fmt.Errorf("telemetry: generate install id: %w", err)
@@ -280,7 +288,7 @@ func (m *Manager) ResetInstallID(store Store) error {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.closed {
+	if m.closed || m.life.Err() != nil {
 		return ErrClosed
 	}
 	if m.sendCancel != nil {
@@ -317,7 +325,17 @@ func (m *Manager) Close() {
 }
 
 func (m *Manager) run(ctx context.Context) {
-	defer close(m.done)
+	defer func() {
+		m.mu.Lock()
+		m.closed = true
+		if m.sendCancel != nil {
+			m.sendCancel()
+			m.sendCancel = nil
+		}
+		drainReports(m.queue)
+		m.mu.Unlock()
+		close(m.done)
+	}()
 	for {
 		select {
 		case <-m.stop:
@@ -332,7 +350,7 @@ func (m *Manager) run(ctx context.Context) {
 
 func (m *Manager) send(parent context.Context, report Report) {
 	m.mu.Lock()
-	if m.closed || !m.enabled {
+	if m.closed || !m.enabled || m.life.Err() != nil {
 		m.mu.Unlock()
 		return
 	}

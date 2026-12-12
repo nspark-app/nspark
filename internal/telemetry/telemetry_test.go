@@ -117,6 +117,40 @@ func TestDisabledAndClosedManagersRejectEvents(t *testing.T) {
 	}
 }
 
+func TestParentContextCancellationClosesManager(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	sender := &reportSender{reports: make(chan Report, 1), entered: make(chan struct{}, 1), block: true}
+	manager, err := New(ctx, nil, sender, Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	event := Event{Type: EventUse, PluginID: "dev.example.tool", PluginVersion: "1.0.0"}
+	if err := manager.Record(event); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-sender.entered:
+	case <-time.After(time.Second):
+		manager.Close()
+		t.Fatal("sender did not start")
+	}
+
+	cancel()
+	select {
+	case <-manager.done:
+	case <-time.After(time.Second):
+		manager.Close()
+		t.Fatal("manager did not stop after parent context cancellation")
+	}
+	if manager.Enabled() {
+		t.Fatal("manager remained enabled after parent context cancellation")
+	}
+	if err := manager.Record(event); !errors.Is(err, ErrClosed) {
+		t.Fatalf("Record() after parent cancellation = %v, want ErrClosed", err)
+	}
+	manager.Close()
+}
+
 func TestQueueLimitAndDisableCancelSender(t *testing.T) {
 	sender := &reportSender{reports: make(chan Report, 1), entered: make(chan struct{}, 1), block: true}
 	manager, err := New(t.Context(), nil, sender, Options{QueueSize: 1})

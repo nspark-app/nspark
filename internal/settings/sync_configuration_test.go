@@ -18,7 +18,7 @@ func TestSyncConfigurationCapturesPreferencesAndPortableInventory(test *testing.
 	record := configurationTestRecord(test)
 	var snapshot syncmerge.Snapshot
 	var captureErr error
-	app.Post(func() { snapshot, captureErr = CaptureSyncConfiguration(scope, []catalog.Record{record}, nil) })
+	app.Post(func() { snapshot, captureErr = CaptureSyncConfiguration(scope, []catalog.Record{record}, nil, nil) })
 	app.Settle()
 	if captureErr != nil {
 		test.Fatal(captureErr)
@@ -43,7 +43,11 @@ func TestSyncConfigurationCapturesPreferencesAndPortableInventory(test *testing.
 	if err != nil || len(plugins) != 1 || plugins[0].ID != record.Manifest.ID || plugins[0].Enabled != record.Enabled {
 		test.Fatalf("Plugins: %+v, %v", plugins, err)
 	}
-	app.Post(func() { snapshot, captureErr = CaptureSyncConfiguration(scope, nil, decoded) })
+	checkpoint, err := codec.InventoryCheckpoint(decoded, []catalog.Record{record})
+	if err != nil {
+		test.Fatal(err)
+	}
+	app.Post(func() { snapshot, captureErr = CaptureSyncConfiguration(scope, nil, decoded, checkpoint) })
 	app.Settle()
 	if captureErr != nil || !snapshot[syncinventory.Prefix+record.Manifest.ID].Tombstone {
 		test.Fatalf("uninstall did not preserve deletion record: %v", captureErr)

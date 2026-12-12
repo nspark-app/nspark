@@ -71,11 +71,13 @@ func (codec *SyncConfigurationCodec) Decode(data []byte) (syncmerge.Snapshot, er
 
 // CaptureSyncConfiguration 只捕获已有数据，绝不更新已安装目录或权限。
 // records 必须是成功读取的完整本地安装快照，不能把读取失败当成空列表。
-// baseline 必须已在本地应用；仅远端读取但未安装的插件不能直接纳入该基线。
+// 已有基线时必须携带配套的本机检查点，防止将尚未安装的远端意图误判成卸载。
+// 首次同步两者均为 nil；新检查点由宿主在接受意图后与基线关联持久化。
 func CaptureSyncConfiguration(
 	scope *core.Scope,
 	records []catalog.Record,
 	baseline syncmerge.Snapshot,
+	checkpoint *syncinventory.Checkpoint,
 ) (syncmerge.Snapshot, error) {
 	codec, err := NewSyncConfigurationCodec()
 	if err != nil {
@@ -92,9 +94,17 @@ func CaptureSyncConfiguration(
 	if err != nil {
 		return nil, err
 	}
-	inventory, err := syncinventory.Capture(records, configurationInventory(baseline))
+	var inventory syncmerge.Snapshot
+	if baseline == nil {
+		if checkpoint != nil {
+			return nil, syncinventory.ErrCheckpointBase
+		}
+		inventory, err = syncinventory.Capture(records, nil)
+	} else {
+		inventory, err = checkpoint.Capture(records, configurationInventory(baseline))
+	}
 	if err != nil {
-		return nil, syncpayload.ErrInvalidPayload
+		return nil, err
 	}
 	inventory[syncPreferencesRecordID] = preferences[syncPreferencesRecordID]
 	data, err := codec.Encode(inventory)
@@ -103,6 +113,19 @@ func CaptureSyncConfiguration(
 		return nil, err
 	}
 	return inventory, nil
+}
+
+// InventoryCheckpoint 只配对已经完整验证的候选意图与实际安装记录，不执行本地应用。
+func (codec *SyncConfigurationCodec) InventoryCheckpoint(
+	snapshot syncmerge.Snapshot,
+	records []catalog.Record,
+) (*syncinventory.Checkpoint, error) {
+	data, err := codec.Encode(snapshot)
+	clear(data)
+	if err != nil {
+		return nil, err
+	}
+	return syncinventory.NewCheckpoint(configurationInventory(snapshot), records)
 }
 
 // Values 和 Plugins 只提取验证后的展示或应用候选，不操作真实设置或安装目录。

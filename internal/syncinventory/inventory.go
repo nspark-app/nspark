@@ -102,7 +102,8 @@ func Validate(snapshot syncmerge.Snapshot) error {
 }
 
 // Capture 投影完整本地安装记录；基线中的已消失插件变为墓碑，旧墓碑一直保留。
-// 不因本地暂时没有安装远端新增插件而删除它：baseline 必须是已应用的共同基线。
+// baseline 只适用于每条存活意图均已实际安装的旧调用；存在未应用意图时必须使用
+// Checkpoint.Capture，不能直接把完整同步基线传入此函数。
 func Capture(records []catalog.Record, baseline syncmerge.Snapshot) (syncmerge.Snapshot, error) {
 	if len(records) > syncpayload.MaxRecords || Validate(baseline) != nil {
 		return nil, ErrInvalidInventory

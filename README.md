@@ -262,7 +262,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 `internal/syncremote` 提供 WebDAV 对象与 GitHub 自有仓库文件的读写适配器，不是可启用的同步功能。它不加密、不保存凭据、不创建后台任务；后续调用方必须在用户主动启用同步且本地加密成功后才能发送载荷。
 
 - 只接受无内嵌凭据、查询串和片段的 HTTPS 目标，禁止所有重定向；每次请求受调用方取消及 20 秒超时约束。错误不回显目标路径、凭据或响应正文。
-- WebDAV 更新要求单个强 ETag，首次创建使用 `If-None-Match: *`；读写响应缺少可用强 ETag 时失败。适配器最多处理 128 MiB 对象，不创建目录，也不能保证忽略条件头的服务端安全。
+- WebDAV 更新要求单个强 ETag，首次创建使用 `If-None-Match: *`；读写响应缺少可用强 ETag 时失败。当前单一 envelope 最多 768 KiB，WebDAV 适配器读写也使用同一上限，不创建目录，也不能保证忽略条件头的服务端安全。
 - GitHub 使用默认分支的 Contents API，更新传入读取所得 blob SHA，创建不携带 SHA，新版本从 `content.sha` 获取。按 [GitHub Contents API 小文件边界](https://docs.github.com/en/rest/repos/contents?apiVersion=2022-11-28#get-repository-content)，当前保守限制为 1,000,000 字节；不实现大文件 raw/blob 路径或仓库级事务。
 - 所有写入都必须带条件，失败不会自动覆盖重试。提交后响应丢失可能意味着远端已写入，调用方必须重新读取核对，不能把错误当作“远端未改变”。本地 TLS 服务器和注入传输测试不能替代真实 WebDAV/GitHub 兼容性验收。
 
@@ -292,6 +292,12 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 - 不写普通配置文件，不保存同步口令，不联网；其他平台明确返回不支持，不回退到明文文件。原生调用不能中途取消，后续 UI 接线须在有生命周期管理的后台任务执行。
 
 Windows 原生集成用例只创建事先确认不存在的随机测试条目，覆盖二进制秘密、上限、更新、跨进程读取、无效替换保旧及指定条目删除，并在结束时清理这些条目：`go test -mod=readonly -tags integration ./internal/synccredential`。普通测试不访问系统凭据管理器。凭据配置 UI、同步任务中的获取/删除和口令轮换仍未接入，不能据此宣称完整同步已实现。
+
+`internal/syncflow` 将本地域 codec、候选加密套件、三方合并与远端条件写入接成一次性计划：只有 `Enabled` 明确为 true 且本地快照验证通过才读远端；首次创建绑定不存在条件，已有对象绑定读取时的 ETag/blob SHA。口令错误不产生上传；两个设备之间的字段增量会合并，同一字段的改动/删除冲突必须全部由用户选择后才可提交。远端版本改变、对象丢失、代次不符、取消或服务端结果不确定时不会覆盖本地输入，也不在原计划上自动重试；写入错误要求宿主重新读取与核对。
+
+计划冻结共同基线与预览数据，并保留一份有大小上限的远端加密外壳，用于提交前再次验证口令；写入完成或结果不确定后释放这份密文并消费计划。`syncflow.Client.Prepare` / `Plan.Commit` 不修改设置或本地基线，不能独自构成产品同步功能。应用层仍需管理用户启用与目标凭据、显式选择数据范围、恢复/提交记录、跨设置键失败恢复、成功后应用新基线、编辑期间并发变更、后台任务生命周期、用户冲突 diff，以及忘记口令/轮换流程。GitHub 与真实 WebDAV 服务兼容性也仍须在目标账户/服务验收，测试服务器不替代实机与真实服务验证。
+
+带 `integration` 标签的 WebDAV 流程测试使用本地 TLS 服务器和临时自制对象，覆盖加密创建、两个客户端的 ETag 冲突、重读后无冲突字段合并、口令不出现在请求体及远端字节均为密文：`go test -mod=readonly -tags integration ./internal/syncflow`。它不访问真实账户或公网同步服务。
 
 ## 测试
 

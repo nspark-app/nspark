@@ -1,0 +1,356 @@
+// Package syncflow 组合载荷校验、认证加密、三方合并与远端条件写入。
+//
+// 本包不修改本地配置或基线，不保存口令，不创建后台任务。调用方必须以用户
+// 显式启用的配置启动流程，并负责本地变更锁、持久化恢复记录及提交后的应用。
+package syncflow
+
+import (
+	"context"
+	"crypto/rand"
+	"errors"
+	"sync"
+
+	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/nspark-dev/nspark/internal/syncmerge"
+	"github.com/nspark-dev/nspark/internal/syncproto"
+	"github.com/nspark-dev/nspark/internal/syncremote"
+)
+
+var (
+	ErrDisabled          = errors.New("syncflow: sync is disabled")
+	ErrInvalidConfig     = errors.New("syncflow: invalid configuration")
+	ErrInvalidSnapshot   = errors.New("syncflow: invalid snapshot")
+	ErrInvalidBaseline   = errors.New("syncflow: invalid baseline")
+	ErrRemoteMissing     = errors.New("syncflow: established remote object is missing")
+	ErrGenerationChanged = errors.New("syncflow: remote generation changed")
+	ErrRemote            = errors.New("syncflow: remote operation failed")
+	ErrUnresolved        = errors.New("syncflow: unresolved conflicts")
+	ErrInvalidResolution = errors.New("syncflow: invalid conflict resolution")
+	ErrBusy              = errors.New("syncflow: plan is busy")
+	ErrConsumed          = errors.New("syncflow: plan has been consumed")
+	ErrCommitUncertain   = errors.New("syncflow: write outcome requires remote reread")
+)
+
+// Remote 的两个现有实现为 syncremote.WebDAV 和 syncremote.GitHubFile。
+// Write 必须尊重版本或不存在条件；错误不能被解释为远端一定没有改变。
+type Remote interface {
+	Read(context.Context) (syncremote.Object, error)
+	Write(context.Context, []byte, syncremote.WriteOptions) (syncremote.Object, error)
+}
+
+// Codec 必须来自宿主的本地域模型，完整校验所有字段并拒绝未知数据。
+// 它不能访问网络、文件或 UI，也不能修改传入的快照或字节。
+type Codec interface {
+	Version() uint32
+	Encode(syncmerge.Snapshot) ([]byte, error)
+	Decode([]byte) (syncmerge.Snapshot, error)
+}
+
+type Client struct {
+	remote Remote
+	codec  Codec
+	cipher *syncproto.Cipher
+}
+
+// Baseline 是最后一次在本地完整应用并持久化的共同基线，不能用当前远端替代。
+type Baseline struct {
+	Generation string
+	Snapshot   syncmerge.Snapshot
+}
+
+type Request struct {
+	Enabled  bool
+	Local    syncmerge.Snapshot
+	Baseline *Baseline
+}
+
+// Preview 的冲突内容可能包含秘密，UI 须按领域字段脱敏，不得直接写日志。
+type Preview struct {
+	Generation string
+	AutoMerged syncmerge.Snapshot
+	Conflicts  []syncmerge.Conflict
+}
+
+// CommitResult 只证明条件写入获得确认，不证明本地应用、持久化或整个同步成功。
+type CommitResult struct {
+	Generation    string
+	RemoteVersion string
+	Snapshot      syncmerge.Snapshot
+}
+
+// Plan 冻结读到的远端版本和三方输入。它不保留口令，最多尝试一次远端写入。
+type Plan struct {
+	mu         sync.Mutex
+	client     *Client
+	generation string
+	condition  syncremote.WriteOptions
+	merged     syncmerge.MergeResult
+	unlock     []byte
+	busy       bool
+	consumed   bool
+}
+
+func New(remote Remote, codec Codec) (*Client, error) {
+	if remote == nil || codec == nil || codec.Version() == 0 {
+		return nil, ErrInvalidConfig
+	}
+	cipher, err := syncproto.NewCipher(codec.Version())
+	if err != nil {
+		return nil, ErrInvalidConfig
+	}
+	return &Client{remote: remote, codec: codec, cipher: cipher}, nil
+}
+
+// Prepare 只读取远端；未启用或本地快照不合法时不会访问远端。
+// 无基线时按两端新记录合并，已有基线时拒绝远端消失或代次变化，避免隐式重置。
+func (client *Client) Prepare(ctx context.Context, passphrase []byte, request Request) (*Plan, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if !request.Enabled {
+		return nil, ErrDisabled
+	}
+	if client == nil || client.cipher == nil {
+		return nil, ErrInvalidConfig
+	}
+	local, err := client.copySnapshot(request.Local)
+	if err != nil {
+		return nil, err
+	}
+	base := syncmerge.Snapshot{}
+	generation := ""
+	if request.Baseline != nil {
+		if err := validateGeneration(request.Baseline.Generation); err != nil {
+			return nil, err
+		}
+		generation = request.Baseline.Generation
+		base, err = client.copySnapshot(request.Baseline.Snapshot)
+		if err != nil {
+			return nil, ErrInvalidBaseline
+		}
+	}
+	object, err := client.remote.Read(ctx)
+	remote := syncmerge.Snapshot{}
+	condition := syncremote.WriteOptions{}
+	var unlock []byte
+	keepUnlock := false
+	defer func() {
+		if !keepUnlock {
+			clear(unlock)
+		}
+	}()
+	switch {
+	case errors.Is(err, syncremote.ErrNotFound):
+		if request.Baseline != nil {
+			return nil, ErrRemoteMissing
+		}
+		generation = rand.Text()
+		condition.RequireAbsent = true
+		unlock, err = client.cipher.Seal(ctx, passphrase, syncproto.Plaintext{
+			Generation: generation, Data: []byte("nspark.syncflow.unlock.v1"),
+		})
+		if err != nil {
+			return nil, err
+		}
+	case err != nil:
+		return nil, remoteError(err)
+	default:
+		if object.Version == "" {
+			return nil, ErrRemote
+		}
+		if len(object.Data) == 0 || len(object.Data) > syncproto.MaxSealedBytes {
+			clear(object.Data)
+			return nil, ErrRemote
+		}
+		plain, err := client.cipher.Open(ctx, passphrase, object.Data)
+		if err != nil {
+			clear(object.Data)
+			return nil, err
+		}
+		defer clear(plain.Data)
+		unlock = object.Data
+		if generation != "" && generation != plain.Generation {
+			return nil, ErrGenerationChanged
+		}
+		generation = plain.Generation
+		remote, err = client.codec.Decode(plain.Data)
+		if err != nil {
+			return nil, ErrInvalidSnapshot
+		}
+		condition.ExpectedVersion = object.Version
+	}
+	merged, err := syncmerge.Merge(base, local, remote)
+	if err != nil {
+		if errors.Is(err, syncmerge.ErrMissingTombstone) {
+			return nil, syncmerge.ErrMissingTombstone
+		}
+		return nil, ErrInvalidSnapshot
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	keepUnlock = true
+	return &Plan{client: client, generation: generation, condition: condition, merged: merged, unlock: unlock}, nil
+}
+
+// Preview 返回独立副本；修改预览不会改变将要提交的数据或跳过冲突决议。
+func (plan *Plan) Preview() (Preview, error) {
+	if plan == nil {
+		return Preview{}, ErrConsumed
+	}
+	plan.mu.Lock()
+	defer plan.mu.Unlock()
+	if plan.consumed || plan.client == nil {
+		return Preview{}, ErrConsumed
+	}
+	conflicts := make([]syncmerge.Conflict, len(plan.merged.Conflicts))
+	for index, conflict := range plan.merged.Conflicts {
+		conflict.Base.Value = conflict.Base.Value.Clone()
+		conflict.Local.Value = conflict.Local.Value.Clone()
+		conflict.Remote.Value = conflict.Remote.Value.Clone()
+		conflicts[index] = conflict
+	}
+	return Preview{
+		Generation: plan.generation, AutoMerged: plan.merged.AutoMerged.Clone(), Conflicts: conflicts,
+	}, nil
+}
+
+// Commit 要求完整决议，重新校验合并结果，再加密并按冻结版本条件写入。
+// 一旦尝试写入，成功、失败或取消都会消耗计划；失败必须重新读取远端，不能
+// 原样重试或去掉条件覆盖。成功后的晚到取消不丢弃已确认的写入结果。
+func (plan *Plan) Commit(
+	ctx context.Context,
+	passphrase []byte,
+	choices map[syncmerge.ConflictKey]syncmerge.ResolutionChoice,
+) (CommitResult, error) {
+	if err := plan.begin(); err != nil {
+		return CommitResult{}, err
+	}
+	consumed := false
+	defer func() {
+		plan.mu.Lock()
+		plan.busy = false
+		if consumed {
+			plan.consumed = true
+			clear(plan.unlock)
+			plan.unlock = nil
+		}
+		plan.mu.Unlock()
+	}()
+	if err := ctx.Err(); err != nil {
+		return CommitResult{}, err
+	}
+	resolved, err := plan.merged.Resolve(choices)
+	if err != nil {
+		if errors.Is(err, syncmerge.ErrUnresolvedConflict) {
+			return CommitResult{}, ErrUnresolved
+		}
+		return CommitResult{}, ErrInvalidResolution
+	}
+	// 重新解锁冻结密文，绑定准备时的口令而不保留口令或快速密码验证值。
+	// Commit 不能被误用为隐式口令轮换，否则其他设备会突然无法解密。
+	unlocked, err := plan.client.cipher.Open(ctx, passphrase, plan.unlock)
+	clear(unlocked.Data)
+	if err != nil {
+		return CommitResult{}, err
+	}
+	plain, err := plan.client.codec.Encode(resolved)
+	defer clear(plain)
+	if err != nil {
+		return CommitResult{}, ErrInvalidSnapshot
+	}
+	sealed, err := plan.client.cipher.Seal(ctx, passphrase, syncproto.Plaintext{
+		Generation: plan.generation, Data: plain,
+	})
+	if err != nil {
+		return CommitResult{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return CommitResult{}, err
+	}
+	consumed = true
+	object, err := plan.client.remote.Write(ctx, sealed, plan.condition)
+	if err != nil {
+		return CommitResult{}, errors.Join(ErrCommitUncertain, remoteError(err))
+	}
+	if object.Version == "" {
+		return CommitResult{}, errors.Join(ErrCommitUncertain, ErrRemote)
+	}
+	return CommitResult{Generation: plan.generation, RemoteVersion: object.Version, Snapshot: resolved}, nil
+}
+
+// Discard 释放不再使用的快照引用；进行中的操作须先由调用方取消并等待其返回。
+// Go 对象的释放不等于秘密内存已被可靠擦除。
+func (plan *Plan) Discard() error {
+	if plan == nil {
+		return nil
+	}
+	plan.mu.Lock()
+	defer plan.mu.Unlock()
+	if plan.busy {
+		return ErrBusy
+	}
+	plan.consumed = true
+	plan.merged = syncmerge.MergeResult{}
+	clear(plan.unlock)
+	plan.unlock = nil
+	plan.client = nil
+	return nil
+}
+
+func (plan *Plan) begin() error {
+	if plan == nil {
+		return ErrConsumed
+	}
+	plan.mu.Lock()
+	defer plan.mu.Unlock()
+	if plan.consumed || plan.client == nil {
+		return ErrConsumed
+	}
+	if plan.busy {
+		return ErrBusy
+	}
+	plan.busy = true
+	return nil
+}
+
+func (client *Client) copySnapshot(snapshot syncmerge.Snapshot) (syncmerge.Snapshot, error) {
+	encoded, err := client.codec.Encode(snapshot)
+	defer clear(encoded)
+	if err != nil {
+		return nil, ErrInvalidSnapshot
+	}
+	copy, err := client.codec.Decode(encoded)
+	if err != nil {
+		return nil, ErrInvalidSnapshot
+	}
+	return copy, nil
+}
+
+var generationSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	return (&jsonschema.Schema{
+		Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(256), Pattern: `^[A-Za-z0-9._:-]+$`,
+	}).Resolve(nil)
+})
+
+func validateGeneration(generation string) error {
+	schema, err := generationSchema()
+	if err != nil || schema.Validate(generation) != nil {
+		return ErrInvalidBaseline
+	}
+	return nil
+}
+
+func remoteError(err error) error {
+	for _, category := range []error{
+		context.Canceled, context.DeadlineExceeded, syncremote.ErrUnauthorized, syncremote.ErrConflict,
+		syncremote.ErrNotFound, syncremote.ErrUnavailable, syncremote.ErrInvalidRequest,
+		syncremote.ErrResponse, syncremote.ErrTooLarge,
+	} {
+		if errors.Is(err, category) {
+			return category
+		}
+	}
+	return ErrRemote
+}

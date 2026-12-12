@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
 // storeTestTxAlt 是第二个合法事务 ID，全部由允许字符 B 组成。
@@ -291,6 +293,72 @@ func TestRecoverRejectsStagingTraversal(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(staging))); err != nil {
 		t.Fatalf("staging removed: %v", err)
+	}
+}
+
+func TestRecoverRejectsMigrationJournalTraversal(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	oldRecord := storeRecord(t, "1.0.0", storeTestTx, true)
+	oldManifest, err := manifest.Parse([]byte(storeManifestWithSchema("1.0.0", 1, "")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRecord.Manifest = oldManifest
+	writeVersionTree(t, root, oldRecord)
+	writeCurrentFile(t, root, oldRecord)
+
+	newRecord := storeRecord(t, "2.0.0", storeTestTxAlt, true)
+	newManifest, err := manifest.Parse([]byte(storeManifestWithSchema("2.0.0", 2, "migrate")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	newRecord.Manifest = newManifest
+	writeVersionTree(t, root, newRecord)
+	staging := writeStagingTree(t, root, "migration-traversal", "2.0.0")
+	temporary := ".nspark-migration-" + strings.Repeat("A", 26)
+	previousRecord := oldRecord.Clone()
+	data, err := encodeJournal(transactionJournal{
+		FormatVersion:         journalFormatVersion,
+		TransactionID:         storeTestTxAlt,
+		PreviousTransactionID: storeTestTx,
+		PreviousRecord:        &previousRecord,
+		Staging:               staging,
+		Record:                newRecord,
+		DataMigration: &dataMigrationJournal{
+			PluginID:           storeTestID,
+			FromSchemaVersion:  1,
+			ToSchemaVersion:    2,
+			TemporaryDirectory: temporary,
+			BackupDirectory:    temporary + "-backup",
+			HasSource:          true,
+		},
+	})
+	if err != nil {
+		t.Fatalf("encodeJournal() error = %v", err)
+	}
+	bad := strings.Replace(string(data), `"temporaryDirectory":"`+temporary+`"`,
+		`"temporaryDirectory":"../escape"`, 1)
+	if bad == string(data) {
+		t.Fatal("failed to craft traversal migration directory")
+	}
+	journalPath := filepath.Join(root, storeTestID, transactionsDirname, storeTestTxAlt+".json")
+	if err := os.MkdirAll(filepath.Dir(journalPath), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(journalPath, []byte(bad), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := OpenStore(t.Context(), root); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("OpenStore() error = %v, want ErrRecovery", err)
+	}
+	if _, err := os.Stat(journalPath); err != nil {
+		t.Fatalf("invalid migration journal removed: %v", err)
+	}
+	if _, err := os.Stat(versionDir(root, newRecord)); err != nil {
+		t.Fatalf("candidate version removed: %v", err)
 	}
 }
 

@@ -536,6 +536,262 @@ func TestStoreRejectsUnplannedDataMigrationBeforePublishing(t *testing.T) {
 	}
 }
 
+func TestStoreCommitWithDataMigrationPublishesCodeAndData(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	store, previous := openMigrationTestStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() error = %v", err)
+		}
+	}()
+
+	plugin, err := store.PluginStorage(storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "value", "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared := prepareMigrationCandidate(t, store, "candidate.nspp")
+	migration, err := store.storage.PrepareMigration(t.Context(), storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "new"); err != nil {
+		t.Fatal(err)
+	}
+	result, err := store.CommitWithDataMigration(t.Context(), prepared, previous.TransactionID, migration)
+	if err != nil || !result.Committed || result.Record.Manifest.DataSchemaVersion != 2 {
+		t.Fatalf("CommitWithDataMigration() = %+v, %v", result, err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "value"); err != nil || !found || got != "new" {
+		t.Fatalf("committed data = (%q, %v, %v)", got, found, err)
+	}
+}
+
+func TestStoreRejectsForeignDataMigrationGeneration(t *testing.T) {
+	t.Parallel()
+
+	store, previous := openMigrationTestStore(t, t.TempDir())
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() error = %v", err)
+		}
+	}()
+	otherStore := openStore(t, t.TempDir())
+	defer func() {
+		if err := otherStore.Close(); err != nil {
+			t.Errorf("otherStore.Close() error = %v", err)
+		}
+	}()
+	prepared := prepareMigrationCandidate(t, store, "foreign-candidate.nspp")
+	migration, err := otherStore.storage.PrepareMigration(t.Context(), storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CommitWithDataMigration(t.Context(), prepared, previous.TransactionID, migration); !errors.Is(err, ErrDataMigrationUnavailable) {
+		t.Fatalf("CommitWithDataMigration(foreign) error = %v, want ErrDataMigrationUnavailable", err)
+	}
+	if err := migration.Close(); err != nil {
+		t.Fatalf("foreign migration Close() error = %v", err)
+	}
+	if err := prepared.Close(); err != nil {
+		t.Fatalf("Prepared.Close() error = %v", err)
+	}
+}
+
+func TestStoreCommitWithDataMigrationRollsBackWhenCurrentIsNotPublished(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	store, previous := openMigrationTestStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() error = %v", err)
+		}
+	}()
+	plugin, err := store.PluginStorage(storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "value", "old"); err != nil {
+		t.Fatal(err)
+	}
+
+	prepared := prepareMigrationCandidate(t, store, "failed-candidate.nspp")
+	migration, err := store.storage.PrepareMigration(t.Context(), storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "new"); err != nil {
+		t.Fatal(err)
+	}
+	store.ops.replace = func(*os.Root, string, string) error { return errInjected }
+	result, err := store.CommitWithDataMigration(t.Context(), prepared, previous.TransactionID, migration)
+	if result.Committed || !errors.Is(err, errInjected) {
+		t.Fatalf("CommitWithDataMigration() = %+v, %v; want unpublished injected failure", result, err)
+	}
+	if current, ok := store.Lookup(storeTestID); !ok || current.TransactionID != previous.TransactionID {
+		t.Fatalf("current after rollback = %+v, %v", current, ok)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "value"); err != nil || !found || got != "old" {
+		t.Fatalf("data after rollback = (%q, %v, %v)", got, found, err)
+	}
+}
+
+func TestStoreRecoversMigrationAfterUncertainCurrentPublication(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	store, previous := openMigrationTestStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() error = %v", err)
+		}
+	}()
+	plugin, err := store.PluginStorage(storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "value", "old"); err != nil {
+		t.Fatal(err)
+	}
+	prepared := prepareMigrationCandidate(t, store, "uncertain-candidate.nspp")
+	migration, err := store.storage.PrepareMigration(t.Context(), storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "new"); err != nil {
+		t.Fatal(err)
+	}
+	store.ops.replace = func(root *os.Root, _, currentLogical string) error {
+		path := filepath.Join(root.Name(), filepath.FromSlash(currentLogical))
+		if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
+			return err
+		}
+		return errInjected
+	}
+	if _, err := store.CommitWithDataMigration(t.Context(), prepared, previous.TransactionID, migration); !errors.Is(err, ErrUncertainCommit) {
+		t.Fatalf("CommitWithDataMigration() error = %v, want ErrUncertainCommit", err)
+	}
+
+	writeCurrentFile(t, root, previous)
+	store.ops.replace = defaultStoreOperations().replace
+	if err := store.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "value"); err != nil || !found || got != "old" {
+		t.Fatalf("recovered data = (%q, %v, %v), want old generation", got, found, err)
+	}
+	if current, ok := store.Lookup(storeTestID); !ok || current.TransactionID != previous.TransactionID {
+		t.Fatalf("current after recovery = %+v, %v", current, ok)
+	}
+}
+
+func TestStoreRecoversPublishedDataMigrationWithJournalLeftBehind(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	store, previous := openMigrationTestStore(t, root)
+	defer func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() error = %v", err)
+		}
+	}()
+	plugin, err := store.PluginStorage(storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "value", "old"); err != nil {
+		t.Fatal(err)
+	}
+	prepared := prepareMigrationCandidate(t, store, "published-candidate.nspp")
+	migration, err := store.storage.PrepareMigration(t.Context(), storeTestID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	migrated, err := migration.Plugin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := migrated.SetItem(t.Context(), "value", "new"); err != nil {
+		t.Fatal(err)
+	}
+	remove := store.ops.remove
+	store.ops.remove = func(root *os.Root, logical string) error {
+		if strings.HasSuffix(logical, ".json") {
+			return errInjected
+		}
+		return remove(root, logical)
+	}
+	result, err := store.CommitWithDataMigration(t.Context(), prepared, previous.TransactionID, migration)
+	if !result.Committed || !errors.Is(err, errInjected) {
+		t.Fatalf("CommitWithDataMigration() = %+v, %v; want published result with retained journal", result, err)
+	}
+	store.ops.remove = remove
+	if err := store.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover() error = %v", err)
+	}
+	if current, ok := store.Lookup(storeTestID); !ok || current.TransactionID != result.Record.TransactionID {
+		t.Fatalf("current after recovery = %+v, %v", current, ok)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "value"); err != nil || !found || got != "new" {
+		t.Fatalf("published data after recovery = (%q, %v, %v)", got, found, err)
+	}
+}
+
+func openMigrationTestStore(t *testing.T, root string) (*Store, catalog.Record) {
+	t.Helper()
+
+	store := openStore(t, root)
+	sourceDir := t.TempDir()
+	filename := writePackage(t, sourceDir, "initial.nspp", storePackageEntries(t,
+		storeManifestWithSchema("1.0.0", 1, ""), "1.0.0")...)
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
+	prepared, err := store.Prepare(t.Context(), filename, policy)
+	if err != nil {
+		t.Fatalf("Prepare(initial) error = %v", err)
+	}
+	result, err := store.Commit(t.Context(), prepared, "")
+	if err != nil {
+		t.Fatalf("Commit(initial) error = %v", err)
+	}
+
+	return store, result.Record
+}
+
+func prepareMigrationCandidate(t *testing.T, store *Store, filename string) *Prepared {
+	t.Helper()
+
+	sourceDir := t.TempDir()
+	packagePath := writePackage(t, sourceDir, filename, storePackageEntries(t,
+		storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...)
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
+	prepared, err := store.Prepare(t.Context(), packagePath, policy)
+	if err != nil {
+		t.Fatalf("Prepare(candidate) error = %v", err)
+	}
+
+	return prepared
+}
+
 func TestStorePreparedOwnershipAndClose(t *testing.T) {
 	t.Parallel()
 

@@ -10,6 +10,7 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 // journalFormatVersion 是事务日志的当前格式版本。
@@ -29,17 +30,33 @@ type transactionJournal struct {
 	PreviousRecord        *catalog.Record
 	Staging               string
 	Record                catalog.Record
+	DataMigration         *dataMigrationJournal
+}
+
+// dataMigrationJournal 记录代码提交与数据代次之间的恢复绑定。
+//
+// 目录字段来自 pluginstorage.PrepareMigration；From/To 版本来自事务两侧的
+// manifest。恢复只根据 current 的完整记录选择 rollback 或 complete，不把
+// 目录重命名描述成跨文件系统和数据存储的崩溃原子事务。
+type dataMigrationJournal struct {
+	PluginID           string `json:"pluginId"`
+	FromSchemaVersion  uint32 `json:"fromSchemaVersion"`
+	ToSchemaVersion    uint32 `json:"toSchemaVersion"`
+	TemporaryDirectory string `json:"temporaryDirectory"`
+	BackupDirectory    string `json:"backupDirectory"`
+	HasSource          bool   `json:"hasSource"`
 }
 
 // journalWire 是日志 JSON 的结构化解码目标；记录保留原始字节以复用
 // catalog.Parse。
 type journalWire struct {
-	FormatVersion         uint32          `json:"formatVersion"`
-	TransactionID         string          `json:"transactionId"`
-	PreviousTransactionID string          `json:"previousTransactionId"`
-	PreviousRecord        *jsontext.Value `json:"previousRecord,omitempty"`
-	Staging               string          `json:"staging"`
-	Record                jsontext.Value  `json:"record"`
+	FormatVersion         uint32                `json:"formatVersion"`
+	TransactionID         string                `json:"transactionId"`
+	PreviousTransactionID string                `json:"previousTransactionId"`
+	PreviousRecord        *jsontext.Value       `json:"previousRecord,omitempty"`
+	Staging               string                `json:"staging"`
+	Record                jsontext.Value        `json:"record"`
+	DataMigration         *dataMigrationJournal `json:"dataMigration,omitempty"`
 }
 
 // resolveJournalSchema 只构建并解析一次事务日志 schema。
@@ -62,7 +79,8 @@ func buildJournalSchema() *jsonschema.Schema {
 			"previousRecord": {Type: "object"},
 			"staging":        journalBoundedString(1, maxStagingLogicalLength),
 			// 记录结构由 catalog.Parse 负责；这里只要求它是对象。
-			"record": {Type: "object"},
+			"record":        {Type: "object"},
+			"dataMigration": dataMigrationJournalSchema(),
 		},
 		Required: []string{
 			"formatVersion",
@@ -70,6 +88,31 @@ func buildJournalSchema() *jsonschema.Schema {
 			"previousTransactionId",
 			"staging",
 			"record",
+		},
+		AdditionalProperties: journalFalseSchema(),
+	}
+}
+
+// dataMigrationJournalSchema 描述迁移日志的固定形状；目录安全性由
+// pluginstorage.RecoverMigration 再次按固定数据根校验。
+func dataMigrationJournalSchema() *jsonschema.Schema {
+	return &jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"pluginId":           journalBoundedString(3, 128),
+			"fromSchemaVersion":  journalUint32Schema(0),
+			"toSchemaVersion":    journalUint32Schema(0),
+			"temporaryDirectory": journalBoundedString(1, 128),
+			"backupDirectory":    journalBoundedString(1, 128),
+			"hasSource":          {Type: "boolean"},
+		},
+		Required: []string{
+			"pluginId",
+			"fromSchemaVersion",
+			"toSchemaVersion",
+			"temporaryDirectory",
+			"backupDirectory",
+			"hasSource",
 		},
 		AdditionalProperties: journalFalseSchema(),
 	}
@@ -143,6 +186,9 @@ func encodeJournal(journal transactionJournal) ([]byte, error) {
 		return nil, fmt.Errorf("%w: record transaction id %q does not match %q",
 			ErrInvalidJournal, journal.Record.TransactionID, journal.TransactionID)
 	}
+	if err := validateDataMigrationJournal(journal); err != nil {
+		return nil, err
+	}
 
 	recordData, err := catalog.Encode(journal.Record)
 	if err != nil {
@@ -170,6 +216,7 @@ func encodeJournal(journal transactionJournal) ([]byte, error) {
 		PreviousRecord:        previousRecordData,
 		Staging:               journal.Staging,
 		Record:                recordData,
+		DataMigration:         journal.DataMigration,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode: %w", ErrInvalidJournal, err)
@@ -263,14 +310,49 @@ func parseJournal(data []byte, expectedID, expectedTx string) (transactionJourna
 		previousRecord = &parsedPrevious
 	}
 
-	return transactionJournal{
+	journal := transactionJournal{
 		FormatVersion:         wire.FormatVersion,
 		TransactionID:         wire.TransactionID,
 		PreviousTransactionID: wire.PreviousTransactionID,
 		PreviousRecord:        previousRecord,
 		Staging:               wire.Staging,
 		Record:                record,
-	}, nil
+		DataMigration:         wire.DataMigration,
+	}
+	if err := validateDataMigrationJournal(journal); err != nil {
+		return transactionJournal{}, err
+	}
+
+	return journal, nil
+}
+
+// validateDataMigrationJournal 确认迁移日志同时绑定更新两侧的清单版本。
+func validateDataMigrationJournal(journal transactionJournal) error {
+	if journal.DataMigration == nil {
+		return nil
+	}
+	if journal.PreviousRecord == nil || journal.PreviousTransactionID == "" {
+		return fmt.Errorf("%w: data migration requires a previous record", ErrInvalidJournal)
+	}
+	migration := journal.DataMigration
+	if migration.PluginID != journal.Record.Manifest.ID ||
+		migration.PluginID != journal.PreviousRecord.Manifest.ID ||
+		migration.FromSchemaVersion != journal.PreviousRecord.Manifest.DataSchemaVersion ||
+		migration.ToSchemaVersion != journal.Record.Manifest.DataSchemaVersion ||
+		migration.FromSchemaVersion >= migration.ToSchemaVersion {
+		return fmt.Errorf("%w: data migration schema versions do not match records", ErrInvalidJournal)
+	}
+	descriptor := pluginstorage.MigrationDescriptor{
+		PluginID:           migration.PluginID,
+		TemporaryDirectory: migration.TemporaryDirectory,
+		BackupDirectory:    migration.BackupDirectory,
+		HasSource:          migration.HasSource,
+	}
+	if err := pluginstorage.ValidateMigrationDescriptor(descriptor); err != nil {
+		return fmt.Errorf("%w: data migration descriptor: %w", ErrInvalidJournal, err)
+	}
+
+	return nil
 }
 
 // transactionIDLength 与 catalog 的事务 ID 长度保持一致。

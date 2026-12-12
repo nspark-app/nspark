@@ -11,6 +11,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 // recoverLocked 先处理已验证事务日志，再加载完整 Catalog。
@@ -145,6 +146,9 @@ func (s *Store) recoverJournal(ctx context.Context, id, tx string, journal trans
 		if err := s.verifyInstalledVersion(journal.Record); err != nil {
 			return fmt.Errorf("%w: plugin %q journal %q: %w", ErrRecovery, id, tx, err)
 		}
+		if err := s.recoverDataMigration(ctx, journal.DataMigration, pluginstorage.MigrationComplete); err != nil {
+			return fmt.Errorf("%w: plugin %q journal %q data completion: %w", ErrRecovery, id, tx, err)
+		}
 		if err := s.removeStaging(journal.Staging); err != nil {
 			return fmt.Errorf("%w: plugin %q journal %q: %w", ErrRecovery, id, tx, err)
 		}
@@ -159,11 +163,11 @@ func (s *Store) recoverJournal(ctx context.Context, id, tx string, journal trans
 
 	case !hasCurrent && journal.PreviousTransactionID == "":
 		// 首次安装尚未发布 current，回滚本事务的新版本与暂存。
-		return s.rollbackJournal(id, tx, journal)
+		return s.rollbackJournal(ctx, id, tx, journal)
 
 	case hasCurrent && journal.PreviousRecord != nil && reflect.DeepEqual(current, *journal.PreviousRecord):
 		// 更新尚未发布 current，回滚本事务的新版本，保留旧引用与旧版本。
-		return s.rollbackJournal(id, tx, journal)
+		return s.rollbackJournal(ctx, id, tx, journal)
 
 	default:
 		got := ""
@@ -177,7 +181,10 @@ func (s *Store) recoverJournal(ctx context.Context, id, tx string, journal trans
 }
 
 // rollbackJournal 删除已验证事务的新版本、暂存与临时文件，最后删除日志。
-func (s *Store) rollbackJournal(id, tx string, journal transactionJournal) error {
+func (s *Store) rollbackJournal(ctx context.Context, id, tx string, journal transactionJournal) error {
+	if err := s.recoverDataMigration(ctx, journal.DataMigration, pluginstorage.MigrationRollback); err != nil {
+		return fmt.Errorf("%w: plugin %q journal %q data rollback: %w", ErrRecovery, id, tx, err)
+	}
 	var cleanupErrs []error
 	if err := s.removeTempFile(id, tx); err != nil {
 		cleanupErrs = append(cleanupErrs, err)
@@ -198,6 +205,21 @@ func (s *Store) rollbackJournal(id, tx string, journal transactionJournal) error
 	}
 
 	return nil
+}
+
+// recoverDataMigration 按 current 判定传入的数据恢复方向；无迁移事务无需操作。
+func (s *Store) recoverDataMigration(ctx context.Context, migration *dataMigrationJournal,
+	action pluginstorage.MigrationRecoveryAction,
+) error {
+	if migration == nil {
+		return nil
+	}
+	return s.storage.RecoverMigration(ctx, pluginstorage.MigrationDescriptor{
+		PluginID:           migration.PluginID,
+		TemporaryDirectory: migration.TemporaryDirectory,
+		BackupDirectory:    migration.BackupDirectory,
+		HasSource:          migration.HasSource,
+	}, action)
 }
 
 // loadCatalog 从 current.json 构建完整内存快照并校验版本树。

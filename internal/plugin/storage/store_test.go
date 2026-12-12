@@ -292,3 +292,175 @@ func TestPluginStorageDataMigrationCancellationKeepsSource(t *testing.T) {
 		t.Fatalf("source after canceled migration = (%q, %v, %v)", got, found, err)
 	}
 }
+
+func TestPluginStorageDataMigrationWithoutSourceCommitsEmptyGeneration(t *testing.T) {
+	registry, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+
+	migration, err := registry.PrepareMigration(t.Context(), "dev.example.empty-migration")
+	if err != nil {
+		t.Fatal(err)
+	}
+	descriptor, err := migration.Descriptor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if descriptor.HasSource {
+		t.Fatal("empty migration unexpectedly reported a source directory")
+	}
+	result, err := migration.Commit(t.Context())
+	if err != nil || !result.Committed {
+		t.Fatalf("Commit() = %+v, %v", result, err)
+	}
+	if err := migration.Close(); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(registry.root.Name(), descriptor.PluginID))
+	if err != nil || !info.IsDir() {
+		t.Fatalf("empty migration destination = %v, %v", info, err)
+	}
+	entries, err := os.ReadDir(filepath.Join(registry.root.Name(), descriptor.PluginID))
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("empty migration contents = %v, %v", entries, err)
+	}
+}
+
+func TestPluginStorageRecoversMigrationRollback(t *testing.T) {
+	root := t.TempDir()
+	registry, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+
+	const id = "dev.example.migration-recovery"
+	plugin, err := registry.Plugin(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := plugin.SetItem(t.Context(), "key", "old"); err != nil {
+		t.Fatal(err)
+	}
+	dataRoot := registry.root.Name()
+	temporary := migrationDirectoryPrefix + strings.Repeat("A", 26)
+	descriptor := MigrationDescriptor{
+		PluginID:           id,
+		TemporaryDirectory: temporary,
+		BackupDirectory:    temporary + "-backup",
+		HasSource:          true,
+	}
+	if err := os.Rename(filepath.Join(dataRoot, id), filepath.Join(dataRoot, descriptor.BackupDirectory)); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataRoot, descriptor.TemporaryDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dataRoot, id), 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := registry.RecoverMigration(t.Context(), descriptor, MigrationRollback); err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "key"); err != nil || !found || got != "old" {
+		t.Fatalf("recovered old data = (%q, %v, %v)", got, found, err)
+	}
+	for _, name := range []string{descriptor.TemporaryDirectory, descriptor.BackupDirectory} {
+		if _, err := os.Stat(filepath.Join(dataRoot, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("recovery kept %q: %v", name, err)
+		}
+	}
+}
+
+func TestPluginStorageRecoversMigrationComplete(t *testing.T) {
+	root := t.TempDir()
+	registry, err := Open(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+
+	const id = "dev.example.migration-complete"
+	dataRoot := registry.root.Name()
+	temporary := migrationDirectoryPrefix + strings.Repeat("B", 26)
+	descriptor := MigrationDescriptor{
+		PluginID:           id,
+		TemporaryDirectory: temporary,
+		BackupDirectory:    temporary + "-backup",
+		HasSource:          true,
+	}
+	if err := os.MkdirAll(filepath.Join(dataRoot, descriptor.BackupDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	oldRoot, err := os.OpenRoot(filepath.Join(dataRoot, descriptor.BackupDirectory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	oldRegistry := newRegistry(oldRoot)
+	oldPlugin, err := oldRegistry.Plugin(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := oldPlugin.SetItem(t.Context(), "key", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if err := oldRegistry.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := os.MkdirAll(filepath.Join(dataRoot, descriptor.TemporaryDirectory), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	temporaryRoot, err := os.OpenRoot(filepath.Join(dataRoot, descriptor.TemporaryDirectory))
+	if err != nil {
+		t.Fatal(err)
+	}
+	temporaryRegistry := newRegistry(temporaryRoot)
+	temporaryPlugin, err := temporaryRegistry.Plugin(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := temporaryPlugin.SetItem(t.Context(), "key", "new"); err != nil {
+		t.Fatal(err)
+	}
+	if err := temporaryRegistry.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := registry.RecoverMigration(t.Context(), descriptor, MigrationComplete); err != nil {
+		t.Fatal(err)
+	}
+	plugin, err := registry.Plugin(id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, found, err := plugin.GetItem(t.Context(), "key"); err != nil || !found || got != "new" {
+		t.Fatalf("recovered new data = (%q, %v, %v)", got, found, err)
+	}
+	for _, name := range []string{descriptor.TemporaryDirectory, descriptor.BackupDirectory} {
+		if _, err := os.Stat(filepath.Join(dataRoot, name)); !errors.Is(err, os.ErrNotExist) {
+			t.Fatalf("completion kept %q: %v", name, err)
+		}
+	}
+}
+
+func TestPluginStorageRejectsInvalidMigrationDescriptor(t *testing.T) {
+	registry, err := Open(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = registry.Close() })
+
+	descriptor := MigrationDescriptor{
+		PluginID:           "dev.example.invalid-migration",
+		TemporaryDirectory: migrationDirectoryPrefix + "../escape",
+		BackupDirectory:    "escape",
+		HasSource:          true,
+	}
+	if err := registry.RecoverMigration(t.Context(), descriptor, MigrationRollback); !errors.Is(err, ErrMigrationRecovery) {
+		t.Fatalf("RecoverMigration() error = %v, want ErrMigrationRecovery", err)
+	}
+}

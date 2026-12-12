@@ -74,6 +74,8 @@ var (
 	ErrUncertainCommit = errors.New("install: commit result is uncertain")
 	// ErrDataMigrationUnavailable 表示更新需要迁移，但迁移执行尚未接入提交事务。
 	ErrDataMigrationUnavailable = errors.New("install: data migration is not available")
+	// ErrUnexpectedDataMigration 表示数据 schema 未升级却传入迁移代次。
+	ErrUnexpectedDataMigration = errors.New("install: unexpected data migration")
 )
 
 // CommitState 描述安装或启用状态提交在发布点前后的确定状态。
@@ -157,7 +159,8 @@ const (
 //
 // Store 持有 os.Root、进程级写入锁和 catalog 快照；修改操作通过 opsLock
 // 串行且等待时可取消，读取快照不等待磁盘 I/O。它不授予权限、不执行插件、
-// 不迁移或删除用户数据，也不提供 OS 级沙箱或断电一致性保证。
+// 默认 Commit 不迁移用户数据；显式的 CommitWithDataMigration 只提交调用方
+// 已准备的数据代次，不执行迁移入口，也不提供 OS 级沙箱或断电一致性保证。
 type Store struct {
 	root     *os.Root
 	rootPath string
@@ -295,9 +298,40 @@ func (s *Store) Prepare(ctx context.Context, filename string, policy Policy) (*P
 // 返回 Committed=true；此后即使清理日志失败也只返回带状态的错误，不删除
 // 当前引用的版本。相同 Prepared 在同一 Store 上重复提交返回原结果。
 func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransactionID string) (CommitResult, error) {
+	return s.commit(ctx, prepared, expectedTransactionID, nil)
+}
+
+// CommitWithDataMigration 将已准备的数据代次纳入安装事务恢复日志。
+//
+// 只有由本 Store 的插件 Registry 创建的 migration 才能提交。校验通过后，
+// migration 所有权转交给本次提交；任一未提交路径会尝试回滚，current 发布
+// 后则先完成数据代次清理，再删除安装日志。调用方仍须先关闭旧运行会话、等待
+// 写入结束并在迁移入口成功后才能调用本方法。校验拒绝时仍由调用方关闭它。
+func (s *Store) CommitWithDataMigration(ctx context.Context, prepared *Prepared,
+	expectedTransactionID string, migration *pluginstorage.DataMigration,
+) (CommitResult, error) {
+	if migration == nil {
+		return CommitResult{}, ErrDataMigrationUnavailable
+	}
+	if s == nil || s.storage == nil || !migration.IsPreparedBy(s.storage) {
+		return CommitResult{}, ErrDataMigrationUnavailable
+	}
+	return s.commit(ctx, prepared, expectedTransactionID, migration)
+}
+
+func (s *Store) commit(ctx context.Context, prepared *Prepared, expectedTransactionID string,
+	migration *pluginstorage.DataMigration,
+) (result CommitResult, retErr error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	migrationFinished := false
+	defer func() {
+		if migration == nil || migrationFinished {
+			return
+		}
+		retErr = errors.Join(retErr, migration.Rollback())
+	}()
 
 	release, err := s.acquire(ctx)
 	if err != nil {
@@ -367,14 +401,37 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 	if hasCurrent && current.Manifest.Version == parsed.Version {
 		return CommitResult{}, fmt.Errorf("%w: %s", ErrVersionExists, parsed.Version)
 	}
+	var migrationLog *dataMigrationJournal
 	if hasCurrent {
 		plan, err := manifest.PlanMigration(current.Manifest, parsed)
 		if err != nil {
 			return CommitResult{}, err
 		}
 		if plan.Required {
-			return CommitResult{}, ErrDataMigrationUnavailable
+			if migration == nil {
+				return CommitResult{}, ErrDataMigrationUnavailable
+			}
+			descriptor, err := migration.Descriptor()
+			if err != nil {
+				return CommitResult{}, err
+			}
+			if descriptor.PluginID != id {
+				return CommitResult{}, errors.Join(ErrDataMigrationUnavailable,
+					fmt.Errorf("migration plugin %q does not match %q", descriptor.PluginID, id))
+			}
+			migrationLog = &dataMigrationJournal{
+				PluginID:           descriptor.PluginID,
+				FromSchemaVersion:  plan.FromVersion,
+				ToSchemaVersion:    plan.ToVersion,
+				TemporaryDirectory: descriptor.TemporaryDirectory,
+				BackupDirectory:    descriptor.BackupDirectory,
+				HasSource:          descriptor.HasSource,
+			}
+		} else if migration != nil {
+			return CommitResult{}, ErrUnexpectedDataMigration
 		}
+	} else if migration != nil {
+		return CommitResult{}, ErrUnexpectedDataMigration
 	}
 	installed, err := s.versionInstalled(id, parsed.Version)
 	if err != nil {
@@ -433,6 +490,7 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 		PreviousRecord:        previousRecord,
 		Staging:               prepared.staging,
 		Record:                record,
+		DataMigration:         migrationLog,
 	}
 	journalData, err := encodeJournal(journal)
 	if err != nil {
@@ -474,7 +532,7 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 			prepared.dir = ""
 			prepared.state = preparedTransferred
 
-			return s.rollbackAfterTransfer(prepared, record, journalLogical,
+			return s.rollbackAfterTransferWithMigration(prepared, record, journalLogical, migration, &migrationFinished,
 				fmt.Errorf("move staged version: %w", err))
 		}
 
@@ -482,22 +540,35 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 	}
 	prepared.dir = ""
 	prepared.state = preparedTransferred
+	rollbackTransfer := func(cause error) (CommitResult, error) {
+		return s.rollbackAfterTransferWithMigration(prepared, record, journalLogical, migration,
+			&migrationFinished, cause)
+	}
+
+	if migration != nil {
+		if err := ctx.Err(); err != nil {
+			return rollbackTransfer(err)
+		}
+		if _, err := migration.Commit(ctx); err != nil {
+			return rollbackTransfer(fmt.Errorf("commit migrated data: %w", err))
+		}
+	}
 
 	if err := ctx.Err(); err != nil {
-		return s.rollbackAfterTransfer(prepared, record, journalLogical, err)
+		return rollbackTransfer(err)
 	}
 
 	// 8. 同目录写入 current 临时文件、Sync、Close，再由平台原语替换。
 	currentData, err := catalog.Encode(record)
 	if err != nil {
-		return s.rollbackAfterTransfer(prepared, record, journalLogical, err)
+		return rollbackTransfer(err)
 	}
 	tempLogical := id + "/" + currentFilename + "." + tx + ".tmp"
 	if err := s.ops.writeFile(s.root, tempLogical, currentData); err != nil {
-		return s.rollbackAfterTransfer(prepared, record, journalLogical, fmt.Errorf("write current temp: %w", err))
+		return rollbackTransfer(fmt.Errorf("write current temp: %w", err))
 	}
 	if err := ctx.Err(); err != nil {
-		return s.rollbackAfterTransfer(prepared, record, journalLogical, err)
+		return rollbackTransfer(err)
 	}
 
 	// 9. 发布 current；这是本轮无数据迁移事务的提交点。
@@ -512,10 +583,11 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 				(hasCurrent && ok && reflect.DeepEqual(observed, current)))
 		switch {
 		case targetObserved:
-			return s.finishCommitted(prepared, record, journalLogical, tempLogical,
+			migrationFinished = true
+			return s.finishCommitted(prepared, record, journalLogical, tempLogical, migration,
 				fmt.Errorf("publish current: %w", replaceErr))
 		case previousObserved:
-			return s.rollbackAfterTransfer(prepared, record, journalLogical,
+			return rollbackTransfer(
 				fmt.Errorf("publish current: %w", replaceErr))
 		default:
 			prepared.dir = ""
@@ -526,6 +598,12 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 			if readErr != nil {
 				cause = errors.Join(cause, fmt.Errorf("observe current: %w", readErr))
 			}
+			if migration != nil {
+				migrationFinished = true
+				if err := migration.ReleaseForRecovery(); err != nil {
+					cause = errors.Join(cause, fmt.Errorf("release migration for recovery: %w", err))
+				}
+			}
 
 			return CommitResult{}, &CommitError{
 				State:     CommitUncertain,
@@ -535,7 +613,8 @@ func (s *Store) Commit(ctx context.Context, prepared *Prepared, expectedTransact
 		}
 	}
 
-	return s.finishCommitted(prepared, record, journalLogical, tempLogical, nil)
+	migrationFinished = true
+	return s.finishCommitted(prepared, record, journalLogical, tempLogical, migration, nil)
 }
 
 // Recover 扫描已验证的事务日志并恢复启动状态。
@@ -816,11 +895,38 @@ func (s *Store) rollbackAfterTransfer(prepared *Prepared, record catalog.Record,
 	return CommitResult{}, &CommitError{State: CommitNotCommitted, Committed: false, Err: cause}
 }
 
+// rollbackAfterTransferWithMigration 恢复数据后才清理代码版本和日志。
+//
+// 数据恢复失败时保留整个事务证据，让启动 Recover 根据 current 决定方向，
+// 避免删掉唯一能关联代码与数据代次的日志。
+func (s *Store) rollbackAfterTransferWithMigration(prepared *Prepared, record catalog.Record,
+	journalLogical string, migration *pluginstorage.DataMigration, migrationFinished *bool, cause error,
+) (CommitResult, error) {
+	if migration != nil {
+		*migrationFinished = true
+		if err := migration.Rollback(); err != nil {
+			prepared.dir = ""
+			prepared.staging = ""
+			prepared.state = preparedUncertain
+			s.markNeedsRecovery()
+
+			return CommitResult{}, &CommitError{
+				State: CommitUncertain,
+				Err:   errors.Join(ErrUncertainCommit, cause, fmt.Errorf("rollback migrated data: %w", err)),
+			}
+		}
+	}
+
+	return s.rollbackAfterTransfer(prepared, record, journalLogical, cause)
+}
+
 // finishCommitted 在提交点到达后更新内存快照并清理本事务日志。
 //
 // 清理失败不改变 Committed=true，也不删除当前引用的版本；Store 进入待恢复
 // 状态，后续写入被拒绝，直到 Recover 成功。
-func (s *Store) finishCommitted(prepared *Prepared, record catalog.Record, journalLogical, tempLogical string, cause error) (CommitResult, error) {
+func (s *Store) finishCommitted(prepared *Prepared, record catalog.Record, journalLogical, tempLogical string,
+	migration *pluginstorage.DataMigration, cause error,
+) (CommitResult, error) {
 	prepared.dir = ""
 	prepared.staging = ""
 	prepared.state = preparedCommitted
@@ -835,6 +941,14 @@ func (s *Store) finishCommitted(prepared *Prepared, record catalog.Record, journ
 	if cause != nil {
 		errs = append(errs, cause)
 	}
+	migrationFinalizeFailed := false
+	if migration != nil {
+		if err := migration.Finalize(); err != nil {
+			s.markNeedsRecovery()
+			migrationFinalizeFailed = true
+			errs = append(errs, fmt.Errorf("finalize migrated data: %w", err))
+		}
+	}
 	if err := s.publishSnapshot(record); err != nil {
 		s.markNeedsRecovery()
 		errs = append(errs, fmt.Errorf("update catalog snapshot: %w", err))
@@ -843,9 +957,11 @@ func (s *Store) finishCommitted(prepared *Prepared, record catalog.Record, journ
 		s.markNeedsRecovery()
 		errs = append(errs, fmt.Errorf("remove current temp: %w", err))
 	}
-	if err := s.ops.remove(s.root, journalLogical); err != nil {
-		s.markNeedsRecovery()
-		errs = append(errs, fmt.Errorf("remove journal: %w", err))
+	if !migrationFinalizeFailed {
+		if err := s.ops.remove(s.root, journalLogical); err != nil {
+			s.markNeedsRecovery()
+			errs = append(errs, fmt.Errorf("remove journal: %w", err))
+		}
 	}
 	if len(errs) > 0 {
 		commitErr := &CommitError{State: CommitPublished, Committed: true, Err: errors.Join(errs...)}

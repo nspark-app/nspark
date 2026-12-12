@@ -14,15 +14,20 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
 const windowPluginSource = `import { mount, signal, Text, View, host } from "nsgo";
 export function Child(props) {
   const entry = signal("ready");
+  const storage = signal("waiting");
   host.on("plugin.entry.update", value => entry.set(JSON.stringify(value)));
+  host.call("plugin.storage.setItem", {version: 1, key: "subwindow", value: "written"})
+    .then(() => storage.set("written"), error => storage.set("error:" + error.code));
   return <View>
     <Text testID="plugin-child-window">{props.label}</Text>
     <Text testID="plugin-child-entry-update">{entry}</Text>
+    <Text testID="plugin-child-storage">{storage()}</Text>
   </View>;
 }
 const output = signal("waiting");
@@ -50,11 +55,13 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 	}
 	code := compileSessionSource(t, windowPluginSource)
 	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
-		record.Manifest.Capabilities = []string{capability.WindowCreateManage}
+		record.Manifest.Capabilities = []string{capability.Storage, capability.WindowCreateManage}
 		record.Manifest.Singleton = true
+		record.Manifest.Entries = []manifest.Entry{{Code: "clock", Title: "Clock"}}
 	})
 	options := sessionOptions()
 	options.EntryCode = "clock"
+	options.Storage = store
 	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
 	if err != nil {
 		t.Fatal(err)
@@ -98,6 +105,19 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 	child.WaitFor("id:plugin-child-window", 5*time.Second)
 	if got := child.Find("id:plugin-child-window").Text; got != "子窗口内容" {
 		t.Fatalf("child window text = %q", got)
+	}
+	child.WaitUntil(5*time.Second, func() bool {
+		return child.Find("id:plugin-child-storage").Text != "waiting"
+	})
+	if got := child.Find("id:plugin-child-storage").Text; got != "written" {
+		t.Fatalf("subwindow storage result = %q", got)
+	}
+	pluginData, err := store.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if value, found, err := pluginData.GetItem(t.Context(), "subwindow"); err != nil || !found || value != "written" {
+		t.Fatalf("subwindow storage value = (%q, %v, %v)", value, found, err)
 	}
 	if got := child.Find("id:plugin-child-entry-update").Text; got != "ready" {
 		t.Fatalf("child entry update initial state = %q", got)

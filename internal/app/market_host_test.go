@@ -274,6 +274,73 @@ func TestMarketRefreshPreservesThirdPartyCacheOnDiscoveryFailure(t *testing.T) {
 	}
 }
 
+func TestMarketRefreshDiscoversThirdPartyWhenOfficialCatalogFails(t *testing.T) {
+	metadata := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件","releaseAsset":"community.nspp"}`
+	var catalogRequests atomic.Int32
+	var discoveryRequests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		switch request.URL.Path {
+		case "/catalog.json":
+			catalogRequests.Add(1)
+			http.Error(writer, "catalog unavailable", http.StatusServiceUnavailable)
+		case "/search":
+			discoveryRequests.Add(1)
+			writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+		case "/community/example/HEAD/README.md":
+			fmt.Fprintf(writer, "```nspark-plugin\n%s\n```\n", metadata)
+		case "/repos/community/example/releases":
+			writer.Write([]byte(`[{"tag_name":"v1.0.0","published_at":"2026-12-10T00:00:00Z","assets":[{"name":"community.nspp"}]}]`))
+		default:
+			http.NotFound(writer, request)
+		}
+	}))
+	defer server.Close()
+
+	var session *marketSession
+	var setupErr error
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		catalog, err := market.ParseCatalog([]byte(marketTestCatalog))
+		if err != nil {
+			setupErr = err
+			return
+		}
+		cache := &market.Cache{Path: filepath.Join(cx.CacheDir(), "market", "catalog.json")}
+		setupErr = cache.Save(market.Snapshot{
+			Catalog: catalog, Source: market.SourceOfficial, FetchedAt: "2026-12-09T00:00:00Z",
+		})
+		if setupErr != nil {
+			return
+		}
+		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", "",
+			func(string, string, string) error { return nil }, core.NewSignal(cx, ""))
+		session.client.ThirdPartySearchURL = server.URL + "/search"
+		session.client.ThirdPartyRawBaseURL = server.URL
+		session.client.GitHubAPIBaseURL = server.URL
+	}, testDesktopEnvironment())
+	if setupErr != nil {
+		t.Fatal(setupErr)
+	}
+
+	app.Post(session.refresh)
+	app.WaitUntil(3*time.Second, func() bool {
+		var state settingsview.MarketState
+		app.Post(func() { state = session.state.Get().Clone() })
+		app.Settle()
+		return !state.ThirdPartyLoading && len(state.Entries) == 2
+	})
+
+	var state settingsview.MarketState
+	app.Post(func() { state = session.state.Get().Clone() })
+	app.Settle()
+	if catalogRequests.Load() == 0 || discoveryRequests.Load() == 0 {
+		t.Fatalf("两路目录请求没有独立执行：official=%d third-party=%d", catalogRequests.Load(), discoveryRequests.Load())
+	}
+	if state.Error != marketMessageOfflineCached || state.ThirdPartyError != "" ||
+		state.Entries[0].ID != "dev.example.nspark-playground" || state.Entries[1].ID != "dev.community.example" {
+		t.Fatalf("官方目录失败后社区结果状态错误：%+v", state)
+	}
+}
+
 // TestMarketSnapshotState 覆盖缓存与错误文案映射。
 func TestMarketSnapshotState(t *testing.T) {
 	for _, tc := range []struct {

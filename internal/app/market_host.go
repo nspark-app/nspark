@@ -163,15 +163,17 @@ func (session *marketSession) refresh() {
 		state.ThirdPartyError = ""
 	})
 	go func() {
-		official, refreshErr := session.client.Refresh(session.ctx)
-		var thirdParty market.Snapshot
-		var discoveryErr error
-		if refreshErr == nil {
-			thirdParty, discoveryErr = session.client.DiscoverThirdParty(session.ctx)
-		} else if session.thirdPartyCache != nil {
-			discoveryErr = refreshErr
-			thirdParty, _ = session.thirdPartyCache.Load()
-		}
+		var (
+			official     market.Snapshot
+			refreshErr   error
+			thirdParty   market.Snapshot
+			discoveryErr error
+		)
+		var requests sync.WaitGroup
+		requests.Go(func() { official, refreshErr = session.client.Refresh(session.ctx) })
+		requests.Go(func() { thirdParty, discoveryErr = session.client.DiscoverThirdParty(session.ctx) })
+		requests.Wait()
+
 		snapshot := official
 		thirdPartyFetchedAt := ""
 		thirdPartyCached := false

@@ -21,7 +21,12 @@ const (
 	// backupVersion 是备份明文结构版本。
 	backupVersion uint32 = 1
 	// backupMinPassphrase 是最短口令长度，限制纯空格等弱输入。
-	backupMinPassphrase = 8
+	backupMinPassphrase      = 8
+	backupMaxPassphraseBytes = 1024
+	backupMaxFileBytes       = 1 << 20
+	backupMaxPlaintextBytes  = 64 << 10
+	backupMaxCiphertextBytes = backupMaxPlaintextBytes + 16
+	backupBase64Pattern      = `^[A-Za-z0-9+/]+={0,2}$`
 	// Argon2id 参数：64 MiB 内存、3 轮、4 线程，32 字节密钥。
 	// 参数写入文件头，后续调整仍可解密旧备份。
 	backupArgonTime    uint32 = 3
@@ -30,10 +35,6 @@ const (
 	backupSaltBytes           = 16
 	backupNonceBytes          = 12
 	backupKeyBytes            = 32
-	// 解密时接受的最大参数，避免恶意文件要求过高内存。
-	backupArgonMaxTime    = 10
-	backupArgonMaxMemory  = 128 * 1024
-	backupArgonMaxThreads = 16
 	// backupValueMaxRunes 限制单个设置值的长度。
 	backupValueMaxRunes = 1024
 )
@@ -47,6 +48,8 @@ var (
 	ErrBackupValue = errors.New("settings: invalid backup value")
 	// ErrBackupPassphraseRequired 表示口令为空或过短。
 	ErrBackupPassphraseRequired = errors.New("settings: backup passphrase is too short")
+	// ErrBackupPassphraseTooLong 表示口令超出当前导入界限。
+	ErrBackupPassphraseTooLong = errors.New("settings: backup passphrase is too long")
 )
 
 // backupKeys 是允许导出与恢复的设置键；不包含秘密、令牌或插件数据。
@@ -102,17 +105,27 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	if err := storage.Err(); err != nil {
 		return nil, fmt.Errorf("settings: read settings: %w", err)
 	}
+	values, err := validateBackupValues(values)
+	if err != nil {
+		return nil, err
+	}
 
 	plain, err := json.Marshal(backupPayload{Format: backupFormat, Version: backupVersion, Values: values})
 	if err != nil {
 		return nil, fmt.Errorf("settings: encode backup: %w", err)
 	}
+	if len(plain) > backupMaxPlaintextBytes {
+		clear(plain)
+		return nil, ErrBackupFormat
+	}
+	defer clear(plain)
 
 	salt := make([]byte, backupSaltBytes)
 	if _, err := rand.Read(salt); err != nil {
 		return nil, fmt.Errorf("settings: backup salt: %w", err)
 	}
 	key := deriveBackupKey(passphrase, salt, backupArgonTime, backupArgonMemory, backupArgonThreads)
+	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return nil, fmt.Errorf("settings: backup cipher: %w", err)
@@ -137,6 +150,9 @@ func EncryptSettingsBackup(cx *core.Scope, passphrase string) ([]byte, error) {
 	if err != nil {
 		return nil, fmt.Errorf("settings: encode envelope: %w", err)
 	}
+	if len(data) > backupMaxFileBytes {
+		return nil, ErrBackupFormat
+	}
 
 	return data, nil
 }
@@ -153,33 +169,25 @@ func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error
 		return err
 	}
 
-	var envelope backupEnvelope
-	if err := json.Unmarshal(data, &envelope, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %w", ErrBackupFormat, err)
-	}
-	if envelope.Format != backupFormat || envelope.Version != backupVersion ||
-		envelope.Cipher != "aes-256-gcm" || envelope.KDF != "argon2id" {
-		return fmt.Errorf("%w: unsupported backup header", ErrBackupFormat)
-	}
-	if envelope.Time == 0 || envelope.Time > backupArgonMaxTime ||
-		envelope.Memory < 8*1024 || envelope.Memory > backupArgonMaxMemory ||
-		envelope.Threads == 0 || envelope.Threads > backupArgonMaxThreads {
-		return fmt.Errorf("%w: unsupported kdf parameters", ErrBackupFormat)
+	envelope, err := decodeBackupEnvelope(data)
+	if err != nil {
+		return err
 	}
 	salt, err := base64.StdEncoding.DecodeString(envelope.Salt)
 	if err != nil || len(salt) != backupSaltBytes {
-		return fmt.Errorf("%w: invalid salt", ErrBackupFormat)
+		return ErrBackupFormat
 	}
 	nonce, err := base64.StdEncoding.DecodeString(envelope.Nonce)
 	if err != nil || len(nonce) != backupNonceBytes {
-		return fmt.Errorf("%w: invalid nonce", ErrBackupFormat)
+		return ErrBackupFormat
 	}
-	ciphertext, err := base64.StdEncoding.DecodeString(envelope.Ciphertext)
+	ciphertext, err := base64.StdEncoding.Strict().DecodeString(envelope.Ciphertext)
 	if err != nil {
-		return fmt.Errorf("%w: invalid ciphertext", ErrBackupFormat)
+		return ErrBackupFormat
 	}
 
 	key := deriveBackupKey(passphrase, salt, envelope.Time, envelope.Memory, envelope.Threads)
+	defer clear(key)
 	block, err := aes.NewCipher(key)
 	if err != nil {
 		return fmt.Errorf("settings: backup cipher: %w", err)
@@ -192,13 +200,22 @@ func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error
 	if err != nil {
 		return ErrBackupPassphrase
 	}
+	defer clear(plain)
 
+	var raw any
+	if err := json.Unmarshal(plain, &raw); err != nil {
+		return ErrBackupFormat
+	}
+	payloadSchema, err := resolveBackupPayloadSchema()
+	if err != nil || payloadSchema.Validate(raw) != nil {
+		return ErrBackupFormat
+	}
 	var payload backupPayload
 	if err := json.Unmarshal(plain, &payload, json.RejectUnknownMembers(true)); err != nil {
-		return fmt.Errorf("%w: %w", ErrBackupFormat, err)
+		return ErrBackupFormat
 	}
 	if payload.Format != backupFormat || payload.Version != backupVersion {
-		return fmt.Errorf("%w: unsupported payload", ErrBackupFormat)
+		return ErrBackupFormat
 	}
 	validated, err := validateBackupValues(payload.Values)
 	if err != nil {
@@ -218,15 +235,44 @@ func DecryptSettingsBackup(cx *core.Scope, passphrase string, data []byte) error
 	return errors.Join(errs...)
 }
 
+func decodeBackupEnvelope(data []byte) (backupEnvelope, error) {
+	if len(data) == 0 || len(data) > backupMaxFileBytes {
+		return backupEnvelope{}, ErrBackupFormat
+	}
+	var raw any
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return backupEnvelope{}, ErrBackupFormat
+	}
+	schema, err := resolveBackupEnvelopeSchema()
+	if err != nil || schema.Validate(raw) != nil {
+		return backupEnvelope{}, ErrBackupFormat
+	}
+	var envelope backupEnvelope
+	if err := json.Unmarshal(data, &envelope, json.RejectUnknownMembers(true)); err != nil {
+		return backupEnvelope{}, ErrBackupFormat
+	}
+	salt, saltErr := base64.StdEncoding.Strict().DecodeString(envelope.Salt)
+	nonce, nonceErr := base64.StdEncoding.Strict().DecodeString(envelope.Nonce)
+	ciphertext, ciphertextErr := base64.StdEncoding.Strict().DecodeString(envelope.Ciphertext)
+	if saltErr != nil || len(salt) != backupSaltBytes || nonceErr != nil || len(nonce) != backupNonceBytes ||
+		ciphertextErr != nil || len(ciphertext) < 16 || len(ciphertext) > backupMaxCiphertextBytes {
+		return backupEnvelope{}, ErrBackupFormat
+	}
+	return envelope, nil
+}
+
 // validateBackupPassphrase 拒绝空、过短或纯空白口令。
 func validateBackupPassphrase(passphrase string) error {
+	if len(passphrase) > backupMaxPassphraseBytes {
+		return ErrBackupPassphraseTooLong
+	}
 	if utf8.RuneCountInString(strings.TrimSpace(passphrase)) < backupMinPassphrase {
 		return ErrBackupPassphraseRequired
 	}
 	return nil
 }
 
-// deriveBackupKey 用 Argon2id 派生 AES-256 密钥；参数来自文件头并已校验上限。
+// deriveBackupKey 用 Argon2id 派生 AES-256 密钥；参数必须来自当前允许的固定配置。
 func deriveBackupKey(passphrase string, salt []byte, time uint32, memory uint32, threads uint8) []byte {
 	return argon2.IDKey([]byte(passphrase), salt, time, memory, threads, backupKeyBytes)
 }

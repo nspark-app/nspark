@@ -214,6 +214,8 @@ func backupErrorMessage(err error) string {
 		return "备份口令错误，未修改任何设置"
 	case errors.Is(err, ErrBackupPassphraseRequired):
 		return "口令至少需要 8 个字符"
+	case errors.Is(err, ErrBackupPassphraseTooLong):
+		return "口令过长，无法处理此备份"
 	case errors.Is(err, ErrBackupFormat), errors.Is(err, ErrBackupValue):
 		return "备份文件无效或版本不兼容"
 	default:

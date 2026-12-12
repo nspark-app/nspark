@@ -41,6 +41,9 @@ func (harness *diagnosticsHarness) open() {
 }
 
 func TestDiagnosticsPreviewDefaultsToMinimalFields(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("保存框 hook 仅在无头模式运行")
+	}
 	record := detailTestRecord(test, true)
 	harness := startDiagnosticsTest(test, Options{
 		About: AboutOptions{Version: func() string { return "9.9.9" },
@@ -68,6 +71,9 @@ func TestDiagnosticsPreviewDefaultsToMinimalFields(test *testing.T) {
 }
 
 func TestDiagnosticsPreviewCancellationNeverSaves(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("多实例夹具仅在无头模式运行；原生取消路径由 TestNativeDiagnosticsPreviewInteraction 覆盖")
+	}
 	for _, action := range []string{"button", "escape", "backdrop", "default enter"} {
 		test.Run(action, func(test *testing.T) {
 			harness := startDiagnosticsTest(test, Options{})
@@ -99,6 +105,9 @@ func TestDiagnosticsPreviewCancellationNeverSaves(test *testing.T) {
 }
 
 func TestDiagnosticsSnapshotSurvivesStateAndThemeChanges(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("保存框 hook 仅在无头模式运行")
+	}
 	record := detailTestRecord(test, true)
 	version, failure := "9.9.9", "首次失败。(NSP-PLUGIN-001)"
 	harness := startDiagnosticsTest(test, Options{
@@ -155,7 +164,30 @@ func TestDiagnosticsLeavingAboutClearsPreview(test *testing.T) {
 	}
 }
 
+func TestDiagnosticsFieldIndicatorsMatchSelection(test *testing.T) {
+	harness := startDiagnosticsTest(test, Options{})
+	harness.open()
+	for _, field := range []string{"plugins", "errors"} {
+		selector := "id:app-settings-diagnostics-" + field
+		if harness.surface.Exists(selector + "-mark") {
+			test.Fatalf("未勾选的 %s 显示标记", field)
+		}
+		harness.surface.Press(selector)
+		if mark := harness.surface.Find(selector + "-mark").Text; mark != "✓" {
+			test.Fatalf("勾选的 %s 没有显示标记", field)
+		}
+		harness.surface.Press(selector)
+		if harness.surface.Exists(selector + "-mark") {
+			test.Fatalf("取消勾选后 %s 仍显示标记", field)
+		}
+	}
+	harness.surface.Press("id:app-settings-diagnostics-cancel")
+}
+
 func TestDiagnosticsExportExcludesPrivateFields(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("保存框 hook 仅在无头模式运行")
+	}
 	record := detailTestRecord(test, true)
 	record.Directory = "private-install-directory"
 	record.Source.Name = `C:\private-user\plugin.nspp`
@@ -181,6 +213,9 @@ func TestDiagnosticsExportExcludesPrivateFields(test *testing.T) {
 }
 
 func TestDiagnosticsSaveFailureCanRetryWithoutExposingPath(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("保存框 hook 仅在无头模式运行")
+	}
 	harness := startDiagnosticsTest(test, Options{})
 	directory := test.TempDir()
 	harness.app.SaveFile = func(nsgotest.FileSave) string {

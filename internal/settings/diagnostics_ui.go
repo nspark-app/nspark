@@ -98,20 +98,8 @@ func (dialog *diagnosticsUI) dialog(colors settingsTheme) core.Node {
 			core.Text{Content: "预览诊断信息", Style: core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold}},
 			core.Text{Content: "默认只导出版本、平台与更新状态。可选择额外信息，核对下方完整内容后保存。",
 				Style: core.Style{Color: colors.subtle, FontSize: 12}},
-			base.Checkbox{
-				TestID: "app-settings-diagnostics-plugins", Label: "包含已安装插件信息",
-				Checked: dialog.includePlugins.Get, OnChange: dialog.includePlugins.Set,
-				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-				Indicator: core.Text{Content: "✓", Style: core.Style{Color: colors.text, FontSize: 12}},
-				Children:  []core.Node{core.Text{Content: "包含已安装插件信息", Style: core.Style{Color: colors.text, FontSize: 13}}},
-			},
-			base.Checkbox{
-				TestID: "app-settings-diagnostics-errors", Label: "包含最近插件错误",
-				Checked: dialog.includeFailure.Get, OnChange: dialog.includeFailure.Set,
-				Style:     core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8},
-				Indicator: core.Text{Content: "✓", Style: core.Style{Color: colors.text, FontSize: 12}},
-				Children:  []core.Node{core.Text{Content: "包含最近插件错误", Style: core.Style{Color: colors.text, FontSize: 13}}},
-			},
+			diagnosticFieldCheckbox("app-settings-diagnostics-plugins", "包含已安装插件信息", dialog.includePlugins, colors),
+			diagnosticFieldCheckbox("app-settings-diagnostics-errors", "包含最近插件错误", dialog.includeFailure, colors),
 			core.Scroll{
 				TestID: "app-settings-diagnostics-scroll",
 				Style: core.Style{Width: core.Pct(100), Height: core.Pt(180), MinHeight: core.Pt(0), FlexShrink: core.Shrink(1),
@@ -134,5 +122,26 @@ func (dialog *diagnosticsUI) dialog(colors settingsTheme) core.Node {
 				},
 			}},
 		},
+	}
+}
+
+// diagnosticFieldCheckbox 显式驱动标记内容；base.Checkbox 不会自动隐藏未选中的 Indicator。
+func diagnosticFieldCheckbox(testID, label string, selected *core.Signal[bool], colors settingsTheme) core.Node {
+	return base.Checkbox{
+		TestID: testID, Label: label, Checked: selected.Get, OnChange: selected.Set,
+		Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8,
+			FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
+		IndicatorStyle: core.Style{
+			Width: core.Pt(16), Height: core.Pt(16), FlexShrink: core.NoShrink,
+			AlignItems: core.AlignCenter, JustifyContent: core.JustifyCenter,
+			Background: colors.control, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 3,
+		},
+		Indicator: core.Text{TestID: testID + "-mark", ContentFunc: func() string {
+			if selected.Get() {
+				return "✓"
+			}
+			return ""
+		}, Style: core.Style{Color: colors.text, FontSize: 12}},
+		Children: []core.Node{core.Text{Content: label, Style: core.Style{Color: colors.text, FontSize: 13}}},
 	}
 }

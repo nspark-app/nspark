@@ -48,6 +48,10 @@ NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单
 
 2026-12-08 的隔离正式应用验收使用独立应用标识，通过设置页开启后系统 Run 项出现对应的 `NSpark.exe --nsgo-launched-at-login`，界面显示“登录系统后将自动启动 NSpark”；再次关闭后 Run 项与 `StartupApproved` 条目均删除，界面恢复“登录系统时不会自动启动 NSpark”。两张截图已目视核对；未使用正式应用标识，未验证登录后实际自启与“启动应用”策略禁用场景。
 
+## 诊断导出
+
+关于页导出诊断时先预览完整快照，默认只包含宿主版本、平台和更新状态；插件公开信息与最近固定错误文案需主动勾选。取消或离开关于页会清空选择，主题或后台状态变化不会替换正在预览的快照。已验证 Windows 原生焦点、键盘/指针选择、浅深色显示和取消路径；系统保存框与真实磁盘保存的原生验收仍未完成。
+
 ## 本地加密设置备份
 
 设置页可将主应用允许的偏好导出为本地口令加密文件。当前格式固定为 Argon2id（64 MiB、3 轮、4 lanes）与 AES-256-GCM；导入只接受本版本生成的 KDF 参数、最多 1 MiB 文件和最多 1024 字节口令，避免由未认证文件头选择高资源消耗参数。导入先通过 JSON Schema、严格 Base64 和 AEAD 校验，再校验完整设置白名单；错误口令或无效备份不会写设置。备份不包含插件数据或密钥，不会上传，也不能替代尚未完成的多设备端到端同步协议。
@@ -254,13 +258,14 @@ nsgo test -target windows ./internal/settings
 
 官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。`TestNativePluginRunnerRecoversAcrossRealHide` 用真实原生窗口的隐藏与显示验证恢复期内保留同一会话、期限届满后关闭；NSGo 测试时钟需显式推进，不等同于真实系统前台切换、墙钟时长或多显示器验收。
 
-真实 TSX 插件 UI 的原生用例需合并 `integration` 标签运行；测试执行文件内自制的插件入口，不读取或运行真实用户包：
+真实 TSX 插件 UI 与诊断预览的原生用例需合并 `integration` 标签运行；TSX 测试执行文件内自制的插件入口，不读取或运行真实用户包：
 
 ```powershell
 $previousGoFlags = $env:GOFLAGS
 try {
     $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
     nsgo test -target windows -run 'TestPluginRunnerRunsInstalledUIBundle|TestPluginRunnerUIStateSurvivesNativeHideRestore' ./internal/app
+    nsgo test -target windows -run '^TestNativeDiagnosticsPreviewInteraction$' ./internal/settings
 } finally {
     $env:GOFLAGS = $previousGoFlags
 }

@@ -60,6 +60,9 @@ func TestAboutWithoutUpdateSourceIsHonest(t *testing.T) {
 // TestAboutDiagnosticsExport 验证诊断导出包含版本与插件公开元数据，
 // 且不包含搜索词、插件输入或用户路径。
 func TestAboutDiagnosticsExport(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("保存框 hook 仅在无头模式运行")
+	}
 	record := detailTestRecord(t, true)
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		openSettingsTestContent(t, cx, Content(cx, Options{
@@ -114,6 +117,9 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 
 // TestAboutDiagnosticsDefaultsToNoSave 验证用户取消保存时不显示成功状态。
 func TestAboutDiagnosticsDefaultsToNoSave(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("保存框 hook 仅在无头模式运行")
+	}
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		openSettingsTestContent(t, cx, Content(cx, Options{
 			Section: core.NewSignal(cx, SectionAbout),

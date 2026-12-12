@@ -89,9 +89,11 @@ type MergeResult struct {
 	AutoMerged Snapshot
 	Conflicts  []Conflict
 
-	base   Snapshot
-	local  Snapshot
-	remote Snapshot
+	base       Snapshot
+	local      Snapshot
+	remote     Snapshot
+	autoMerged Snapshot
+	conflicts  []Conflict
 }
 
 // Merge 比较共同基线、本地快照和远端快照，返回自动合并结果及待用户处理的冲突。
@@ -128,6 +130,8 @@ func Merge(base, local, remote Snapshot) (MergeResult, error) {
 		}
 		result.Conflicts = append(result.Conflicts, conflicts...)
 	}
+	result.autoMerged = result.AutoMerged.Clone()
+	result.conflicts = cloneConflicts(result.Conflicts)
 
 	return result, nil
 }
@@ -135,8 +139,8 @@ func Merge(base, local, remote Snapshot) (MergeResult, error) {
 // Resolve 应用每条冲突的用户选择，生成可作为新基线候选的完整快照。
 // 选择表必须覆盖全部冲突且不能包含未知键；没有冲突时可传 nil。
 func (result MergeResult) Resolve(choices map[ConflictKey]ResolutionChoice) (Snapshot, error) {
-	conflicts := make(map[ConflictKey]struct{}, len(result.Conflicts))
-	for _, conflict := range result.Conflicts {
+	conflicts := make(map[ConflictKey]struct{}, len(result.conflicts))
+	for _, conflict := range result.conflicts {
 		conflicts[conflict.Key] = struct{}{}
 	}
 	for key := range choices {
@@ -144,14 +148,14 @@ func (result MergeResult) Resolve(choices map[ConflictKey]ResolutionChoice) (Sna
 			return nil, fmt.Errorf("%w: %q", ErrUnknownConflict, key.RecordID)
 		}
 	}
-	for _, conflict := range result.Conflicts {
+	for _, conflict := range result.conflicts {
 		if _, ok := choices[conflict.Key]; !ok {
 			return nil, fmt.Errorf("%w: %q", ErrUnresolvedConflict, conflict.Key.RecordID)
 		}
 	}
 
-	resolved := result.AutoMerged.Clone()
-	for _, conflict := range result.Conflicts {
+	resolved := result.autoMerged.Clone()
+	for _, conflict := range result.conflicts {
 		choice := choices[conflict.Key]
 		if choice != ChoiceBase && choice != ChoiceLocal && choice != ChoiceRemote {
 			return nil, fmt.Errorf("%w: %d", ErrInvalidChoice, choice)
@@ -196,6 +200,17 @@ func (record Record) Clone() Record {
 	cloned.Fields = make(map[string]jsontext.Value, len(record.Fields))
 	for name, value := range record.Fields {
 		cloned.Fields[name] = value.Clone()
+	}
+	return cloned
+}
+
+func cloneConflicts(conflicts []Conflict) []Conflict {
+	cloned := make([]Conflict, len(conflicts))
+	for index, conflict := range conflicts {
+		conflict.Base.Value = conflict.Base.Value.Clone()
+		conflict.Local.Value = conflict.Local.Value.Clone()
+		conflict.Remote.Value = conflict.Remote.Value.Clone()
+		cloned[index] = conflict
 	}
 	return cloned
 }

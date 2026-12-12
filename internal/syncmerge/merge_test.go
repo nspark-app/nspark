@@ -54,6 +54,31 @@ func TestMergeConflictingFieldRequiresResolution(t *testing.T) {
 	}
 }
 
+func TestResolveIgnoresMutatedPublicPreview(t *testing.T) {
+	base := snapshot(record("settings", map[string]string{"theme": `"system"`}, false))
+	local := snapshot(record("settings", map[string]string{"theme": `"dark"`}, false))
+	remote := snapshot(record("settings", map[string]string{"theme": `"light"`}, false))
+
+	result, err := Merge(base, local, remote)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := ConflictKey{RecordID: "settings", Field: "theme"}
+	result.Conflicts = nil
+	result.AutoMerged["settings"].Fields["theme"] = jsontext.Value(`"modified preview"`)
+	if _, err := result.Resolve(nil); !errors.Is(err, ErrUnresolvedConflict) {
+		t.Fatalf("Resolve(nil) after public result mutation = %v, want ErrUnresolvedConflict", err)
+	}
+
+	resolved, err := result.Resolve(map[ConflictKey]ResolutionChoice{key: ChoiceRemote})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := string(resolved["settings"].Fields["theme"]); got != `"light"` {
+		t.Fatalf("resolved field = %s, want original remote value", got)
+	}
+}
+
 func TestMergeDeletionConflictAndChoice(t *testing.T) {
 	base := snapshot(record("settings", map[string]string{"theme": `"system"`}, false))
 	local := snapshot(record("settings", map[string]string{}, false))

@@ -36,13 +36,15 @@ type propertyKey struct {
 	pid      uint32
 }
 
-// propVariant 只需要 VT_LPWSTR 分支；64 位目标上联合体占 8 字节。
+// propVariant 只使用 VT_LPWSTR，但仍需保留完整 PROPVARIANT 联合体空间：
+// 32 位结构共 16 字节，64 位共 24 字节。指针字段让 GC 能追踪 UTF-16 缓冲区。
 type propVariant struct {
 	vt        uint16
 	reserved1 uint16
 	reserved2 uint16
 	reserved3 uint16
-	value     uintptr
+	value     unsafe.Pointer
+	_         uintptr
 }
 
 const (
@@ -85,6 +87,7 @@ func SetWindowAppUserModelID(hwnd uintptr, appID string) error {
 	if err != nil {
 		return fmt.Errorf("windows: encode AppUserModelID: %w", err)
 	}
+	defer runtime.KeepAlive(wide)
 
 	var store unsafe.Pointer
 	hr, _, _ := procSHGetPropertyStoreForWindow.Call(
@@ -97,7 +100,7 @@ func SetWindowAppUserModelID(hwnd uintptr, appID string) error {
 	}
 	defer comCall(store, vtableRelease)
 
-	value := propVariant{vt: vtLPWStr, value: uintptr(unsafe.Pointer(&wide[0]))}
+	value := propVariant{vt: vtLPWStr, value: unsafe.Pointer(&wide[0])}
 	if hr := comCall(store, vtableSetValue,
 		uintptr(unsafe.Pointer(&pkeyAppUserModelID)),
 		uintptr(unsafe.Pointer(&value)),
@@ -107,15 +110,15 @@ func SetWindowAppUserModelID(hwnd uintptr, appID string) error {
 	if hr := comCall(store, vtableCommit); hr != 0 {
 		return fmt.Errorf("windows: IPropertyStore.Commit failed: HRESULT 0x%08X", uint32(hr))
 	}
-	runtime.KeepAlive(wide)
 	return nil
 }
 
 // comCall 调用 COM 对象的指定 vtable 槽位，参数以 uintptr 传递。
 func comCall(object unsafe.Pointer, index int, args ...uintptr) uintptr {
-	vtable := *(*[32]uintptr)(*(*unsafe.Pointer)(object))
+	vtable := *(*unsafe.Pointer)(object)
+	method := *(*uintptr)(unsafe.Add(vtable, uintptr(index)*unsafe.Sizeof(uintptr(0))))
 	call := append([]uintptr{uintptr(object)}, args...)
-	hr, _, _ := syscall.SyscallN(vtable[index], call...)
+	hr, _, _ := syscall.SyscallN(method, call...)
 
 	return hr
 }

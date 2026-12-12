@@ -7,8 +7,23 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"runtime"
 	"testing"
+	"unsafe"
 )
+
+func TestPropVariantMatchesWindowsABI(test *testing.T) {
+	wantSize := uintptr(24)
+	if runtime.GOARCH == "386" {
+		wantSize = 16
+	}
+	if size := unsafe.Sizeof(propVariant{}); size != wantSize {
+		test.Fatalf("PROPVARIANT size = %d, want %d", size, wantSize)
+	}
+	if offset := unsafe.Offsetof(propVariant{}.value); offset != 8 {
+		test.Fatalf("PROPVARIANT union offset = %d, want 8", offset)
+	}
+}
 
 // TestSetWindowAppUserModelIDRejectsInvalidInput 验证空句柄与空 ID 不会调用系统 API。
 func TestSetWindowAppUserModelIDRejectsInvalidInput(t *testing.T) {

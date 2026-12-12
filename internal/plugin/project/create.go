@@ -75,6 +75,8 @@ jobs:
         run: nspark-dev pack -output dist/plugin.nspp .
       - name: Check package
         run: nspark-dev check -host-api 1 -nsgo 0.5.0 dist/plugin.nspp
+      - name: Test installation
+        run: nspark-dev test-install -host-api 1 -nsgo 0.5.0 dist/plugin.nspp
       - name: Publish release asset
         uses: softprops/action-gh-release@v2
         with:
@@ -138,7 +140,8 @@ mainPush: true 时参与动态搜索：
 nspark-dev check 与 test-install 默认不声明任何能力；清单新增能力后，需要为
 每项重复传递 -capability <名称>，例如 -capability network，否则校验会按主机
 不支持该能力拒绝。例如，声明 filesystem.read 与 filesystem.write 时，校验需
-重复传入对应的 -capability 参数。CI 工作流中的 check 步骤也要同步补充这些参数。
+重复传入对应的 -capability 参数。CI 工作流中的 check 与 test-install 步骤也要
+同步补充这些参数。
 
 ## 编辑器类型提示
 
@@ -234,9 +237,9 @@ id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定
 ## CI 发布
 
 模板包含 .github/workflows/release.yml：推送 v* 标签时安装公开的 nspark-dev，
-运行 pack 与 check，并把 dist/plugin.nspp 上传为 GitHub Release 资产。工作流
-不注入签名密钥；资产名如需与 README fence 的 releaseAsset 一致，可在工作流
-中改名后再上传。
+运行 pack、check 和不执行插件代码的 test-install，再把 dist/plugin.nspp 上传为
+GitHub Release 资产。工作流不注入签名密钥；资产名如需与 README fence 的
+releaseAsset 一致，可在工作流中改名后再上传。
 
 ## 当前边界
 

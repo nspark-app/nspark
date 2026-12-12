@@ -105,7 +105,11 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ReadFile(.github/workflows/release.yml) error = %v", err)
 	}
-	for _, want := range []string{"tags:", "nspark-dev pack", "nspark-dev check", "action-gh-release", "dist/plugin.nspp"} {
+	for _, want := range []string{
+		"tags:", "nspark-dev pack", "nspark-dev check",
+		"nspark-dev test-install -host-api 1 -nsgo 0.5.0 dist/plugin.nspp",
+		"action-gh-release", "dist/plugin.nspp",
+	} {
 		if !strings.Contains(string(workflow), want) {
 			t.Fatalf("release.yml missing %q:\n%s", want, workflow)
 		}

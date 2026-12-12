@@ -135,3 +135,28 @@ func TestWebDAVRequiresStrongResponseVersion(t *testing.T) {
 		})
 	}
 }
+
+func TestWebDAVReadObjectSizeLimit(test *testing.T) {
+	for name, size := range map[string]int{
+		"at limit":   MaxWebDAVObjectBytes,
+		"over limit": MaxWebDAVObjectBytes + 1,
+	} {
+		test.Run(name, func(subtest *testing.T) {
+			store := newTestStore(subtest, "webdav", &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+				response := testResponse(http.StatusOK, strings.Repeat("x", size))
+				response.Header.Set("ETag", `"v1"`)
+				return response, nil
+			})})
+			object, err := store.Read(subtest.Context())
+			if size > MaxWebDAVObjectBytes {
+				if !errors.Is(err, ErrTooLarge) || object.Data != nil {
+					subtest.Fatalf("oversized Read: %+v, %v", object, err)
+				}
+				return
+			}
+			if err != nil || len(object.Data) != size {
+				subtest.Fatalf("boundary Read: len=%d, %v", len(object.Data), err)
+			}
+		})
+	}
+}

@@ -7,10 +7,12 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+
+	"github.com/nspark-dev/nspark/internal/syncproto"
 )
 
-// MaxWebDAVObjectBytes 是适配器的输入保护上限，不代表服务端配额或产品承诺。
-const MaxWebDAVObjectBytes = 128 << 20
+// MaxWebDAVObjectBytes 匹配当前单个加密 envelope 上限，不代表服务端配额。
+const MaxWebDAVObjectBytes = syncproto.MaxSealedBytes
 
 var strongETag = regexp.MustCompile(strongETagPattern)
 

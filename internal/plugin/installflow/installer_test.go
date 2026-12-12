@@ -19,6 +19,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 const testID = "dev.example.demo"
@@ -80,6 +81,67 @@ func testPackage(t *testing.T, dir, name, version string, withCapability bool) s
 	}
 
 	return path
+}
+
+func migrationTestManifest(version string, schema uint32) string {
+	entry := ""
+	if schema > 1 {
+		entry = `, "dataMigrationEntry": "migrate", "entries": [{"code": "migrate", "title": "迁移", "mode": "none"}]`
+	}
+
+	return fmt.Sprintf(`{
+  "format": "nspark-plugin",
+  "formatVersion": 1,
+  "target": "nspark",
+  "id": %q,
+  "name": "Migration Demo",
+  "version": %q,
+  "entry": "bundle.js",
+  "hostApiVersion": 1,
+  "runtime": {"nsgo": "0.5.0"},
+  "capabilities": ["plugin.storage"],
+  "dataSchemaVersion": %d%s
+}`, testID, version, schema, entry)
+}
+
+func migrationTestPackage(t *testing.T, dir, name, version string, schema uint32) string {
+	t.Helper()
+	entries := []struct {
+		name string
+		data []byte
+	}{
+		{name: "manifest.json", data: []byte(migrationTestManifest(version, schema))},
+		{name: "bundle.js", data: []byte("console.log('" + version + "');")},
+	}
+	var buffer bytes.Buffer
+	writer := stdzip.NewWriter(&buffer)
+	for _, entry := range entries {
+		file, err := writer.Create(entry.name)
+		if err != nil {
+			t.Fatalf("Create(%q) error = %v", entry.name, err)
+		}
+		if _, err := file.Write(entry.data); err != nil {
+			t.Fatalf("write %q error = %v", entry.name, err)
+		}
+	}
+	if err := writer.Close(); err != nil {
+		t.Fatalf("close ZIP writer error = %v", err)
+	}
+
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, buffer.Bytes(), 0o600); err != nil {
+		t.Fatalf("WriteFile(%q) error = %v", name, err)
+	}
+
+	return path
+}
+
+func migrationTestOptions(run func(context.Context, *install.Session) (*pluginstorage.DataMigration, error)) Options {
+	options := testOptions()
+	options.Policy.Host.Capabilities = append(options.Policy.Host.Capabilities, "plugin.storage")
+	options.RunDataMigration = run
+
+	return options
 }
 
 // testPolicy 支持测试清单中的 clipboard.read。
@@ -568,6 +630,172 @@ func TestPluginWorkerPrepareConfirmAndCancel(t *testing.T) {
 			t.Fatalf("取消后 staging 未清理: entries=%v, err=%v", entries, err)
 		}
 	})
+}
+
+func installTestPackage(t *testing.T, installer *Installer, filename string) State {
+	t.Helper()
+	if err := installer.Prepare(filename); err != nil {
+		t.Fatalf("Prepare(%q) error = %v", filename, err)
+	}
+	waitForState(t, installer, "预览", func(state State) bool { return state.Phase == Previewing })
+	if err := installer.Confirm(); err != nil {
+		t.Fatalf("Confirm() error = %v", err)
+	}
+
+	return waitForState(t, installer, "提交完成", func(state State) bool {
+		return state.Phase == Complete
+	})
+}
+
+func TestPluginWorkerDataMigrationCommit(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	dataDir := t.TempDir()
+	packageDir := t.TempDir()
+	first := migrationTestPackage(t, packageDir, "first.nspp", "1.0.0", 1)
+	second := migrationTestPackage(t, packageDir, "second.nspp", "2.0.0", 2)
+	var calls atomic.Int32
+	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, error) {
+		calls.Add(1)
+		migration, err := session.PrepareDataMigration(ctx)
+		if err != nil {
+			return nil, err
+		}
+		plugin, err := migration.Plugin()
+		if err != nil {
+			return migration, err
+		}
+		if err := plugin.SetItem(ctx, "schema", "2"); err != nil {
+			return migration, err
+		}
+
+		return migration, nil
+	})
+	installer, _ := newTestInstaller(t, t.Context(), dataDir, options)
+	firstState := installTestPackage(t, installer, first)
+	if len(firstState.Records) != 1 || firstState.Records[0].Manifest.DataSchemaVersion != 1 {
+		t.Fatalf("first install state = %+v", firstState)
+	}
+	storage, err := installer.PluginStorage(testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SetItem(t.Context(), "schema", "1"); err != nil {
+		t.Fatal(err)
+	}
+	previousTransaction := firstState.Records[0].TransactionID
+
+	if err := installer.Prepare(second); err != nil {
+		t.Fatalf("Prepare(update) error = %v", err)
+	}
+	waitForState(t, installer, "更新预览", func(state State) bool {
+		return state.Phase == Previewing && state.Preview != nil && state.Preview.Current != nil
+	})
+	if err := installer.Confirm(); err != nil {
+		t.Fatalf("Confirm(update) error = %v", err)
+	}
+	completed := waitForState(t, installer, "迁移提交完成", func(state State) bool {
+		return state.Phase == Complete
+	})
+	if completed.Error || len(completed.Records) != 1 || completed.Records[0].Manifest.Version != "2.0.0" ||
+		completed.Records[0].TransactionID == previousTransaction || calls.Load() != 1 {
+		t.Fatalf("migration commit state = %+v, calls = %d", completed, calls.Load())
+	}
+	if value, found, err := storage.GetItem(t.Context(), "schema"); err != nil || !found || value != "2" {
+		t.Fatalf("migrated storage = (%q, %v, %v)", value, found, err)
+	}
+}
+
+func TestPluginWorkerDataMigrationUnavailablePreservesCurrent(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	dataDir := t.TempDir()
+	packageDir := t.TempDir()
+	first := migrationTestPackage(t, packageDir, "first.nspp", "1.0.0", 1)
+	second := migrationTestPackage(t, packageDir, "second.nspp", "2.0.0", 2)
+	installer, _ := newTestInstaller(t, t.Context(), dataDir, migrationTestOptions(nil))
+	firstState := installTestPackage(t, installer, first)
+	storage, err := installer.PluginStorage(testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SetItem(t.Context(), "schema", "1"); err != nil {
+		t.Fatal(err)
+	}
+	previous := firstState.Records[0]
+
+	if err := installer.Prepare(second); err != nil {
+		t.Fatal(err)
+	}
+	preview := waitForState(t, installer, "更新预览", func(state State) bool { return state.Phase == Previewing })
+	if err := installer.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	failed := waitForState(t, installer, "迁移不可用", func(state State) bool {
+		return state.Revision > preview.Revision && !state.Busy() && state.Preview == nil
+	})
+	if failed.Phase != Idle || !failed.Error || failed.Message != MessageMigrationUnavailable ||
+		len(failed.Records) != 1 || failed.Records[0].TransactionID != previous.TransactionID {
+		t.Fatalf("migration unavailable state = %+v", failed)
+	}
+	if value, found, err := storage.GetItem(t.Context(), "schema"); err != nil || !found || value != "1" {
+		t.Fatalf("original storage after unavailable migration = (%q, %v, %v)", value, found, err)
+	}
+}
+
+func TestPluginWorkerDataMigrationFailureRollsBackTemporaryData(t *testing.T) {
+	t.Parallel()
+	requireWindows(t)
+
+	dataDir := t.TempDir()
+	packageDir := t.TempDir()
+	first := migrationTestPackage(t, packageDir, "first.nspp", "1.0.0", 1)
+	second := migrationTestPackage(t, packageDir, "second.nspp", "2.0.0", 2)
+	injected := errors.New("injected migration failure")
+	options := migrationTestOptions(func(ctx context.Context, session *install.Session) (*pluginstorage.DataMigration, error) {
+		migration, err := session.PrepareDataMigration(ctx)
+		if err != nil {
+			return nil, err
+		}
+		plugin, err := migration.Plugin()
+		if err != nil {
+			return migration, err
+		}
+		if err := plugin.SetItem(ctx, "schema", "temporary"); err != nil {
+			return migration, err
+		}
+
+		return migration, injected
+	})
+	installer, _ := newTestInstaller(t, t.Context(), dataDir, options)
+	firstState := installTestPackage(t, installer, first)
+	storage, err := installer.PluginStorage(testID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := storage.SetItem(t.Context(), "schema", "1"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := installer.Prepare(second); err != nil {
+		t.Fatal(err)
+	}
+	preview := waitForState(t, installer, "更新预览", func(state State) bool { return state.Phase == Previewing })
+	if err := installer.Confirm(); err != nil {
+		t.Fatal(err)
+	}
+	failed := waitForState(t, installer, "迁移执行失败", func(state State) bool {
+		return state.Revision > preview.Revision && !state.Busy() && state.Preview == nil
+	})
+	if failed.Phase != Idle || !failed.Error || len(failed.Records) != 1 ||
+		failed.Records[0].TransactionID != firstState.Records[0].TransactionID {
+		t.Fatalf("migration failure state = %+v", failed)
+	}
+	if value, found, err := storage.GetItem(t.Context(), "schema"); err != nil || !found || value != "1" {
+		t.Fatalf("original storage after failed migration = (%q, %v, %v)", value, found, err)
+	}
 }
 
 // TestPluginWorkerRejectsIncompatiblePackage 验证兼容性失败不发布预览。

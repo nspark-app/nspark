@@ -11,6 +11,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
 const (
@@ -44,6 +45,9 @@ type Options struct {
 	// OpenStore 打开 dataDir 对应的安装根；第二参是 Scope.DataDir，
 	// 不是任意用户包路径，也不是最终安装根。
 	OpenStore func(context.Context, string) (*install.Store, error)
+	// RunDataMigration 在确认阶段执行受控迁移入口。回调负责关闭旧运行会话、
+	// 创建并运行候选迁移会话；返回的代次必须来自传入 Session。
+	RunDataMigration func(context.Context, *install.Session) (*pluginstorage.DataMigration, error)
 }
 
 // DefaultPolicy 返回正式本地安装使用的显式策略副本。

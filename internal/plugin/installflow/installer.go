@@ -9,6 +9,7 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
 )
 
@@ -917,7 +918,30 @@ func (p *Installer) handleConfirm(ctx context.Context, timer *pluginWorkerTimer)
 	p.mu.Unlock()
 	p.publishState()
 
-	result, err := session.Confirm(ctx)
+	preview := session.Preview()
+	var result install.CommitResult
+	var err error
+	if preview.Current != nil {
+		var plan manifest.MigrationPlan
+		plan, err = manifest.PlanMigration(preview.Current.Manifest, preview.Manifest)
+		if err == nil && plan.Required {
+			if p.options.RunDataMigration == nil {
+				err = install.ErrDataMigrationUnavailable
+			} else {
+				var migration *pluginstorage.DataMigration
+				migration, err = p.options.RunDataMigration(ctx, session)
+				if err == nil && migration == nil {
+					err = install.ErrDataMigrationUnavailable
+				}
+				if err == nil {
+					result, err = session.ConfirmWithDataMigration(ctx, migration)
+				}
+			}
+		}
+	}
+	if err == nil && !result.Committed {
+		result, err = session.Confirm(ctx)
+	}
 
 	if result.Committed {
 		// 提交点已到达时即使收尾报错也不能伪装成回滚或取消。

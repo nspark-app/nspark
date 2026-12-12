@@ -47,6 +47,8 @@ var (
 	ErrInvalidEntryMode = errors.New("plugin runtime: entry mode is incompatible")
 	// ErrStorageUnavailable 表示已授权插件没有可用的持久化存储依赖。
 	ErrStorageUnavailable = errors.New("plugin runtime: plugin storage is unavailable")
+	// ErrInvalidMigrationBundle 表示候选包不满足受控迁移会话的清单合同。
+	ErrInvalidMigrationBundle = errors.New("plugin runtime: invalid migration bundle")
 )
 
 // BundleReader 只读转交已安装版本的加载；*install.Store 与应用安装器均可满足。
@@ -54,6 +56,12 @@ var (
 type BundleReader interface {
 	ReadBundle(ctx context.Context, id, expectedTransactionID string,
 		policy install.BundlePolicy) (install.Bundle, error)
+}
+
+// CandidateBundleReader 只读取安装事务当前持有的候选包，不表示它已安装或已授权。
+// Prepared 是本接口的唯一生产实现；迁移会话不接受普通 BundleReader。
+type CandidateBundleReader interface {
+	ReadCandidateBundle(ctx context.Context, policy install.BundlePolicy) (install.CandidateBundle, error)
 }
 
 const maxErrorSnapshotBytes = 4096
@@ -110,6 +118,13 @@ type Options struct {
 	Storage PluginStorageProvider
 }
 
+// MigrationOptions 只配置受控迁移入口的候选内容读取上限。
+// 迁移会话的入口、能力和运行限制由清单及宿主合同固定，不接受调用方扩大。
+type MigrationOptions struct {
+	ManifestBytes int64
+	BundleBytes   int64
+}
+
 // PluginStorageProvider 只返回已安装插件自身的数据空间。
 type PluginStorageProvider interface {
 	PluginStorage(id string) (*pluginstorage.Plugin, error)
@@ -154,6 +169,7 @@ type Session struct {
 	state        State
 	source       string
 	bundleSource string
+	isMigration  bool
 	life         context.Context
 	cancel       context.CancelCauseFunc
 	stop         func() bool
@@ -339,6 +355,85 @@ func New(
 	return s, nil
 }
 
+// NewMigration 创建一次只运行候选清单数据迁移入口的无界面会话。
+//
+// 候选包必须来自当前安装事务的 Prepared；该方法不读取已安装版本，也不接受
+// 调用方构造的源码或清单。会话只开放 plugin.storage 和入口完成通知，禁止网络、
+// 文件系统、窗口、辅助程序及动态搜索；调用方必须等待 EntryCompleted 后再提交
+// 代码与数据代次。ctx 同时控制候选读取和会话生命周期，超时应由安装事务传入。
+func NewMigration(
+	ctx context.Context,
+	reader CandidateBundleReader,
+	id string,
+	storage *pluginstorage.Plugin,
+	options MigrationOptions,
+) (*Session, error) {
+	if ctx == nil {
+		return nil, ErrInvalidContext
+	}
+	if reader == nil {
+		return nil, ErrInvalidReader
+	}
+	if storage == nil {
+		return nil, ErrStorageUnavailable
+	}
+	candidate, err := reader.ReadCandidateBundle(ctx, install.BundlePolicy{
+		ManifestBytes: options.ManifestBytes,
+		BundleBytes:   options.BundleBytes,
+		Host: manifest.Host{
+			APIVersion: 1, NSGoVersion: "0.5.0", Capabilities: capability.Supported(),
+		},
+	})
+	if err != nil {
+		return nil, fmt.Errorf("plugin runtime: read candidate migration entry: %w", err)
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if candidate.Manifest.ID != id || candidate.Manifest.DataMigrationEntry == "" ||
+		!slices.Contains(candidate.Manifest.Capabilities, capability.Storage) {
+		return nil, ErrInvalidMigrationBundle
+	}
+	entry, found := migrationEntry(candidate.Manifest)
+	if !found || entry.Mode != manifest.EntryModeNone || entry.MainPush {
+		return nil, ErrInvalidMigrationBundle
+	}
+
+	life, cancel := context.WithCancelCause(ctx)
+	s := &Session{
+		identity: Identity{
+			PluginID: candidate.Manifest.ID, InstanceID: rand.Text(), Version: candidate.Manifest.Version,
+		},
+		state: State{Phase: PhaseReady}, source: candidate.Source, bundleSource: candidate.Source,
+		isMigration: true, capabilities: []string{capability.Storage}, life: life,
+		cancel: cancel, done: make(chan struct{}),
+		storage: newStorageBridge(life, storage),
+		entry:   newEntryBridge(nil, candidate.Manifest.DataMigrationEntry, nil, nil, false, true),
+	}
+	stop := context.AfterFunc(life, func() { s.requestClose(context.Cause(life)) })
+	s.mu.Lock()
+	if s.state.Phase != PhaseClosed {
+		s.stop = stop
+		stop = nil
+	}
+	s.mu.Unlock()
+	if stop != nil {
+		stop()
+	}
+
+	return s, nil
+}
+
+func migrationEntry(value manifest.Manifest) (manifest.Entry, bool) {
+	for _, entry := range value.Entries {
+		if entry.Code == value.DataMigrationEntry {
+			return entry, true
+		}
+	}
+
+	return manifest.Entry{}, false
+}
+
 // Identity 返回宿主身份的值复制，修改返回值不改变会话。
 func (s *Session) Identity() Identity { return s.identity }
 
@@ -454,9 +549,11 @@ func (s *Session) render(cx *core.Scope) core.Node {
 	s.source = ""
 	s.mu.Unlock()
 
-	if err := s.migrateLegacyStorage(cx); err != nil {
-		s.requestClose(err)
-		return nil
+	if !s.isMigration {
+		if err := s.migrateLegacyStorage(cx); err != nil {
+			s.requestClose(err)
+			return nil
+		}
 	}
 	sandbox := s.sandbox()
 	if windows != nil {

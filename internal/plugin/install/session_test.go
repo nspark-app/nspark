@@ -396,6 +396,58 @@ func TestSessionDataMigrationCloseRollsBackTemporaryGeneration(t *testing.T) {
 	}
 }
 
+func TestSessionConcurrentMigrationPreparationAndClose(t *testing.T) {
+	t.Parallel()
+	requireStorePlatform(t)
+
+	root := t.TempDir()
+	store, _ := openMigrationTestStore(t, root)
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Errorf("Store.Close() = %v", err)
+		}
+	})
+	packagePath := filepath.Join(t.TempDir(), "migration-race.nspp")
+	policy := testPolicy()
+	policy.Host.Capabilities = append(policy.Host.Capabilities, "plugin.storage")
+	if err := os.WriteFile(packagePath, buildZip(t,
+		storePackageEntries(t, storeManifestWithSchema("2.0.0", 2, "migrate"), "2.0.0")...), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	session, err := PrepareSession(t.Context(), store, packagePath, policy)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	start := make(chan struct{})
+	type migrationResult struct {
+		migration *pluginstorage.DataMigration
+		err       error
+	}
+	prepared := make(chan migrationResult, 1)
+	closed := make(chan error, 1)
+	go func() {
+		<-start
+		migration, err := session.PrepareDataMigration(context.Background())
+		prepared <- migrationResult{migration: migration, err: err}
+	}()
+	go func() {
+		<-start
+		closed <- session.Close()
+	}()
+	close(start)
+
+	result := <-prepared
+	if err := <-closed; err != nil {
+		t.Fatalf("Session.Close() = %v", err)
+	}
+	if result.migration != nil {
+		if _, err := result.migration.Plugin(); !errors.Is(err, pluginstorage.ErrClosed) {
+			t.Fatalf("migration Plugin() after close error = %v, want ErrClosed (prepare error: %v)", err, result.err)
+		}
+	}
+}
+
 func TestSessionPreviewSourceChanged(t *testing.T) {
 	t.Parallel()
 	requireStorePlatform(t)

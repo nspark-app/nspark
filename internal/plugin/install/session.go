@@ -222,7 +222,7 @@ func (s *Session) PrepareDataMigration(ctx context.Context) (*pluginstorage.Data
 	s.mu.Lock()
 	if s.closed || s.closing || s.migration != nil {
 		s.mu.Unlock()
-		return migration, ErrSessionClosed
+		return migration, errors.Join(ErrSessionClosed, migration.Close())
 	}
 	s.migration = migration
 	s.mu.Unlock()

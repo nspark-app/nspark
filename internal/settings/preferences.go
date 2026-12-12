@@ -20,6 +20,7 @@ type preferenceBinding struct {
 	state   *core.Signal[PreferenceState]
 	problem *core.Signal[string]
 	failure error
+	update  *PreferenceUpdate
 }
 
 // BindLocalPreferences 在应用图线程、读取任何偏好前安装受检存储；由根作用域负责关闭。
@@ -166,19 +167,27 @@ func savePreferenceValue(scope *core.Scope, key, value string, remove bool) erro
 }
 
 func (binding *preferenceBinding) replace(scope *core.Scope, values map[string]string) error {
-	if binding.failure != nil {
-		return binding.failure
+	if binding.update != nil {
+		return ErrPreferenceBusy
 	}
-	state, err := binding.store.Replace(scope.Context(), binding.state.GetUntracked().Revision, values)
+	_, err := binding.persist(scope.Context(), binding.state.GetUntracked().Revision, values)
+	return err
+}
+
+func (binding *preferenceBinding) persist(ctx context.Context, revision string, values map[string]string) (PreferenceState, error) {
+	if binding.failure != nil {
+		return PreferenceState{}, binding.failure
+	}
+	state, err := binding.store.Replace(ctx, revision, values)
 	if err != nil {
 		if errors.Is(err, ErrPreferenceUncertain) {
 			binding.failure = err
 			binding.problem.Set(preferenceStoreProblem)
 		}
-		return err
+		return PreferenceState{}, err
 	}
 	binding.state.Set(state)
-	return nil
+	return state.Clone(), nil
 }
 
 func preferenceStoreNotice(scope *core.Scope, colors settingsTheme) core.Node {

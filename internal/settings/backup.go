@@ -110,6 +110,9 @@ func captureBackupValues(cx *core.Scope) (map[string]string, error) {
 		if binding.failure != nil {
 			return nil, binding.failure
 		}
+		if binding.update != nil {
+			return nil, ErrPreferenceBusy
+		}
 		return maps.Clone(binding.state.Get().Values), nil
 	}
 	values := make(map[string]string, len(backupKeys))

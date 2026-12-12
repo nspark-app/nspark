@@ -363,6 +363,7 @@ func generalSettingsPage(scope *core.Scope, settings Options, colors settingsThe
 	backup := settings.backup
 	if backup == nil {
 		backup = newBackupUI(scope)
+		backup.apply = settings.ApplyPreferences
 	}
 	return core.View{
 		TestID: "app-settings-general",

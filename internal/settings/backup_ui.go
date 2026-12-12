@@ -3,6 +3,7 @@ package settings
 import (
 	"context"
 	"errors"
+	"maps"
 	"sync"
 
 	"github.com/nsgo-dev/nsgo/base"
@@ -22,13 +23,15 @@ type backupUI struct {
 	workers    sync.WaitGroup
 	encrypt    func(context.Context, string, map[string]string) ([]byte, error)
 	decrypt    func(context.Context, string, []byte) (map[string]string, error)
+	apply      PreferenceApplier
 }
 
 // backupRequest 的上下文只代表一次用户操作；口令仅在文件选择器待答复时暂存。
 type backupRequest struct {
-	ctx        context.Context
-	cancel     context.CancelFunc
-	passphrase string
+	ctx         context.Context
+	cancel      context.CancelFunc
+	passphrase  string
+	preferences *PreferenceState
 }
 
 func newBackupUI(scope *core.Scope) *backupUI {
@@ -222,6 +225,14 @@ func (backup *backupUI) confirm() {
 		backup.export(request)
 		return
 	}
+	if backup.apply != nil {
+		state, err := ReadPreferenceState(backup.scope)
+		if err != nil {
+			backup.finish(request, backupErrorMessage(err))
+			return
+		}
+		request.preferences = &state
+	}
 	backup.importFile(request)
 }
 
@@ -335,6 +346,10 @@ func (backup *backupUI) importFile(request *backupRequest) {
 					backup.finish(request, backupErrorMessage(decryptErr))
 					return
 				}
+				if backup.apply != nil {
+					backup.applyImportedValues(request, values)
+					return
+				}
 				if err := restoreBackupValues(backup.scope, values); err != nil {
 					backup.finish(request, backupErrorMessage(err))
 					return
@@ -342,6 +357,30 @@ func (backup *backupUI) importFile(request *backupRequest) {
 				backup.finish(request, "设置已恢复；快捷键等启动期设置将在重启后生效")
 			})
 		})
+	})
+}
+
+func (backup *backupUI) applyImportedValues(request *backupRequest, imported map[string]string) {
+	if request.preferences == nil {
+		backup.finish(request, backupErrorMessage(ErrPreferenceStore))
+		return
+	}
+	values := maps.Clone(request.preferences.Values)
+	maps.Copy(values, imported)
+	backup.status.Set("正在应用设置并确认呼出快捷键…")
+	backup.apply(request.ctx, PreferenceChange{Revision: request.preferences.Revision, Values: values}, func(err error) {
+		if err == nil {
+			backup.finish(request, "设置已恢复并应用")
+			return
+		}
+		if errors.Is(err, ErrPreferenceUncertain) || errors.Is(err, ErrPreferenceKeyRestore) {
+			backup.finish(request, backupErrorMessage(err))
+			return
+		}
+		if backup.cancelled(request) {
+			return
+		}
+		backup.finish(request, backupErrorMessage(err))
 	})
 }
 
@@ -356,6 +395,18 @@ func backupErrorMessage(err error) string {
 		return "口令过长，无法处理此备份"
 	case errors.Is(err, ErrBackupFormat), errors.Is(err, ErrBackupValue):
 		return "备份文件无效或版本不兼容"
+	case errors.Is(err, ErrPreferenceUncertain):
+		return "设置文件提交结果不确定，已停止写入；请重启后核对"
+	case errors.Is(err, ErrPreferenceKeyRestore):
+		return "恢复未完成，原快捷键未能恢复；请通过托盘打开并核对设置"
+	case errors.Is(err, ErrPreferenceConflict):
+		return "设置已在导入期间更改，请重新导入"
+	case errors.Is(err, ErrPreferenceBusy):
+		return "另一项设置应用尚未结束，请稍后重试"
+	case errors.Is(err, ErrPreferenceKeyTaken):
+		return "备份中的呼出快捷键已被占用，未恢复设置"
+	case errors.Is(err, ErrPreferenceKeyTimeout), errors.Is(err, ErrPreferenceKeyUnavailable):
+		return "无法确认备份中的呼出快捷键，未恢复设置"
 	default:
 		return "恢复设置失败，请稍后重试"
 	}

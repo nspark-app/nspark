@@ -188,6 +188,8 @@ type Options struct {
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
 	About          AboutOptions
+	// ApplyPreferences 由正式宿主提供整份受检应用；nil 时独立视图沿用旧备份恢复路径。
+	ApplyPreferences PreferenceApplier
 	// Page 在同图不同窗口重挂时保留显式页面状态；不迁移 Holder、菜单或风险确认弹层。
 	Page *PageState
 	// OnDispose 由宿主管理视图转移及唯一设置会话的结束；nil 沿用销毁即取消。

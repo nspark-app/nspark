@@ -172,7 +172,7 @@ func (h *launcherHotkey) change(next string) {
 			return
 		}
 		if err := h.save(key); err != nil {
-			h.fail(launcherKeySaveMessage)
+			h.fail(preferenceSaveMessage(err))
 			return
 		}
 		h.value.Set(key)

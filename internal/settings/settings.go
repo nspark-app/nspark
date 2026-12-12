@@ -232,6 +232,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		// 所有一级导航共用这一分组信号，包括更新提示和市场入口。
 		settings.Section = section
 		settings.backup = newBackupUI(view)
+		settings.backup.apply = settings.ApplyPreferences
 		diagnostics := newDiagnosticsUI(view)
 		view.Effect(func() {
 			if section.Get() != SectionGeneral {

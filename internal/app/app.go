@@ -239,6 +239,9 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	key := newLauncherHotkey(cx, host.toggle)
 	login := newLoginItem(cx)
 	settings.Hotkey = key.options()
+	if a.durablePreferences {
+		settings.ApplyPreferences = key.applyPreferences
+	}
 	settings.LaunchAtLogin = login.options()
 	// 恢复期由设置页保存；信号让运行器在之后每次隐藏时读取最新值。
 	recovery := core.NewSignal(cx, settingsview.ReadSavedPluginRecovery(cx))
@@ -257,6 +260,11 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.PluginUpdates = settingsview.PluginUpdateOptions{
 		Value: updates.Get, Change: updates.Set,
 	}
+	cx.Effect(func() {
+		recovery.Set(settingsview.ReadSavedPluginRecovery(cx))
+		autoPaste.Set(settingsview.ReadSavedAutoPaste(cx))
+		updates.Set(settingsview.ReadSavedPluginUpdateCheck(cx))
+	})
 	if telemetryManager != nil {
 		telemetryEnabled := core.NewSignal(cx, telemetryManager.Enabled())
 		settings.Telemetry = settingsview.TelemetryOptions{

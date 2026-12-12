@@ -402,3 +402,54 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 		test.Fatalf("recovery error message = %q", message)
 	}
 }
+
+func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
+	var state *core.Signal[SyncTargetState]
+	var received []byte
+	previews := 0
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		state = core.NewSignal(scope, SyncTargetState{
+			Target: target, Configured: true, CredentialReady: true, RecoveryRequired: true,
+		})
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{
+				State:   state.Get,
+				Preview: func(context.Context, []byte, func(error)) { previews++ },
+				InspectRecovery: func(_ context.Context, passphrase []byte, done func(SyncRecoveryObservation, error)) {
+					received = bytes.Clone(passphrase)
+					current := state.GetUntracked()
+					current.RecoveryObserved = SyncRecoveryRemoteCandidate
+					state.Set(current)
+					done(SyncRecoveryRemoteCandidate, nil)
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	if surface.Find("id:app-settings-sync-recovery-status").Text != syncRecoveryObservationText(SyncRecoveryUninspected) {
+		test.Fatal("recovery status did not explain that inspection is pending")
+	}
+	surface.ScrollIntoView("id:app-settings-sync-passphrase")
+	surface.Type("id:app-settings-sync-passphrase", "sync-test-passphrase")
+	if !surface.Find("id:app-settings-sync-preview").Props.Disabled ||
+		surface.Find("id:app-settings-sync-recovery-inspect").Props.Disabled {
+		passphrase := surface.Find("id:app-settings-sync-passphrase")
+		test.Fatalf("recovery buttons have wrong disabled state: preview=%v inspect=%v input_disabled=%v input_focused=%v input_text=%q",
+			surface.Find("id:app-settings-sync-preview").Props.Disabled,
+			surface.Find("id:app-settings-sync-recovery-inspect").Props.Disabled,
+			passphrase.Props.Disabled, passphrase.Focused, passphrase.Text)
+	}
+	surface.Press("id:app-settings-sync-recovery-inspect")
+	if string(received) != "sync-test-passphrase" || surface.Find("id:app-settings-sync-passphrase").Text != "" {
+		test.Fatal("inspection did not receive a transient passphrase or clear the input")
+	}
+	clear(received)
+	surface.WaitUntil(time.Second, func() bool {
+		return surface.Find("id:app-settings-sync-recovery-status").Text == syncRecoveryObservationText(SyncRecoveryRemoteCandidate)
+	})
+	if previews != 0 {
+		test.Fatal("read-only recovery inspection started a sync preview")
+	}
+}

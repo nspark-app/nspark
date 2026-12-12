@@ -1,11 +1,13 @@
 package installflow
 
 import (
+	"bytes"
 	"context"
 	"sync"
 	"time"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
 )
 
 // SnapshotLease 固定一次已经完成初始化的本地安装清单，并在租约存活期间
@@ -66,6 +68,24 @@ func (lease *SnapshotLease) SetEnabledAndWait(ctx context.Context, expected cata
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	if lease == nil || lease.installer == nil {
+		return ErrUnavailable
+	}
+	initial := lease.installer.Snapshot()
+	for _, record := range initial.Records {
+		if record.Manifest.ID != expected.Manifest.ID {
+			continue
+		}
+		currentData, currentErr := catalog.Encode(record)
+		expectedData, expectedErr := catalog.Encode(expected)
+		if currentErr != nil || expectedErr != nil || !bytes.Equal(currentData, expectedData) {
+			return install.ErrTransactionConflict
+		}
+		if record.Enabled == enabled && !initial.Busy() {
+			return nil
+		}
+	}
+	initialRevision := initial.Revision
 	if err := lease.SetEnabled(expected, enabled); err != nil {
 		return err
 	}
@@ -76,6 +96,17 @@ func (lease *SnapshotLease) SetEnabledAndWait(ctx context.Context, expected cata
 			return err
 		}
 		state := lease.installer.Snapshot()
+		if !state.Busy() && (state.Phase == Closed || state.Phase == Unavailable || state.RecoveryRequired || state.Error) {
+			return ErrUnavailable
+		}
+		if state.Revision <= initialRevision {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			case <-ticker.C:
+				continue
+			}
+		}
 		found := false
 		for _, record := range state.Records {
 			if record.Manifest.ID != expected.Manifest.ID {
@@ -84,9 +115,6 @@ func (lease *SnapshotLease) SetEnabledAndWait(ctx context.Context, expected cata
 			found = true
 			if record.Enabled == enabled && !state.Busy() {
 				return nil
-			}
-			if state.Error && !state.Busy() {
-				return ErrUnavailable
 			}
 		}
 		if !found && !state.Busy() {

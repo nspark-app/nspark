@@ -1,6 +1,7 @@
 package installflow
 
 import (
+	"context"
 	"errors"
 	"testing"
 
@@ -39,5 +40,39 @@ func TestSnapshotLeaseBlocksInstallationChanges(t *testing.T) {
 	lease.Close()
 	if err := installer.Refresh(); err != nil {
 		t.Fatalf("Refresh() after lease release = %v", err)
+	}
+}
+
+func TestSnapshotLeaseSetEnabledAndWaitConfirmsRevision(t *testing.T) {
+	installer, _, record := newEnabledInstaller(t)
+	lease, err := installer.AcquireSnapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lease.Close()
+
+	if err := lease.SetEnabledAndWait(t.Context(), record, false); err != nil {
+		t.Fatal(err)
+	}
+	state := installer.Snapshot()
+	if state.Busy() || len(state.Records) != 1 || state.Records[0].Enabled {
+		t.Fatalf("SetEnabledAndWait() returned before publishing disabled state: %+v", state)
+	}
+
+	revision := state.Revision
+	if err := lease.SetEnabledAndWait(t.Context(), state.Records[0], false); err != nil {
+		t.Fatal(err)
+	}
+	if current := installer.Snapshot(); current.Revision != revision {
+		t.Fatal("same-value request was queued instead of recognized as already confirmed")
+	}
+
+	canceled, cancel := context.WithCancel(t.Context())
+	cancel()
+	if err := lease.SetEnabledAndWait(canceled, state.Records[0], true); !errors.Is(err, context.Canceled) {
+		t.Fatalf("pre-canceled request = %v", err)
+	}
+	if current := installer.Snapshot(); current.Revision != revision {
+		t.Fatal("pre-canceled request changed installer state")
 	}
 }

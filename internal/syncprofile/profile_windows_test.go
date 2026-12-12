@@ -164,7 +164,7 @@ func TestProfileReportsPendingRecovery(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	sealed, err := cipher.Seal(test.Context(), []byte("test-only-passphrase"), syncproto.Plaintext{
+	sealed, err := cipher.Seal(test.Context(), []byte("sync-test-passphrase"), syncproto.Plaintext{
 		Generation: "test-generation", Data: []byte(`{"value":true}`),
 	})
 	if err != nil {

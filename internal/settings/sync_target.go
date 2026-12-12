@@ -325,7 +325,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					children = append(children, base.Button{
 						TestID: "app-settings-sync-recovery-inspect", Label: "核对恢复现场",
 						Disabled: func() bool {
-							return stateFunc().Busy || !stateFunc().CredentialReady || strings.TrimSpace(passphrase.GetUntracked()) == ""
+							return stateFunc().Busy || !stateFunc().CredentialReady || strings.TrimSpace(passphrase.Get()) == ""
 						},
 						Style:   pluginSettingsSecondaryButtonStyle(colors),
 						OnPress: func(core.PressEvent) { inspectRecovery() },
@@ -393,7 +393,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return base.Button{TestID: "app-settings-sync-apply", Label: "应用同步结果",
 					Disabled: func() bool {
 						current := stateFunc()
-						return current.PreviewBusy || !current.PreviewReady || !syncPreviewChoicesComplete(current.PreviewConflicts) || strings.TrimSpace(passphrase.GetUntracked()) == ""
+						return current.PreviewBusy || !current.PreviewReady || !syncPreviewChoicesComplete(current.PreviewConflicts) || strings.TrimSpace(passphrase.Get()) == ""
 					},
 					Style: pluginSettingsPrimaryButtonStyle(colors),
 					OnPress: func(core.PressEvent) {

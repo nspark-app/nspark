@@ -48,6 +48,35 @@ func TestSyncConfigurationKeepsDeferredPluginIntentAfterReload(test *testing.T) 
 	}
 }
 
+func TestSyncConfigurationCheckpointBindsCustomDataRevision(test *testing.T) {
+	t := test
+	codec, err := NewSyncConfigurationCodec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	preferences, err := NewSyncPreferencesCodec()
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, err := preferences.Snapshot(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkpoint, err := codec.InventoryCheckpointWithDataRevision(snapshot, nil, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := syncinventory.EncodeCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	revision, err := codec.CheckpointDataRevision(snapshot, data)
+	clear(data)
+	if err != nil || revision != "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
+		t.Fatalf("checkpoint revision = %q, %v", revision, err)
+	}
+}
+
 func TestSyncConfigurationRequiresPairedCheckpoint(test *testing.T) {
 	app, scope := startBackupApp(test, nil)
 	codec, err := NewSyncConfigurationCodec()

@@ -37,9 +37,13 @@ func pairedClient(test *testing.T, remote syncflow.Remote) (*syncflow.Client, *s
 	return client, codec
 }
 
-func pairedCheckpoint(test *testing.T, codec *settings.SyncConfigurationCodec, snapshot syncmerge.Snapshot) []byte {
+func pairedCheckpoint(test *testing.T, codec *settings.SyncConfigurationCodec, snapshot syncmerge.Snapshot, revisions ...string) []byte {
 	test.Helper()
-	checkpoint, err := codec.InventoryCheckpoint(snapshot, nil)
+	var revision string
+	if len(revisions) > 0 {
+		revision = revisions[0]
+	}
+	checkpoint, err := codec.InventoryCheckpointWithDataRevision(snapshot, nil, revision)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -85,7 +89,7 @@ func TestAppliedCheckpointReopensWithBaselineAndKeepsRemoteOnlyPlugin(test *test
 		test.Fatalf("first applied read = %+v, %v", initial, err)
 	}
 	committed := pairedCandidate(test, client, store)
-	checkpoint := pairedCheckpoint(test, codec, committed.Snapshot)
+	checkpoint := pairedCheckpoint(test, codec, committed.Snapshot, "ABCDEFGHIJKLMNOPQRSTUVWXYZ")
 	completed, err := client.CompleteApplied(test.Context(), []byte(testPassphrase), syncflow.CompleteAppliedRequest{
 		Enabled: true, Journal: store, ExpectedRevision: committed.RecoveryRevision, Checkpoint: checkpoint,
 	})
@@ -151,7 +155,7 @@ func TestAppliedCheckpointReopensWithBaselineAndKeepsRemoteOnlyPlugin(test *test
 		test.Fatal("pending candidate presented as applied state")
 	}
 	report, err := client.InspectRecovery(test.Context(), []byte(testPassphrase), syncflow.RecoveryRequest{Enabled: true, Journal: reopened})
-	if err != nil || report.RemoteState != syncflow.RecoveryRemoteCandidate {
+	if err != nil || report.RemoteState != syncflow.RecoveryRemoteCandidate || report.DataRevision != "ABCDEFGHIJKLMNOPQRSTUVWXYZ" {
 		test.Fatal("valid paired baseline could not be inspected during recovery")
 	}
 	if _, err := client.CompleteApplied(test.Context(), []byte(testPassphrase), syncflow.CompleteAppliedRequest{

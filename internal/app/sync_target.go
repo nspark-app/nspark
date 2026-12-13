@@ -408,29 +408,31 @@ const syncPreviewTimeout = 30 * time.Second
 // syncPreviewJob 记录一次预览的全部资源。网络阶段结束后才取得图线程编辑屏障
 // 和安装清单租约；关闭应用时不依赖回调是否仍在队列中才能找回这些资源。
 type syncPreviewJob struct {
-	mu               sync.Mutex
-	ctx              context.Context
-	cancel           context.CancelFunc
-	passphrase       []byte
-	connection       *syncprofile.Connection
-	applied          syncflow.AppliedState
-	checkpoint       *syncinventory.Checkpoint
-	preferences      syncmerge.Snapshot
-	customRevision   string
-	customData       syncdata.Records
-	recoverySnapshot syncmerge.Snapshot
-	recoveryValues   map[string]string
-	recoveryPlugins  []syncinventory.Plugin
-	recoveryObserved settingsview.SyncRecoveryObservation
-	recoveryDone     func(error)
-	records          []catalog.Record
-	guard            *settingsview.PreferenceGuard
-	lease            *installflow.SnapshotLease
-	plan             *syncprofile.Plan
-	done             func(error)
-	running          sync.WaitGroup
-	operationCancel  context.CancelFunc
-	operation        context.Context
+	mu                   sync.Mutex
+	ctx                  context.Context
+	cancel               context.CancelFunc
+	passphrase           []byte
+	connection           *syncprofile.Connection
+	applied              syncflow.AppliedState
+	checkpoint           *syncinventory.Checkpoint
+	preferences          syncmerge.Snapshot
+	customRevision       string
+	customData           syncdata.Records
+	recoverySnapshot     syncmerge.Snapshot
+	recoveryBeforeData   syncdata.Records
+	recoveryDataRevision string
+	recoveryValues       map[string]string
+	recoveryPlugins      []syncinventory.Plugin
+	recoveryObserved     settingsview.SyncRecoveryObservation
+	recoveryDone         func(error)
+	records              []catalog.Record
+	guard                *settingsview.PreferenceGuard
+	lease                *installflow.SnapshotLease
+	plan                 *syncprofile.Plan
+	done                 func(error)
+	running              sync.WaitGroup
+	operationCancel      context.CancelFunc
+	operation            context.Context
 }
 
 type syncRecoveryCandidate struct {
@@ -543,6 +545,9 @@ func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
 		}
 		if err == nil {
 			customState, err = host.customDataStore.Snapshot()
+		}
+		if err == nil && job.checkpoint != nil && job.checkpoint.DataRevision() != "" && customState.Revision == "" {
+			err = syncdata.ErrDataUnavailable
 		}
 		if err == nil {
 			job.mu.Lock()
@@ -913,6 +918,7 @@ func (host *syncTargetHost) prepareRecoveryCandidate(job *syncPreviewJob) {
 	}
 	job.mu.Lock()
 	job.recoveryObserved = syncRecoveryObservation(report.RemoteState)
+	job.recoveryDataRevision = report.DataRevision
 	job.mu.Unlock()
 	if err == nil && report.RemoteState != syncflow.RecoveryRemoteCandidate {
 		err = syncflow.ErrRecoveryStateChanged
@@ -928,15 +934,20 @@ func (host *syncTargetHost) prepareRecoveryCandidate(job *syncPreviewJob) {
 		if err == nil {
 			candidate.data, err = codec.CustomData(report.Candidate)
 		}
+		var beforeData syncdata.Records
+		if err == nil {
+			beforeData, err = codec.CustomData(report.Before)
+		}
 		if err == nil {
 			job.mu.Lock()
 			job.connection = connection
 			job.applied.JournalRevision = candidate.revision
-			job.recoverySnapshot, job.recoveryValues = candidate.snapshot, candidate.values
+			job.recoverySnapshot, job.recoveryBeforeData, job.recoveryValues = candidate.snapshot, beforeData, candidate.values
 			job.recoveryPlugins, job.customData = candidate.plugins, candidate.data
 			job.mu.Unlock()
 		} else {
 			clearSyncRecoveryCandidate(&candidate)
+			clearSyncData(&beforeData)
 		}
 	}
 	clearSyncSnapshot(report.Before)
@@ -993,13 +1004,11 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 	job.mu.Lock()
 	ctx, passphrase, plugins := job.ctx, job.passphrase, slices.Clone(job.recoveryPlugins)
 	expectedRevision := job.applied.JournalRevision
-	data, snapshot := cloneSyncData(job.customData), job.recoverySnapshot.Clone()
+	data, beforeData, snapshot := cloneSyncData(job.customData), cloneSyncData(job.recoveryBeforeData), job.recoverySnapshot.Clone()
 	job.mu.Unlock()
 	defer clearSyncData(&data)
+	defer clearSyncData(&beforeData)
 	defer clearSyncSnapshot(snapshot)
-	if err := host.applyPluginIntent(ctx, job, plugins); err != nil {
-		return err
-	}
 	if err := host.ensureCustomDataStore(ctx); err != nil {
 		return err
 	}
@@ -1007,8 +1016,27 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 	if err != nil {
 		return err
 	}
-	if _, err := host.customDataStore.Replace(ctx, local.Revision, data); err != nil {
+	dataAlreadyApplied := syncdata.Equal(local.Records, data)
+	if job.recoveryDataRevision != "" && local.Revision == "" {
+		return syncflow.ErrRecoveryStateChanged
+	}
+	if !dataAlreadyApplied && !syncdata.Equal(local.Records, beforeData) {
+		return syncflow.ErrRecoveryStateChanged
+	}
+	if err := host.applyPluginIntent(ctx, job, plugins); err != nil {
 		return err
+	}
+	if !dataAlreadyApplied {
+		if _, err := host.customDataStore.Replace(ctx, local.Revision, data); err != nil {
+			return err
+		}
+	}
+	currentData, err := host.customDataStore.Snapshot()
+	if err != nil {
+		return err
+	}
+	if !syncdata.Equal(currentData.Records, data) {
+		return syncflow.ErrRecoveryStateChanged
 	}
 	codec, err := settingsview.NewSyncConfigurationCodec()
 	if err != nil {
@@ -1018,7 +1046,7 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 	if job.lease != nil {
 		records = job.lease.CurrentRecords()
 	}
-	checkpoint, err := codec.InventoryCheckpoint(snapshot, records)
+	checkpoint, err := codec.InventoryCheckpointWithDataRevision(snapshot, records, currentData.Revision)
 	if err != nil {
 		return err
 	}
@@ -1189,16 +1217,25 @@ func (host *syncTargetHost) applyCommitted(job *syncPreviewJob, committed syncCo
 					if job.lease != nil {
 						records = job.lease.CurrentRecords()
 					}
-					localCheckpoint, buildErr := checkpoint.InventoryCheckpoint(committed.result.Snapshot, records)
-					if buildErr != nil {
-						checkpointErr = buildErr
+					var dataRevision string
+					if host.customDataStore == nil {
+						checkpointErr = syncdata.ErrStore
 					} else {
-						data, encodeErr := syncinventory.EncodeCheckpoint(localCheckpoint)
-						if encodeErr != nil {
-							checkpointErr = encodeErr
-						} else {
-							_, checkpointErr = job.connection.CompleteApplied(operation, checkpointPassphrase, committed.result.RecoveryRevision, data)
-							clear(data)
+						var dataState syncdata.StoreState
+						dataState, checkpointErr = host.customDataStore.Snapshot()
+						dataRevision = dataState.Revision
+					}
+					if checkpointErr == nil {
+						var localCheckpoint *syncinventory.Checkpoint
+						localCheckpoint, checkpointErr = checkpoint.InventoryCheckpointWithDataRevision(committed.result.Snapshot, records, dataRevision)
+						if checkpointErr == nil {
+							data, encodeErr := syncinventory.EncodeCheckpoint(localCheckpoint)
+							if encodeErr != nil {
+								checkpointErr = encodeErr
+							} else {
+								_, checkpointErr = job.connection.CompleteApplied(operation, checkpointPassphrase, committed.result.RecoveryRevision, data)
+								clear(data)
+							}
 						}
 					}
 				}
@@ -1363,8 +1400,8 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	job.applied.Checkpoint = nil
 	job.operation = nil
 	job.operationCancel = nil
-	customData, snapshot := job.customData, job.recoverySnapshot
-	job.customData, job.recoverySnapshot = syncdata.Records{}, nil
+	customData, beforeData, snapshot := job.customData, job.recoveryBeforeData, job.recoverySnapshot
+	job.customData, job.recoveryBeforeData, job.recoverySnapshot = syncdata.Records{}, syncdata.Records{}, nil
 	clear(job.recoveryValues)
 	clear(job.recoveryPlugins)
 	job.recoveryValues, job.recoveryPlugins = nil, nil
@@ -1380,6 +1417,7 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	}
 	clear(checkpoint)
 	clearSyncData(&customData)
+	clearSyncData(&beforeData)
 	clearSyncSnapshot(snapshot)
 	job.clearPassphrase()
 }

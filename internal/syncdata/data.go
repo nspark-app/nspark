@@ -85,6 +85,13 @@ type Records struct {
 	Secrets  []Secret
 }
 
+// Equal 比较两份已经通过校验的完整本地记录；返回值不暴露或记录秘密内容。
+func Equal(left, right Records) bool {
+	return slices.Equal(left.Commands, right.Commands) &&
+		slices.Equal(left.Aliases, right.Aliases) &&
+		slices.Equal(left.Secrets, right.Secrets)
+}
+
 // HasLiveRecords 判断快照是否包含存活的自定义数据记录。
 func HasLiveRecords(snapshot syncmerge.Snapshot) bool {
 	for key, record := range snapshot {

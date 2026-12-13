@@ -36,11 +36,16 @@ type RecoveryRequest struct {
 type RecoveryReport struct {
 	Generation      string
 	JournalRevision string
+	DataRevision    string
 	RemoteState     RecoveryRemoteState
 	RemoteVersion   string
 	Before          syncmerge.Snapshot
 	Candidate       syncmerge.Snapshot
 	Remote          syncmerge.Snapshot
+}
+
+type checkpointRevisionReader interface {
+	CheckpointDataRevision(syncmerge.Snapshot, []byte) (string, error)
 }
 
 // InspectRecovery 认证全部本地恢复快照，再重读远端核对原始候选。
@@ -78,6 +83,7 @@ func (client *Client) InspectRecovery(
 	if before.Generation != candidate.Generation {
 		return RecoveryReport{}, ErrGenerationChanged
 	}
+	var dataRevision string
 	if _, paired := client.codec.(CheckpointCodec); paired {
 		journal, ok := request.Journal.(AppliedJournal)
 		if !ok {
@@ -86,6 +92,13 @@ func (client *Client) InspectRecovery(
 		applied, err := client.openAppliedState(ctx, passphrase, journal.Profile(), state)
 		if err != nil {
 			return RecoveryReport{}, err
+		}
+		if reader, ok := client.codec.(checkpointRevisionReader); ok && applied.Baseline != nil {
+			dataRevision, err = reader.CheckpointDataRevision(applied.Baseline.Snapshot, applied.Checkpoint)
+			if err != nil {
+				clear(applied.Checkpoint)
+				return RecoveryReport{}, err
+			}
 		}
 		clear(applied.Checkpoint)
 		if applied.Baseline != nil && applied.Baseline.Generation != candidate.Generation {
@@ -103,7 +116,7 @@ func (client *Client) InspectRecovery(
 		}
 	}
 	report := RecoveryReport{
-		Generation: candidate.Generation, JournalRevision: state.Revision,
+		Generation: candidate.Generation, JournalRevision: state.Revision, DataRevision: dataRevision,
 		Before: before.Snapshot, Candidate: candidate.Snapshot,
 	}
 	object, err := client.remote.Read(ctx)

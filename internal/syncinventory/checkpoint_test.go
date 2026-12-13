@@ -51,6 +51,26 @@ func TestCheckpointKeepsUninstalledAndUnappliedIntent(test *testing.T) {
 	}
 }
 
+func TestCheckpointRoundTripsCustomDataRevision(test *testing.T) {
+	t := test
+	const revision = "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	checkpoint, err := NewCheckpointWithDataRevision(nil, nil, revision)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := EncodeCheckpoint(checkpoint)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := DecodeCheckpoint(encoded)
+	if err != nil || reopened.DataRevision() != revision {
+		t.Fatalf("data revision = %q, %v", reopened.DataRevision(), err)
+	}
+	if _, err := NewCheckpointWithDataRevision(nil, nil, "invalid"); !errors.Is(err, ErrInvalidCheckpoint) {
+		t.Fatal("invalid data revision was accepted")
+	}
+}
+
 func TestCheckpointProjectsOnlyChangesSinceObservation(test *testing.T) {
 	test.Parallel()
 	for _, testCase := range []struct {

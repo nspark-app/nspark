@@ -28,13 +28,25 @@ type Checkpoint struct {
 	intent       syncmerge.Snapshot
 	observed     syncmerge.Snapshot
 	transactions map[string]string
+	dataRevision string
 }
 
 // NewCheckpoint 在宿主确认接受意图后捕获完整安装状态。records 读取失败不能传空列表。
 // 远端插件尚未安装、版本或启用状态暂未应用时，仍保留意图而不伪造本机安装记录。
 func NewCheckpoint(intent syncmerge.Snapshot, records []catalog.Record) (*Checkpoint, error) {
+	return NewCheckpointWithDataRevision(intent, records, "")
+}
+
+// NewCheckpointWithDataRevision 在插件观测之外记录宿主本地数据仓的已确认 revision。
+// revision 为空表示本轮没有可持久化的自定义数据；非空值只作为本地检查点绑定，
+// 不进入远端同步载荷。
+func NewCheckpointWithDataRevision(
+	intent syncmerge.Snapshot,
+	records []catalog.Record,
+	revision string,
+) (*Checkpoint, error) {
 	codec, err := inventoryCodec()
-	if err != nil || Validate(intent) != nil {
+	if err != nil || Validate(intent) != nil || !validDataRevision(revision) {
 		return nil, ErrInvalidCheckpoint
 	}
 	encoded, err := codec.Encode(intent)
@@ -54,7 +66,7 @@ func NewCheckpoint(intent syncmerge.Snapshot, records []catalog.Record) (*Checkp
 		return nil, ErrInvalidCheckpoint
 	}
 	checkpoint := &Checkpoint{
-		intent: canonical, observed: observed, transactions: make(map[string]string, len(records)),
+		intent: canonical, observed: observed, transactions: make(map[string]string, len(records)), dataRevision: revision,
 	}
 	for _, record := range records {
 		key := Prefix + record.Manifest.ID
@@ -64,6 +76,14 @@ func NewCheckpoint(intent syncmerge.Snapshot, records []catalog.Record) (*Checkp
 		checkpoint.transactions[key] = record.TransactionID
 	}
 	return checkpoint, nil
+}
+
+// DataRevision 返回检查点绑定的本地自定义数据 revision。
+func (checkpoint *Checkpoint) DataRevision() string {
+	if checkpoint == nil {
+		return ""
+	}
+	return checkpoint.dataRevision
 }
 
 // Capture 只把检查点之后发生的本机安装变化投影到意图，不处理新的远端冲突。
@@ -147,6 +167,7 @@ type checkpointDocument struct {
 	Intent       jsontext.Value    `json:"intent"`
 	Observed     jsontext.Value    `json:"observed"`
 	Transactions map[string]string `json:"transactions"`
+	DataRevision string            `json:"dataRevision,omitempty"`
 }
 
 var checkpointSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
@@ -156,6 +177,7 @@ var checkpointSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 			"format":  {Const: jsonschema.Ptr(any("nspark.sync.inventory.local"))},
 			"version": {Const: jsonschema.Ptr(any(1.0))},
 			"intent":  {Type: "object"}, "observed": {Type: "object"},
+			"dataRevision": {Type: "string", MaxLength: jsonschema.Ptr(64), Pattern: `^[A-Z2-7]+$`},
 			"transactions": {
 				Type: "object", MaxProperties: jsonschema.Ptr(syncpayload.MaxRecords),
 				PatternProperties: map[string]*jsonschema.Schema{
@@ -187,7 +209,7 @@ func EncodeCheckpoint(checkpoint *Checkpoint) ([]byte, error) {
 	}
 	data, err := json.Marshal(checkpointDocument{
 		Format: "nspark.sync.inventory.local", Version: 1,
-		Intent: intent, Observed: observed, Transactions: checkpoint.transactions,
+		Intent: intent, Observed: observed, Transactions: checkpoint.transactions, DataRevision: checkpoint.dataRevision,
 	}, json.Deterministic(true))
 	if err != nil {
 		return nil, ErrInvalidCheckpoint
@@ -240,5 +262,22 @@ func DecodeCheckpoint(data []byte) (*Checkpoint, error) {
 			return nil, ErrInvalidCheckpoint
 		}
 	}
-	return &Checkpoint{intent: intent, observed: observed, transactions: document.Transactions}, nil
+	if !validDataRevision(document.DataRevision) {
+		return nil, ErrInvalidCheckpoint
+	}
+	return &Checkpoint{intent: intent, observed: observed, transactions: document.Transactions, dataRevision: document.DataRevision}, nil
+}
+
+var dataRevisionSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	return (&jsonschema.Schema{
+		Type: "string", MinLength: jsonschema.Ptr(26), MaxLength: jsonschema.Ptr(64), Pattern: `^[A-Z2-7]+$`,
+	}).Resolve(nil)
+})
+
+func validDataRevision(value string) bool {
+	if value == "" {
+		return true
+	}
+	schema, err := dataRevisionSchema()
+	return err == nil && schema.Validate(value) == nil
 }

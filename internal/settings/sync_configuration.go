@@ -208,12 +208,22 @@ func (codec *SyncConfigurationCodec) InventoryCheckpoint(
 	snapshot syncmerge.Snapshot,
 	records []catalog.Record,
 ) (*syncinventory.Checkpoint, error) {
+	return codec.InventoryCheckpointWithDataRevision(snapshot, records, "")
+}
+
+// InventoryCheckpointWithDataRevision 将自定义数据本地仓的已确认 revision
+// 一并绑定到本机检查点；它只存在于本机加密日志，不进入远端载荷。
+func (codec *SyncConfigurationCodec) InventoryCheckpointWithDataRevision(
+	snapshot syncmerge.Snapshot,
+	records []catalog.Record,
+	dataRevision string,
+) (*syncinventory.Checkpoint, error) {
 	data, err := codec.Encode(snapshot)
 	clear(data)
 	if err != nil {
 		return nil, err
 	}
-	return syncinventory.NewCheckpoint(configurationInventory(snapshot), records)
+	return syncinventory.NewCheckpointWithDataRevision(configurationInventory(snapshot), records, dataRevision)
 }
 
 // ValidateCheckpoint 供同步流程认证后核对本机元数据；成功不代表实际安装或系统资源已应用。
@@ -228,6 +238,18 @@ func (codec *SyncConfigurationCodec) ValidateCheckpoint(snapshot syncmerge.Snaps
 		return err
 	}
 	return checkpoint.CheckBaseline(configurationInventory(snapshot))
+}
+
+// CheckpointDataRevision 提取已认证应用日志内的本机数据 revision，并验证检查点对应的插件基线。
+func (codec *SyncConfigurationCodec) CheckpointDataRevision(snapshot syncmerge.Snapshot, data []byte) (string, error) {
+	if err := codec.ValidateCheckpoint(snapshot, data); err != nil {
+		return "", err
+	}
+	checkpoint, err := syncinventory.DecodeCheckpoint(data)
+	if err != nil {
+		return "", err
+	}
+	return checkpoint.DataRevision(), nil
 }
 
 // Values 和 Plugins 只提取验证后的展示或应用候选，不操作真实设置或安装目录。

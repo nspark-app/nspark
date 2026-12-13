@@ -165,6 +165,38 @@ func (client *Client) InspectRecovery(
 	return report, nil
 }
 
+// ConfirmRecovery 仅在用户确认恢复时调用。重新认证远端原始候选后，补记丢失的写入回执。
+// 已确认的日志不重复写入，返回的修订号只用于本轮 CompleteApplied。
+func (client *Client) ConfirmRecovery(
+	ctx context.Context,
+	passphrase []byte,
+	request RecoveryRequest,
+	expectedRevision string,
+) (string, error) {
+	report, err := client.InspectRecovery(ctx, passphrase, request)
+	if err != nil {
+		return "", err
+	}
+	if report.RemoteState != RecoveryRemoteCandidate || report.JournalRevision != expectedRevision {
+		return "", ErrRecoveryStateChanged
+	}
+	state, err := request.Journal.Load(ctx)
+	if err != nil {
+		return "", journalError(err)
+	}
+	if state.Pending == nil || state.Revision != expectedRevision {
+		return "", ErrRecoveryStateChanged
+	}
+	if state.Pending.ConfirmedVersion != "" {
+		return state.Revision, nil
+	}
+	confirmed, err := request.Journal.Confirm(ctx, expectedRevision, report.RemoteVersion)
+	if err != nil {
+		return "", errors.Join(ErrRecoveryRequired, journalError(err))
+	}
+	return confirmed.Revision, nil
+}
+
 func (client *Client) openSnapshot(ctx context.Context, passphrase, sealed []byte) (Baseline, error) {
 	plain, err := client.cipher.Open(ctx, passphrase, sealed)
 	if err != nil {

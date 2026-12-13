@@ -1067,6 +1067,12 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 }
 
 func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
+	test.Run("confirmed", func(test *testing.T) { runSyncTargetRecovery(test, false) })
+	test.Run("lost acknowledgement", func(test *testing.T) { runSyncTargetRecovery(test, true) })
+}
+
+func runSyncTargetRecovery(test *testing.T, lostAck bool) {
+	test.Helper()
 	t := test
 	var remoteMu sync.Mutex
 	var remoteData []byte
@@ -1099,6 +1105,10 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 			}
 			remoteData = data
 			remoteVersion++
+			if lostAck {
+				response.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
 			response.Header().Set("ETag", `"sync-1"`)
 			response.WriteHeader(http.StatusCreated)
 		default:
@@ -1161,7 +1171,8 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := plan.Commit(owner.Context(), passphrase, nil); err != nil {
+		_, err = plan.Commit(owner.Context(), passphrase, nil)
+		if lostAck && !errors.Is(err, syncflow.ErrCommitUncertain) || !lostAck && err != nil {
 			t.Fatal(err)
 		}
 		if err := profile.Close(); err != nil {
@@ -1259,6 +1270,26 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 	app.Settle()
 	if len(stored.Records.Secrets) != 1 || stored.Records.Secrets[0] != customData.Secrets[0] {
 		t.Fatal("recovery did not preserve the committed local secret")
+	}
+	codec, err := settingsview.NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	connection, err := host.profile.Connect(test.Context(), syncprofile.ConnectOptions{
+		Enabled: true, Credentials: vault, Codec: codec, HTTPClient: server.Client(),
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	applied, err := connection.ReadApplied(test.Context(), passphrase)
+	if err != nil || applied.Baseline == nil || len(applied.Checkpoint) == 0 {
+		test.Fatalf("恢复后未发布基线与检查点: %v", err)
+	}
+	defer clear(applied.Checkpoint)
+	defer clearSyncSnapshot(applied.Baseline.Snapshot)
+	plugins, err := codec.Plugins(applied.Baseline.Snapshot)
+	if err != nil || len(plugins) != 1 || plugins[0].ID != "dev.example.remote" || len(installer.Snapshot().Records) != 0 {
+		test.Fatal("恢复后未保留远端独有插件意图或发生了自动安装")
 	}
 	remoteMu.Lock()
 	defer remoteMu.Unlock()

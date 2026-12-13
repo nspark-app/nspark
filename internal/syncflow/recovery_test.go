@@ -70,6 +70,57 @@ func TestRecoveryOnlyReadsAndAuthenticatesOriginalCandidate(test *testing.T) {
 	}
 }
 
+func TestConfirmRecoveryRequiresOriginalCandidateAndCurrentRevision(test *testing.T) {
+	journal := newJournal(test)
+	remote := &memoryRemote{afterWrite: func(syncremote.Object) (syncremote.Object, error) {
+		return syncremote.Object{}, syncremote.ErrUnavailable
+	}}
+	plan := prepareRecorded(test, remote, journal)
+	if _, err := plan.Commit(test.Context(), []byte(testPassphrase), nil); !errors.Is(err, syncflow.ErrCommitUncertain) {
+		test.Fatal(err)
+	}
+	before, err := journal.Load(test.Context())
+	if err != nil || before.Pending == nil || before.Pending.ConfirmedVersion != "" {
+		test.Fatal("未保留缺少回执的候选")
+	}
+	client := testClient(test, remote)
+	confirm := func(revision string) (string, error) {
+		return client.ConfirmRecovery(test.Context(), []byte(testPassphrase), syncflow.RecoveryRequest{
+			Enabled: true, Journal: journal,
+		}, revision)
+	}
+	if _, err := confirm("stale"); !errors.Is(err, syncflow.ErrRecoveryStateChanged) {
+		test.Fatalf("旧修订号返回 %v", err)
+	}
+	remote.exists = false
+	if _, err := confirm(before.Revision); !errors.Is(err, syncflow.ErrRecoveryStateChanged) {
+		test.Fatalf("远端缺失返回 %v", err)
+	}
+	remote.exists = true
+	original := remote.object.Data
+	remote.object.Data = before.Pending.Before
+	if _, err := confirm(before.Revision); !errors.Is(err, syncflow.ErrRecoveryStateChanged) || journal.confirms != 0 {
+		test.Fatalf("不同密文返回 %v，确认次数 %d", err, journal.confirms)
+	}
+	remote.object.Data = original
+	journal.confirmErr = syncjournal.ErrIO
+	if _, err := confirm(before.Revision); !errors.Is(err, syncflow.ErrRecoveryRequired) || !errors.Is(err, syncjournal.ErrIO) {
+		test.Fatalf("回执保存失败返回 %v", err)
+	}
+	journal.confirmErr = nil
+	revision, err := confirm(before.Revision)
+	if err != nil || revision == "" || revision == before.Revision {
+		test.Fatalf("补记回执失败: %v", err)
+	}
+	if repeated, err := confirm(revision); err != nil || repeated != revision || journal.confirms != 2 || remote.writes != 1 {
+		test.Fatalf("重复核对改变了已确认状态: %v", err)
+	}
+	after, err := journal.Load(test.Context())
+	if err != nil || after.Pending == nil || after.Pending.ConfirmedVersion != remote.object.Version || after.Baseline != nil {
+		test.Fatal("补记回执未保留待应用的候选")
+	}
+}
+
 func TestRecoveryRejectsUnauthenticatedLocalSnapshotsBeforeRemote(test *testing.T) {
 	for _, name := range []string{"before", "candidate", "baseline"} {
 		test.Run(name, func(test *testing.T) {

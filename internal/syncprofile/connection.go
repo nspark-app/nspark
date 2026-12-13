@@ -111,6 +111,18 @@ func (connection *Connection) InspectRecovery(ctx context.Context, passphrase []
 	})
 }
 
+// ConfirmRecovery 按固定目标重读远端，只为已核对的原始候选补记回执。
+func (connection *Connection) ConfirmRecovery(ctx context.Context, passphrase []byte, revision string) (string, error) {
+	operation, finish, err := connection.begin(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer finish()
+	return connection.client.ConfirmRecovery(operation, passphrase, syncflow.RecoveryRequest{
+		Enabled: true, Journal: connection.profile.journal,
+	}, revision)
+}
+
 // CompleteApplied 不代替偏好/插件应用；只在宿主确认全部本地提交后调用。
 func (connection *Connection) CompleteApplied(
 	ctx context.Context,

@@ -1361,20 +1361,14 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 		return err
 	}
 	defer clear(encoded)
-	latest, err := job.connection.InspectRecovery(ctx, passphrase)
+	confirmedRevision, err := job.connection.ConfirmRecovery(ctx, passphrase, expectedRevision)
 	if err != nil {
+		job.mu.Lock()
+		job.recoveryObserved = settingsview.SyncRecoveryUninspected
+		job.mu.Unlock()
 		return err
 	}
-	defer clearSyncSnapshot(latest.Before)
-	defer clearSyncSnapshot(latest.Candidate)
-	defer clearSyncSnapshot(latest.Remote)
-	job.mu.Lock()
-	job.recoveryObserved = syncRecoveryObservation(latest.RemoteState)
-	job.mu.Unlock()
-	if latest.RemoteState != syncflow.RecoveryRemoteCandidate || latest.JournalRevision != expectedRevision {
-		return syncflow.ErrRecoveryStateChanged
-	}
-	_, err = job.connection.CompleteApplied(ctx, passphrase, latest.JournalRevision, encoded)
+	_, err = job.connection.CompleteApplied(ctx, passphrase, confirmedRevision, encoded)
 	return err
 }
 

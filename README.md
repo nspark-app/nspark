@@ -470,6 +470,8 @@ try {
 
 `TestPluginRunnerUIStateSurvivesNativeHideRestore` 验证真实 TSX 会话在面板隐藏后经托盘/再次启动的 `Focus` 路径及快捷键的 `Toggle` 路径恢复时保留同一页面状态，也验证同应用另一原生窗口取得前台导致失焦隐藏后恢复同一会话；恢复期届满后重新打开为新会话。测试时钟仍需显式推进，不覆盖外部应用切换、真实墙钟时长、DPI 或多屏场景。
 
+另有 `TestPlaygroundWindowLifecycle` 用本地插件测试台源码验证子窗口。只对已检查过的可信源码运行。在 `internal/plugin/runtime` 目录设置 `GOFLAGS=-mod=readonly -tags=integration`，再运行 `nsgo test -target windows -env NSPARK_EXAMPLE_PROJECT=<测试台源码绝对路径> -run '^TestPlaygroundWindowLifecycle$'`。测试编译并执行 `src/main.tsx`，使用临时安装记录，只开放子窗口能力。未指定项目时跳过。
+
 内部运行会话另有受控 TSX 测试，**会执行测试文件内自制的代码**，不读取或运行真实用户包。它们使用临时 Store，在无头模式验证合同，并可经官方 CLI 验证原生视图、错误、加载取消与关闭：
 
 ```powershell

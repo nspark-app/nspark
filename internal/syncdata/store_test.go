@@ -106,6 +106,58 @@ func TestStoreRejectsStaleRevisionWithoutChangingState(t *testing.T) {
 	}
 }
 
+func TestStoreVerifiedSnapshotChecksLiveFile(test *testing.T) {
+	requireStorePlatform(test)
+	for _, scenario := range []string{"missing", "corrupt", "changed revision", "changed records"} {
+		test.Run(scenario, func(test *testing.T) {
+			directory := test.TempDir()
+			store := openTestStore(test, directory, testStoreKey(test))
+			if initial, err := store.VerifiedSnapshot(test.Context()); err != nil || initial.Revision != "" {
+				test.Fatalf("首次读取空目录失败: %v", err)
+			}
+			state, err := store.Replace(test.Context(), "", testStoreRecords())
+			if err != nil {
+				test.Fatal(err)
+			}
+			ctx, cancel := context.WithCancel(test.Context())
+			cancel()
+			if _, err := store.VerifiedSnapshot(ctx); !errors.Is(err, context.Canceled) {
+				test.Fatalf("取消核验返回 %v", err)
+			}
+			if got, err := store.VerifiedSnapshot(test.Context()); err != nil || !reflect.DeepEqual(got, state) {
+				test.Fatalf("取消核验影响后续读取: %v", err)
+			}
+			path := filepath.Join(directory, storeFilename)
+			switch scenario {
+			case "missing":
+				err = os.Remove(path)
+			case "corrupt":
+				err = os.WriteFile(path, []byte("invalid"), 0o600)
+			default:
+				if scenario == "changed revision" {
+					state.Revision = strings.Repeat("A", 26)
+				} else {
+					state.Records.Commands[0].Name = "另一个名称"
+				}
+				encoded, encodeErr := store.encode(state)
+				if encodeErr != nil {
+					test.Fatal(encodeErr)
+				}
+				err = os.WriteFile(path, encoded, 0o600)
+			}
+			if err != nil {
+				test.Fatal(err)
+			}
+			if got, err := store.VerifiedSnapshot(test.Context()); !errors.Is(err, ErrStoreUncertain) || got.Revision != "" {
+				test.Fatalf("外部文件变化后核验返回 %v", err)
+			}
+			if _, err := store.Snapshot(); !errors.Is(err, ErrStoreUncertain) {
+				test.Fatalf("文件变化后仍允许读取缓存: %v", err)
+			}
+		})
+	}
+}
+
 func TestStoreRejectsWrongKeyAndTampering(t *testing.T) {
 	requireStorePlatform(t)
 	directory := t.TempDir()

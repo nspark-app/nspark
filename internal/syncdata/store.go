@@ -183,6 +183,31 @@ func (store *Store) Snapshot() (StoreState, error) {
 	return store.state.Clone(), nil
 }
 
+// VerifiedSnapshot 在后台重新读取并认证磁盘文件，防止用已失效的内存快照同步。
+func (store *Store) VerifiedSnapshot(ctx context.Context) (StoreState, error) {
+	if store == nil {
+		return StoreState{}, ErrStore
+	}
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if err := store.available(); err != nil {
+		return StoreState{}, err
+	}
+	return store.verifyLocked(ctx)
+}
+
+func (store *Store) verifyLocked(ctx context.Context) (StoreState, error) {
+	current, err := store.read(ctx)
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return StoreState{}, err
+	}
+	if err != nil || current.Revision != store.state.Revision || !Equal(current.Records, store.state.Records) {
+		store.uncertain = true
+		return StoreState{}, ErrStoreUncertain
+	}
+	return current, nil
+}
+
 // Replace 以 expected 修订号提交完整本地数据；写入失败不报告成功。
 func (store *Store) Replace(ctx context.Context, expected string, records Records) (StoreState, error) {
 	if store == nil {
@@ -203,15 +228,10 @@ func (store *Store) Replace(ctx context.Context, expected string, records Record
 	if err != nil {
 		return StoreState{}, err
 	}
-	current, err := store.read(ctx)
-	if err != nil || current.Revision != store.state.Revision || !recordsEqual(current.Records, store.state.Records) {
-		store.uncertain = true
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return StoreState{}, err
-		}
-		return StoreState{}, ErrStoreUncertain
+	if _, err := store.verifyLocked(ctx); err != nil {
+		return StoreState{}, err
 	}
-	if expected != "" && recordsEqual(store.state.Records, validated) {
+	if expected != "" && Equal(store.state.Records, validated) {
 		return store.state.Clone(), nil
 	}
 	next := StoreState{Revision: rand.Text(), Records: validated}
@@ -404,10 +424,6 @@ func validateRecords(records Records) (Records, error) {
 		return Records{}, err
 	}
 	return List(snapshot)
-}
-
-func recordsEqual(left, right Records) bool {
-	return slices.Equal(left.Commands, right.Commands) && slices.Equal(left.Aliases, right.Aliases) && slices.Equal(left.Secrets, right.Secrets)
 }
 
 func cloneRecords(records Records) Records {

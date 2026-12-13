@@ -30,6 +30,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		name       string
 		permission string
 	}{
+		{name: "storage", permission: capability.Storage},
 		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
@@ -88,6 +89,8 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			harness.sessions <- session
 			harness.open(test)
 			switch example.name {
+			case "storage":
+				verifyGeneratedStorage(test, harness)
 			case "file-read":
 				verifyGeneratedFileRead(test, harness)
 			case "file-write":
@@ -95,6 +98,17 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			case "background":
 				verifyGeneratedBackgroundTimer(test, harness)
 			}
+		})
+	}
+}
+
+func verifyGeneratedStorage(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	for count := 1; count <= 2; count++ {
+		want := "已保存计数 " + strconv.Itoa(count)
+		harness.surface.Press("id:example-action")
+		harness.app.WaitUntil(5*time.Second, func() bool {
+			return harness.surface.Find("id:example-status").Text == want
 		})
 	}
 }

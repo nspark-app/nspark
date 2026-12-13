@@ -30,7 +30,11 @@ mount(() => <Text testID="entry-result">{out}</Text>);
 // Host 方法取得自身 code；未指定入口时不注入 Host。
 func TestPluginEntryCodeReachesHost(t *testing.T) {
 	code := compileSessionSource(t, entryPluginSource)
-	store, record, _ := sessionFixture(t, code, nil)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Entries = []manifest.Entry{
+			{Code: "clock", Title: "时钟", Params: map[string]string{"mode": "compact"}},
+		}
+	})
 
 	options := sessionOptions()
 	options.EntryCode = "clock"
@@ -91,6 +95,10 @@ host.on("plugin.entry.update", async update => {
 mount(() => <Text testID="entry-update-state">{state}</Text>);`)
 	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
 		record.Manifest.Singleton = true
+		record.Manifest.Entries = []manifest.Entry{
+			{Code: "clock", Title: "时钟", Params: map[string]string{"mode": "clock"}},
+			{Code: "countdown", Title: "倒计时", Params: map[string]string{"mode": "compact"}},
+		}
 	})
 	options := sessionOptions()
 	options.EntryCode = "clock"

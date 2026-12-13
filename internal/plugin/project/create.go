@@ -152,6 +152,8 @@ nspark-dev check 与 test-install 默认不声明任何能力；清单新增能�
 
 ## 本地命令
 
+    nspark-dev run .
+    nspark-dev run -entry <code> .
     nspark-dev preview .
     nspark-dev types .
     nspark-dev pack -output <package>.nspp .
@@ -259,6 +261,9 @@ releaseAsset 一致，可在工作流中改名后再上传。
 ## 当前边界
 
 - 本模板不申请任何能力，也不包含敏感 API 示例。
+- `run` 直接加载本地目录并支持热更新；`-entry` 只支持普通文本界面入口。
+  开发窗口会明确标记开发模式，不授予文件、网络、存储、子窗口或辅助程序能力。
+  入口 ID 或静态参数发生变化后需重启开发窗口。
 - pack 只编译 -source 指定的源入口（默认 src/main.tsx），并显式收集图标与
   -resource 资源；manifest.json 的 entry 是编译后输出文件名，不是编译源。
   不会默认打包整个项目、.git 或 .env，但不会识别资源中隐藏的所有秘密。

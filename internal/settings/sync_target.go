@@ -120,6 +120,10 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		if next == nil || *next != syncprofile.WebDAV && *next != syncprofile.GitHub {
 			return
 		}
+		if kind.GetUntracked() == syncprofile.GitHub && *next != syncprofile.GitHub && options.GitHub.Cancel != nil {
+			options.GitHub.Cancel()
+			selectedRepository.Set("")
+		}
 		kind.Set(*next)
 		secret.Set("")
 	}

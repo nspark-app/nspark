@@ -605,22 +605,40 @@ func (host *syncTargetHost) ensureCustomDataStore(ctx context.Context) error {
 }
 
 func (host *syncTargetHost) configureGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
+	host.saveGitHubTarget(ctx, target, host.configure, done)
+}
+
+func (host *syncTargetHost) switchGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
+	host.saveGitHubTarget(ctx, target, host.switchTarget, done)
+}
+
+// 设备登录仅用于本次列出的自有仓库。保存完成后同时结束登录态，避免下一次新增目标复用旧列表。
+func (host *syncTargetHost) saveGitHubTarget(
+	ctx context.Context, target syncprofile.Target,
+	save func(context.Context, syncprofile.Target, []byte, func(error)), done func(error),
+) {
 	if done == nil || host == nil || host.closed {
 		return
 	}
-	if ctx == nil {
+	if ctx == nil || target.Kind != syncprofile.GitHub || target.Endpoint != "https://api.github.com" {
 		done(githubaccount.ErrInvalidRequest)
 		return
 	}
-	if len(host.githubToken) == 0 {
+	account := host.githubAccountState()
+	if account.Busy {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	if !account.Authenticated || len(host.githubToken) == 0 || !slices.ContainsFunc(account.Repositories, func(repo settingsview.GitHubRepository) bool {
+		return repo.Owner == target.Owner && repo.Name == target.Repository
+	}) {
 		done(githubaccount.ErrUnauthorized)
 		return
 	}
-	secret := bytes.Clone(host.githubToken)
-	host.configure(ctx, target, secret, func(err error) {
-		clear(secret)
-		if err == nil {
-			host.clearGitHubToken()
+	generation := host.githubGeneration
+	save(ctx, target, host.githubToken, func(err error) {
+		if err == nil && host.githubGeneration == generation {
+			host.cancelGitHub()
 		}
 		done(err)
 	})
@@ -1791,22 +1809,6 @@ func (host *syncTargetHost) selectedTargetState(ctx context.Context) (settingsvi
 		state.Problem = settingsview.SyncTargetError(syncflow.ErrRecoveryRequired)
 	}
 	return state, nil
-}
-
-func (host *syncTargetHost) switchGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
-	if done == nil || host.closed {
-		return
-	}
-	if target.Kind != syncprofile.GitHub || target.Endpoint != "https://api.github.com" || len(host.githubToken) == 0 {
-		done(githubaccount.ErrUnauthorized)
-		return
-	}
-	host.switchTarget(ctx, target, host.githubToken, func(err error) {
-		if err == nil {
-			host.clearGitHubToken()
-		}
-		done(err)
-	})
 }
 
 // 切换已有目标只读回该身份的凭据。新增目标的凭据必须等独立身份持久化后才可写入。

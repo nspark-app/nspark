@@ -407,6 +407,16 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 		Repository: "sync", Path: "nspark-sync.json",
 	}
 	configured := make(chan error, 1)
+	for _, invalid := range []syncprofile.Target{
+		fixtureSyncTarget(),
+		{Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice", Repository: "unlisted", Path: "sync.json"},
+	} {
+		app.Post(func() { host.configureGitHub(test.Context(), invalid, func(err error) { configured <- err }) })
+		app.WaitUntil(5*time.Second, func() bool { return len(configured) > 0 })
+		if err := <-configured; err == nil || syncHostState(app, host).Configured {
+			test.Fatal("设备登录被用于非 GitHub 目标或未列出的仓库")
+		}
+	}
 	app.Post(func() { host.configureGitHub(test.Context(), target, func(err error) { configured <- err }) })
 	app.WaitUntil(5*time.Second, func() bool {
 		select {
@@ -422,6 +432,9 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 	state := syncHostState(app, host)
 	if !state.Configured || !state.CredentialReady || state.Target != target || len(host.githubToken) != 0 {
 		test.Fatal("GitHub target or Windows credential state was not confirmed")
+	}
+	if account := syncGitHubState(app, host); account.Authenticated || !account.Available || account.Login != "" || len(account.Repositories) != 0 {
+		test.Fatal("保存后仍显示已结束的临时登录状态")
 	}
 	vault.mu.Lock()
 	defer vault.mu.Unlock()

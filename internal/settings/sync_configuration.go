@@ -270,6 +270,17 @@ func (codec *SyncConfigurationCodec) HasCustomData(snapshot syncmerge.Snapshot) 
 	return syncdata.HasLiveRecords(configurationCustomData(snapshot)), nil
 }
 
+// HasCustomDataRecords 判断候选是否带有自定义数据记录，包括墓碑。
+// 提交本地数据时，墓碑也必须落成本机空快照，不能被当成“没有数据”跳过。
+func (codec *SyncConfigurationCodec) HasCustomDataRecords(snapshot syncmerge.Snapshot) (bool, error) {
+	data, err := codec.Encode(snapshot)
+	clear(data)
+	if err != nil {
+		return false, err
+	}
+	return len(configurationCustomData(snapshot)) > 0, nil
+}
+
 func validateConfiguration(snapshot syncmerge.Snapshot) error {
 	if _, err := syncPreferenceValues(snapshot); err != nil {
 		return err

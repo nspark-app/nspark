@@ -544,6 +544,46 @@ func TestSyncTargetHostPersistsAndKeepsApplicationLifetime(test *testing.T) {
 	}
 }
 
+func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("custom-data-test-secret")); err != nil {
+		test.Fatal(err)
+	}
+
+	result := make(chan error, 1)
+	app.Post(func() {
+		result <- host.ensureCustomDataStore(test.Context())
+	})
+	var ensureErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case ensureErr = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	if ensureErr != nil {
+		test.Fatalf("ensureCustomDataStore() = %v", ensureErr)
+	}
+	app.Post(func() {
+		state, err := host.customDataStore.Snapshot()
+		if err != nil || state.Revision != "" || len(state.Records.Commands)+len(state.Records.Aliases)+len(state.Records.Secrets) != 0 {
+			test.Errorf("custom data initial state = %+v, %v", state, err)
+		}
+	})
+	app.Settle()
+
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	customID := customDataCredentialID(host.profile.ID())
+	if bytes.Equal(vault.values[customID], vault.values[host.profile.ID()]) || len(vault.values[customID]) != 32 {
+		test.Fatal("custom data key was not stored under an independent credential")
+	}
+}
+
 func TestSyncTargetCredentialFailuresPreserveTargetAndAllowRetry(test *testing.T) {
 	if nsgotest.Target() != "" {
 		test.Skip("故障注入在无头模式验证")

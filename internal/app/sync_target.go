@@ -3,9 +3,14 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/base32"
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"time"
 	"unicode/utf8"
@@ -56,6 +61,7 @@ type syncTargetHost struct {
 	state            *core.Signal[settingsview.SyncTargetState]
 	workers          sync.WaitGroup
 	profile          *syncprofile.Profile
+	customDataStore  *syncdata.Store
 	installer        *installflow.Installer
 	previewJob       *syncPreviewJob
 	httpClient       *http.Client
@@ -321,6 +327,58 @@ func (host *syncTargetHost) clearGitHubToken() {
 	host.githubToken = nil
 }
 
+// customDataCredentialID 将同步 profile 绑定到独立的本机数据密钥，不把 profile
+// ID、目标地址或密钥内容直接作为凭据管理器的可见标识。
+func customDataCredentialID(profileID string) string {
+	digest := sha256.Sum256([]byte("nspark.syncdata.key.v1\x00" + profileID))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
+}
+
+// ensureCustomDataStore 延迟初始化自定义数据源，避免仅配置同步目标就创建空数据密钥。
+// 已存在的数据文件使用新密钥打开失败时直接拒绝，不把不可解密的数据当作空快照。
+func (host *syncTargetHost) ensureCustomDataStore(ctx context.Context) error {
+	if host.customDataStore != nil {
+		return nil
+	}
+	if host.profile == nil {
+		return syncprofile.ErrNotConfigured
+	}
+	keyID := customDataCredentialID(host.profile.ID())
+	key, err := host.credentials.Get(keyID)
+	if errors.Is(err, synccredential.ErrNotFound) {
+		if _, fileErr := os.Stat(filepath.Join(host.dataDir, "sync", "data.json")); fileErr == nil {
+			clear(key)
+			return syncprofile.ErrCredential
+		} else if !errors.Is(fileErr, os.ErrNotExist) {
+			clear(key)
+			return syncdata.ErrStore
+		}
+		key, err = syncdata.NewKey()
+		if err == nil {
+			err = host.credentials.Set(keyID, key)
+		}
+		if err == nil {
+			var stored []byte
+			stored, err = host.credentials.Get(keyID)
+			if err == nil && !bytes.Equal(stored, key) {
+				err = synccredential.ErrInvalidCredential
+			}
+			clear(stored)
+		}
+	}
+	if err != nil {
+		clear(key)
+		return syncprofile.ErrCredential
+	}
+	store, err := syncdata.OpenStore(ctx, filepath.Join(host.dataDir, "sync"), key)
+	clear(key)
+	if err != nil {
+		return err
+	}
+	host.customDataStore = store
+	return nil
+}
+
 func (host *syncTargetHost) configureGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
 	if done == nil || host == nil || host.closed {
 		return
@@ -356,6 +414,8 @@ type syncPreviewJob struct {
 	applied         syncflow.AppliedState
 	checkpoint      *syncinventory.Checkpoint
 	preferences     syncmerge.Snapshot
+	customRevision  string
+	customData      syncdata.Records
 	records         []catalog.Record
 	guard           *settingsview.PreferenceGuard
 	lease           *installflow.SnapshotLease
@@ -413,6 +473,9 @@ func (host *syncTargetHost) previewReadRemote(job *syncPreviewJob) {
 	job.mu.Unlock()
 	codec, err := settingsview.NewSyncConfigurationCodec()
 	if err == nil {
+		err = host.ensureCustomDataStore(ctx)
+	}
+	if err == nil {
 		var connection *syncprofile.Connection
 		connection, err = host.profile.Connect(ctx, syncprofile.ConnectOptions{
 			Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
@@ -459,9 +522,17 @@ func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
 	if err == nil {
 		var preferences syncmerge.Snapshot
 		preferences, err = settingsview.CaptureSyncPreferencesWithGuard(host.owner, guard)
+		var customState syncdata.StoreState
+		if err == nil && host.customDataStore == nil {
+			err = syncdata.ErrStore
+		}
+		if err == nil {
+			customState, err = host.customDataStore.Snapshot()
+		}
 		if err == nil {
 			job.mu.Lock()
 			job.preferences, job.records, job.guard, job.lease = preferences, lease.Records(), guard, lease
+			job.customRevision, job.customData = customState.Revision, customState.Records
 			job.mu.Unlock()
 		}
 	}
@@ -491,13 +562,13 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	job.mu.Lock()
 	ctx, passphrase := job.ctx, job.passphrase
 	connection, applied, checkpoint := job.connection, job.applied, job.checkpoint
-	preferences, records := job.preferences, job.records
+	preferences, customData, records := job.preferences, job.customData, job.records
 	job.mu.Unlock()
 	baseline := syncmerge.Snapshot(nil)
 	if applied.Baseline != nil {
 		baseline = applied.Baseline.Snapshot
 	}
-	local, err := settingsview.BuildSyncConfigurationSnapshot(preferences, records, baseline, checkpoint)
+	local, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, records, &customData, baseline, checkpoint)
 	var plan *syncprofile.Plan
 	if err == nil {
 		plan, err = connection.Prepare(ctx, passphrase, syncflow.RecordedRequest{
@@ -507,17 +578,6 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	var preview syncflow.Preview
 	if err == nil {
 		preview, err = plan.Preview()
-	}
-	if err == nil {
-		codec, codecErr := settingsview.NewSyncConfigurationCodec()
-		err = codecErr
-		if err == nil {
-			var hasCustomData bool
-			hasCustomData, err = codec.HasCustomData(preview.AutoMerged)
-			if err == nil && hasCustomData {
-				err = syncdata.ErrDataUnavailable
-			}
-		}
 	}
 	if err == nil {
 		job.mu.Lock()
@@ -579,6 +639,8 @@ type syncCommitResult struct {
 	result  syncflow.CommitResult
 	values  map[string]string
 	plugins []syncinventory.Plugin
+	data    syncdata.Records
+	hasData bool
 }
 
 func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte, choices []settingsview.SyncPreviewChoice, done func(error)) {
@@ -648,6 +710,12 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 				committed.values, err = codec.Values(result.Snapshot)
 				if err == nil {
 					committed.plugins, err = codec.Plugins(result.Snapshot)
+				}
+				if err == nil {
+					committed.data, err = codec.CustomData(result.Snapshot)
+				}
+				if err == nil {
+					committed.hasData, err = codec.HasCustomDataRecords(result.Snapshot)
 				}
 				if err == nil {
 					job.mu.Lock()
@@ -800,6 +868,12 @@ func (host *syncTargetHost) applyCommitted(job *syncPreviewJob, committed syncCo
 			job.mu.Unlock()
 			defer clear(checkpointPassphrase)
 			applyErr := host.applyPluginIntent(operation, job, committed.plugins)
+			if applyErr == nil && committed.hasData {
+				job.mu.Lock()
+				expectedDataRevision := job.customRevision
+				job.mu.Unlock()
+				applyErr = host.applyCustomData(operation, expectedDataRevision, committed.data)
+			}
 			if applyErr == nil {
 				checkpoint, checkpointErr := settingsview.NewSyncConfigurationCodec()
 				if checkpointErr == nil {
@@ -853,6 +927,16 @@ func (host *syncTargetHost) applyPluginIntent(ctx context.Context, job *syncPrev
 		}
 	}
 	return nil
+}
+
+// applyCustomData 只提交已经通过远端合并和冲突选择的数据，并以预览时的
+// 本机 revision 做 CAS；期间本机数据有变化就停止提交，交给恢复流程核对。
+func (host *syncTargetHost) applyCustomData(ctx context.Context, expected string, records syncdata.Records) error {
+	if host.customDataStore == nil {
+		return syncdata.ErrStore
+	}
+	_, err := host.customDataStore.Replace(ctx, expected, records)
+	return err
 }
 
 func validateSyncPluginIntent(current []catalog.Record, plugins []syncinventory.Plugin) (map[string]bool, error) {
@@ -1249,6 +1333,10 @@ func (host *syncTargetHost) Close() {
 		_ = host.profile.Close()
 		host.profile = nil
 	}
+	if host.customDataStore != nil {
+		_ = host.customDataStore.Close()
+		host.customDataStore = nil
+	}
 }
 
 func validAccessSecret(secret []byte) bool {
@@ -1269,6 +1357,10 @@ func syncTargetProblem(err error) string {
 		return "目标已变化，不能复用旧身份；请重启后核对"
 	case errors.Is(err, syncprofile.ErrUnsupportedPlatform):
 		return "当前平台暂不支持同步目标"
+	case errors.Is(err, syncdata.ErrStoreConflict):
+		return "本机自定义数据在预览后发生变化；未继续应用同步结果，请重新预览"
+	case errors.Is(err, syncdata.ErrStoreUncertain), errors.Is(err, syncdata.ErrStore), errors.Is(err, syncdata.ErrStoreFormat):
+		return "本机自定义数据不可用；已停止同步修改，请重启后核对"
 	case errors.Is(err, syncdata.ErrDataUnavailable):
 		return "同步包含尚未接入本机的数据类型；未修改本机或远端"
 	default:

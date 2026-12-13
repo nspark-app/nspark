@@ -10,6 +10,7 @@ import (
 	"os/signal"
 
 	"github.com/nspark-dev/nspark/internal/app"
+	"github.com/nspark-dev/nspark/internal/githubaccount"
 	"github.com/nspark-dev/nspark/internal/platform/windows"
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
@@ -34,6 +35,14 @@ func main() {
 	)
 	a.EnablePreferencePersistence()
 	a.EnableSyncTargetSettings()
+	if clientID := os.Getenv("NSPARK_GITHUB_OAUTH_CLIENT_ID"); clientID != "" {
+		client, err := githubaccount.New(githubaccount.Config{ClientID: clientID})
+		if err != nil {
+			slog.Error("GitHub 登录配置不可用；WebDAV 同步仍可使用")
+		} else {
+			a.EnableGitHubAccount(client)
+		}
+	}
 	// 正式入口按用户设置自动检查插件更新；用户可在设置中关闭。
 	a.EnableAutomaticUpdateCheck()
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {

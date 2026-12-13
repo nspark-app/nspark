@@ -26,12 +26,24 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	owner := core.NewSignal(scope, "")
 	repository := core.NewSignal(scope, "")
 	path := core.NewSignal(scope, "nspark-sync.json")
+	repositoryName := core.NewSignal(scope, "nspark-sync")
+	repositoryDescription := core.NewSignal(scope, "Encrypted NSpark sync data")
+	selectedRepository := core.NewSignal(scope, "")
 	secret := core.NewSignal(scope, "")
 	passphrase := core.NewSignal(scope, "")
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
 	deleteOpen := core.NewSignal(scope, false)
 	state := SyncTargetState{}
+	githubStateFunc := func() GitHubAccountState {
+		if options.GitHub.State == nil {
+			return GitHubAccountState{}
+		}
+		return options.GitHub.State()
+	}
+	if options.GitHub.Cancel != nil {
+		scope.Cleanup(options.GitHub.Cancel)
+	}
 	if options.State != nil {
 		state = core.Untracked(scope, options.State)
 		if state.Configured {
@@ -62,7 +74,8 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	})
 	disabled := func() bool {
 		current := stateFunc()
-		return options.State == nil || options.Configure == nil || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
+		configureUnavailable := options.Configure == nil && options.ConfigureGitHub == nil
+		return options.State == nil || configureUnavailable || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
 	}
 	deleteDisabled := func() bool {
 		current := stateFunc()
@@ -127,10 +140,21 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	githubFields := func() core.Node {
 		return core.Show{When: func() bool { return kind.Get() == syncprofile.GitHub }, Then: func(*core.Scope) core.Node {
 			return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
-				input("app-settings-sync-endpoint", "GitHub API 地址", "https://api.github.com", apiEndpoint.Get, apiEndpoint.Set, false),
-				input("app-settings-sync-owner", "仓库所有者", "", owner.Get, owner.Set, false),
-				input("app-settings-sync-repository", "仓库名称", "", repository.Get, repository.Set, false),
-				input("app-settings-sync-path", "加密文件路径", "nspark-sync.json", path.Get, path.Set, false),
+				core.Dynamic(func(*core.Scope) core.Node {
+					current := githubStateFunc()
+					return githubDevicePanel(
+						scope, options.GitHub, func() GitHubAccountState { return current }, selectedRepository, repositoryName,
+						repositoryDescription, status, failed, colors, inputStyle, labelStyle,
+					)
+				}),
+				core.Show{When: func() bool { return !githubStateFunc().Available }, Then: func(*core.Scope) core.Node {
+					return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+						input("app-settings-sync-endpoint", "GitHub API 地址", "https://api.github.com", apiEndpoint.Get, apiEndpoint.Set, false),
+						input("app-settings-sync-owner", "仓库所有者", "", owner.Get, owner.Set, false),
+						input("app-settings-sync-repository", "仓库名称", "", repository.Get, repository.Set, false),
+						input("app-settings-sync-path", "加密文件路径", "nspark-sync.json", path.Get, path.Set, false),
+					}}
+				}},
 			}}
 		}}
 	}
@@ -145,12 +169,21 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		if disabled() {
 			return
 		}
+		githubAccount := githubStateFunc()
+		useGitHubAccount := kind.GetUntracked() == syncprofile.GitHub && githubAccount.Available
+		if useGitHubAccount && (!githubAccount.Authenticated || len(githubAccount.Repositories) == 0) {
+			failed.Set(true)
+			status.Set("请先使用 GitHub 登录，并选择或创建一个私有仓库")
+			return
+		}
 		value := secret.GetUntracked()
 		secret.Set("")
 		if value == "" {
-			failed.Set(true)
-			status.Set("请输入访问密码或令牌")
-			return
+			if !useGitHubAccount {
+				failed.Set(true)
+				status.Set("请输入访问密码或令牌")
+				return
+			}
 		}
 		if len(value) > synccredential.MaxSecretBytes {
 			failed.Set(true)
@@ -161,8 +194,14 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		if !current.Configured {
 			target = syncprofile.Target{Kind: kind.GetUntracked()}
 			if target.Kind == syncprofile.GitHub {
-				target.Endpoint, target.Owner = apiEndpoint.GetUntracked(), owner.GetUntracked()
-				target.Repository, target.Path = repository.GetUntracked(), path.GetUntracked()
+				if useGitHubAccount {
+					item := selectedGitHubRepository(githubAccount, selectedRepository.GetUntracked())
+					target.Endpoint, target.Owner, target.Repository = "https://api.github.com", item.Owner, item.Name
+					target.Path = path.GetUntracked()
+				} else {
+					target.Endpoint, target.Owner = apiEndpoint.GetUntracked(), owner.GetUntracked()
+					target.Repository, target.Path = repository.GetUntracked(), path.GetUntracked()
+				}
 			} else {
 				target.Endpoint, target.Username = endpoint.GetUntracked(), username.GetUntracked()
 			}
@@ -174,6 +213,26 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		}
 		failed.Set(false)
 		status.Set("正在保存目标和本机凭据…")
+		if useGitHubAccount {
+			if options.ConfigureGitHub == nil {
+				failed.Set(true)
+				status.Set("请先使用 GitHub 登录并选择私有仓库")
+				return
+			}
+			options.ConfigureGitHub(pageContext, target, func(err error) {
+				if scope.Disposed() {
+					return
+				}
+				if err != nil {
+					failed.Set(true)
+					status.Set(syncTargetError(err))
+					return
+				}
+				failed.Set(false)
+				status.Set("GitHub 私有仓库已保存；同步令牌仅保存在此 Windows 用户的凭据存储中")
+			})
+			return
+		}
 		secretBytes := []byte(value)
 		options.Configure(pageContext, target, secretBytes, func(err error) {
 			if scope.Disposed() {
@@ -339,16 +398,21 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				}
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 			}),
-			core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
-				core.Text{ContentFunc: credentialLabel, Style: labelStyle},
-				core.Input{
-					TestID: "app-settings-sync-credential", LabelFunc: credentialLabel,
-					Placeholder: "只保存在此 Windows 用户的凭据存储中",
-					Masked:      true, MaxLength: synccredential.MaxSecretBytes, Value: secret.Get, OnChange: secret.Set,
-					Disabled: disabled, Style: inputStyle,
-				},
-				core.Text{Content: "不会保存同步口令，也不会验证连接或上传数据。",
-					Style: core.Style{Color: colors.subtle, FontSize: 12}},
+			core.Show{When: func() bool {
+				current := stateFunc()
+				return current.Configured || kind.Get() == syncprofile.WebDAV || !githubStateFunc().Available
+			}, Then: func(*core.Scope) core.Node {
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+					core.Text{ContentFunc: credentialLabel, Style: labelStyle},
+					core.Input{
+						TestID: "app-settings-sync-credential", LabelFunc: credentialLabel,
+						Placeholder: "只保存在此 Windows 用户的凭据存储中",
+						Masked:      true, MaxLength: synccredential.MaxSecretBytes, Value: secret.Get, OnChange: secret.Set,
+						Disabled: disabled, Style: inputStyle,
+					},
+					core.Text{Content: "不会保存同步口令，也不会验证连接或上传数据。",
+						Style: core.Style{Color: colors.subtle, FontSize: 12}},
+				}}
 			}},
 			core.Show{When: func() bool { return stateFunc().Configured }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
@@ -455,6 +519,9 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					if stateFunc().Busy {
 						return "正在处理…"
 					}
+					if kind.Get() == syncprofile.GitHub && githubStateFunc().Available {
+						return "保存 GitHub 同步仓库"
+					}
 					if stateFunc().Configured {
 						return "更新本机凭据"
 					}
@@ -519,6 +586,197 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 			}})
 	}
 	return core.View{TestID: "app-settings-sync-preview-diff", Style: core.Style{Direction: core.Column, Gap: 8}, Children: rows}
+}
+
+func githubDevicePanel(
+	scope *core.Scope,
+	options GitHubAccountOptions,
+	state func() GitHubAccountState,
+	selected *core.Signal[string],
+	repositoryName *core.Signal[string],
+	repositoryDescription *core.Signal[string],
+	status *core.Signal[string],
+	failed *core.Signal[bool],
+	colors settingsTheme,
+	inputStyle core.Style,
+	labelStyle core.Style,
+) core.Node {
+	account := func() GitHubAccountState {
+		if state == nil {
+			return GitHubAccountState{}
+		}
+		return state()
+	}
+	selectedItem := func() GitHubRepository {
+		return selectedGitHubRepository(account(), selected.Get())
+	}
+	repositoryItems := func() []base.SelectItem {
+		current := account()
+		items := make([]base.SelectItem, 0, len(current.Repositories))
+		for _, repository := range current.Repositories {
+			items = append(items, base.SelectItem{Value: repository.FullName, Title: repository.FullName})
+		}
+		return items
+	}
+	return core.View{TestID: "app-settings-sync-github-account", Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
+		core.Show{When: func() bool { return account().Available }, Then: func(*core.Scope) core.Node {
+			current := account()
+			if !current.Authenticated {
+				children := []core.Node{
+					core.Text{Content: "登录 GitHub 后可选择或创建私有仓库；访问令牌只保存在此 Windows 用户的凭据存储中。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+					base.Button{
+						TestID: "app-settings-sync-github-login", Label: "登录 GitHub", Disabled: func() bool { return account().Busy || options.Login == nil },
+						Style: pluginSettingsSecondaryButtonStyle(colors), OnPress: func(core.PressEvent) {
+							if options.Login == nil {
+								return
+							}
+							status.Set("正在连接 GitHub…")
+							options.Login(scope.Context(), func(err error) {
+								if scope.Disposed() {
+									return
+								}
+								if err != nil {
+									failed.Set(true)
+									status.Set("GitHub 登录未完成；可以重试或取消")
+									return
+								}
+								failed.Set(false)
+								status.Set("GitHub 登录成功，请选择或创建私有仓库")
+							})
+						},
+						Children: []core.Node{core.Text{ContentFunc: func() string {
+							if account().Busy {
+								return "正在等待 GitHub 授权…"
+							}
+							return "登录 GitHub"
+						}}},
+					},
+				}
+				if current.Prompt != nil {
+					children = append(children,
+						core.Text{TestID: "app-settings-sync-github-code", Content: "验证码：" + current.Prompt.UserCode,
+							Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
+						base.Button{
+							TestID: "app-settings-sync-github-open", Label: "打开 GitHub 验证页",
+							Disabled: func() bool { return options.OpenURL == nil },
+							Style:    pluginSettingsSecondaryButtonStyle(colors),
+							OnPress: func(core.PressEvent) {
+								prompt := account().Prompt
+								if prompt != nil && options.OpenURL != nil {
+									options.OpenURL(prompt.VerificationURL)
+								}
+							},
+							Children: []core.Node{core.Text{Content: "打开验证页"}},
+						},
+					)
+				}
+				if options.Cancel != nil {
+					children = append(children, base.Button{
+						TestID: "app-settings-sync-github-cancel", Label: "取消 GitHub 登录",
+						Disabled: func() bool { return !account().Busy },
+						Style:    pluginSettingsSecondaryButtonStyle(colors),
+						OnPress: func(core.PressEvent) {
+							options.Cancel()
+							status.Set("GitHub 登录已取消")
+						},
+						Children: []core.Node{core.Text{Content: "取消登录"}},
+					})
+				}
+				if current.Problem != "" {
+					children = append(children, core.Text{TestID: "app-settings-sync-github-problem", Role: core.RoleAlert,
+						Content: current.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
+				}
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
+			}
+			selectView := settingsSelect(colors)
+			selectView.TestID = "app-settings-sync-github-repository"
+			selectView.Label = "GitHub 私有仓库"
+			selectView.Items = repositoryItems
+			selectView.Value = func() *string {
+				item := selectedItem()
+				if item.FullName == "" {
+					return nil
+				}
+				value := item.FullName
+				return &value
+			}
+			selectView.Disabled = func() bool { return account().Busy || len(account().Repositories) == 0 }
+			selectView.OnChange = func(next *string) {
+				if next != nil {
+					selected.Set(*next)
+				}
+			}
+			selectView.Trigger = settingsSelectTrigger(colors, "app-settings-sync-github-repository-value", func() string {
+				if item := selectedItem(); item.FullName != "" {
+					return item.FullName
+				}
+				return "请选择私有仓库"
+			})
+			children := []core.Node{
+				core.Text{TestID: "app-settings-sync-github-user", Content: "已登录 GitHub：" + current.Login,
+					Style: core.Style{Color: colors.text, FontSize: 13}},
+				core.Text{Content: "仅显示当前账号拥有且可写的私有仓库。同步载荷会在本机加密后保存。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+				selectView,
+			}
+			if len(current.Repositories) == 0 {
+				children = append(children, core.Text{Content: "尚无可用私有仓库；可以创建一个新的同步仓库。", Style: core.Style{Color: colors.subtle, FontSize: 12}})
+			}
+			children = append(children,
+				core.Text{Content: "创建新的私有仓库", Style: labelStyle},
+				core.Input{TestID: "app-settings-sync-github-create-name", Label: "新仓库名称", Value: repositoryName.Get,
+					OnChange: repositoryName.Set, MaxLength: 100, Disabled: func() bool { return account().Busy }, Style: inputStyle},
+				core.Input{TestID: "app-settings-sync-github-create-description", Label: "仓库描述", Value: repositoryDescription.Get,
+					OnChange: repositoryDescription.Set, MaxLength: 350, Disabled: func() bool { return account().Busy }, Style: inputStyle},
+			)
+			if options.CreateRepository != nil {
+				children = append(children, base.Button{
+					TestID: "app-settings-sync-github-create", Label: "创建私有仓库",
+					Disabled: func() bool { return account().Busy || strings.TrimSpace(repositoryName.Get()) == "" },
+					Style:    pluginSettingsSecondaryButtonStyle(colors),
+					OnPress: func(core.PressEvent) {
+						status.Set("正在创建 GitHub 私有仓库…")
+						options.CreateRepository(scope.Context(), repositoryName.GetUntracked(), repositoryDescription.GetUntracked(),
+							func(repository GitHubRepository, err error) {
+								if scope.Disposed() {
+									return
+								}
+								if err != nil {
+									failed.Set(true)
+									status.Set("无法确认仓库创建；请先检查 GitHub 仓库列表")
+									return
+								}
+								selected.Set(repository.FullName)
+								failed.Set(false)
+								status.Set("私有仓库已创建并选中")
+							})
+					},
+					Children: []core.Node{core.Text{ContentFunc: func() string {
+						if account().Busy {
+							return "正在创建…"
+						}
+						return "创建私有仓库"
+					}}},
+				})
+			}
+			if current.Problem != "" {
+				children = append(children, core.Text{TestID: "app-settings-sync-github-problem", Role: core.RoleAlert,
+					Content: current.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
+			}
+			return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
+		}},
+	}}
+}
+
+func selectedGitHubRepository(state GitHubAccountState, selected string) GitHubRepository {
+	for _, repository := range state.Repositories {
+		if repository.FullName == selected {
+			return repository
+		}
+	}
+	if len(state.Repositories) > 0 {
+		return state.Repositories[0]
+	}
+	return GitHubRepository{}
 }
 
 func syncPreviewChoiceSelect(conflict SyncPreviewConflict, index int, setChoice func(int, SyncPreviewChoice), colors settingsTheme) core.Node {

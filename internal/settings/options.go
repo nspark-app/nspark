@@ -151,12 +151,50 @@ type SyncTargetState struct {
 	PreviewGeneration string
 }
 
+// GitHubRepository 是设置页可选择的当前用户私有仓库元数据，不包含访问令牌。
+type GitHubRepository struct {
+	Owner         string
+	Name          string
+	FullName      string
+	DefaultBranch string
+}
+
+// GitHubDevicePrompt 是 Device Flow 的短期用户验证码；宿主不得持久化它。
+type GitHubDevicePrompt struct {
+	UserCode        string
+	VerificationURL string
+}
+
+// GitHubAccountState 是 GitHub 登录和仓库选择的只读展示快照。
+type GitHubAccountState struct {
+	Available     bool
+	Busy          bool
+	Authenticated bool
+	Login         string
+	Prompt        *GitHubDevicePrompt
+	Repositories  []GitHubRepository
+	Problem       string
+}
+
+// GitHubAccountOptions 将 Device Flow 和私有仓库管理动作交给应用宿主。
+// 页面只接收脱敏展示数据，访问令牌不经过设置层。
+type GitHubAccountOptions struct {
+	State            func() GitHubAccountState
+	Login            func(context.Context, func(error))
+	Cancel           func()
+	OpenURL          func(string)
+	CreateRepository func(context.Context, string, string, func(GitHubRepository, error))
+}
+
 // SyncTargetOptions 负责目标配置和用户主动发起的同步预览。
 // Configure 在图线程同步复制秘密，调用方返回后可清理输入；后台完成后在应用根交付回调。
 // 应用根已销毁时不交付，页面须自行检查生命周期；State 只在图线程读取。
 type SyncTargetOptions struct {
 	State     func() SyncTargetState
 	Configure func(context.Context, syncprofile.Target, []byte, func(error))
+	// ConfigureGitHub 使用已完成 Device Flow 的内存令牌保存同步目标，令牌不进入页面输入。
+	ConfigureGitHub func(context.Context, syncprofile.Target, func(error))
+	GitHub          GitHubAccountOptions
 	// RemoveCredential 只删除当前固定目标的本机访问凭据，不删除目标、日志或远端数据。
 	// 生命周期和回调线程与 Configure 一致；页面须在调用前取得明确确认。
 	RemoveCredential func(context.Context, func(error))

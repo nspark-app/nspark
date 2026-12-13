@@ -5,12 +5,14 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nspark-dev/nspark/internal/githubaccount"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -27,6 +29,13 @@ type credentialVault interface {
 	Delete(string) error
 }
 
+type githubAccountClient interface {
+	Authorize(context.Context, func(githubaccount.DevicePrompt)) (githubaccount.AccessToken, error)
+	CurrentUser(context.Context, []byte) (githubaccount.User, error)
+	ListPrivateRepositories(context.Context, []byte) ([]githubaccount.Repository, error)
+	CreatePrivateRepository(context.Context, []byte, githubaccount.RepositoryInput) (githubaccount.Repository, error)
+}
+
 // errSyncPluginApply 表示远端插件意图无法映射到当前已安装版本，不能猜测安装或卸载。
 var errSyncPluginApply = errors.New("app: synchronized plugin intent cannot be applied locally")
 
@@ -38,6 +47,11 @@ type syncTargetHost struct {
 	cancel           context.CancelFunc
 	dataDir          string
 	credentials      credentialVault
+	githubClient     githubAccountClient
+	githubState      *core.Signal[*settingsview.GitHubAccountState]
+	githubToken      []byte
+	githubCancel     context.CancelFunc
+	githubGeneration uint64
 	state            *core.Signal[settingsview.SyncTargetState]
 	workers          sync.WaitGroup
 	profile          *syncprofile.Profile
@@ -56,7 +70,8 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 	}
 	host := &syncTargetHost{
 		owner: owner, ctx: ctx, cancel: cancel, dataDir: owner.DataDir(), credentials: credentials,
-		state: core.NewSignal(owner, settingsview.SyncTargetState{}),
+		state:       core.NewSignal(owner, settingsview.SyncTargetState{}),
+		githubState: core.NewSignal(owner, &settingsview.GitHubAccountState{}),
 	}
 	owner.Cleanup(host.Close)
 	host.run(ctx, host.load, nil)
@@ -66,9 +81,261 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 	return settingsview.SyncTargetOptions{
 		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
+		ConfigureGitHub: host.configureGitHub,
+		GitHub: settingsview.GitHubAccountOptions{
+			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub,
+			OpenURL:          func(value string) { host.owner.OpenURL(value, nil) },
+			CreateRepository: host.createGitHubRepository,
+		},
 		Preview: host.preview, SetPreviewChoice: host.setPreviewChoice,
 		CommitPreview: host.commitPreview, InspectRecovery: host.inspectRecovery, CancelPreview: host.cancelPreview,
 	}
+}
+
+func (host *syncTargetHost) githubAccountState() settingsview.GitHubAccountState {
+	if host == nil || host.githubState == nil {
+		return settingsview.GitHubAccountState{}
+	}
+	stored := host.githubState.Get()
+	if stored == nil {
+		return settingsview.GitHubAccountState{Available: host.githubClient != nil}
+	}
+	state := *stored
+	state.Available = host.githubClient != nil
+	state.Repositories = slices.Clone(state.Repositories)
+	if state.Prompt != nil {
+		prompt := *state.Prompt
+		state.Prompt = &prompt
+	}
+	return state
+}
+
+func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
+	if done == nil || host == nil || host.closed || host.githubClient == nil {
+		if done != nil {
+			done(githubaccount.ErrInvalidRequest)
+		}
+		return
+	}
+	if host.busy || host.githubCancel != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	if ctx == nil {
+		done(settingsview.ErrPreferenceStore)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(err)
+		return
+	}
+	host.clearGitHubToken()
+	operation, cancel := context.WithCancel(ctx)
+	host.githubCancel = cancel
+	host.githubGeneration++
+	generation := host.githubGeneration
+	stop := context.AfterFunc(host.ctx, cancel)
+	state := settingsview.GitHubAccountState{Available: true, Busy: true}
+	host.githubState.Set(&state)
+	host.workers.Go(func() {
+		defer stop()
+		defer cancel()
+		token, err := host.githubClient.Authorize(operation, func(value githubaccount.DevicePrompt) {
+			host.owner.Post(func() {
+				if host.closed || host.githubGeneration != generation {
+					return
+				}
+				prompt := &settingsview.GitHubDevicePrompt{UserCode: value.UserCode, VerificationURL: value.VerificationURL}
+				current := *host.githubState.GetUntracked()
+				current.Prompt = prompt
+				host.githubState.Set(&current)
+			})
+		})
+		defer token.Clear()
+		var user githubaccount.User
+		var repositories []githubaccount.Repository
+		if err == nil {
+			user, err = host.githubClient.CurrentUser(operation, token.Value)
+		}
+		if err == nil {
+			repositories, err = host.githubClient.ListPrivateRepositories(operation, token.Value)
+		}
+		if err == nil {
+			if host.owner.Disposed() || operation.Err() != nil {
+				return
+			}
+			secret := bytes.Clone(token.Value)
+			host.owner.Post(func() {
+				defer clear(secret)
+				if host.closed || host.githubGeneration != generation {
+					return
+				}
+				host.githubCancel = nil
+				host.clearGitHubToken()
+				host.githubToken = bytes.Clone(secret)
+				host.githubState.Set(&settingsview.GitHubAccountState{
+					Available: true, Authenticated: true, Login: user.Login,
+					Repositories: githubRepositories(repositories),
+				})
+				if done != nil {
+					done(nil)
+				}
+			})
+			return
+		}
+		host.owner.Post(func() {
+			if host.closed || host.githubGeneration != generation {
+				return
+			}
+			host.githubCancel = nil
+			host.githubState.Set(&settingsview.GitHubAccountState{
+				Available: true, Problem: githubAccountProblem(err),
+			})
+			if done != nil {
+				done(err)
+			}
+		})
+	})
+}
+
+func (host *syncTargetHost) cancelGitHub() {
+	if host == nil || host.closed {
+		return
+	}
+	if host.githubCancel != nil {
+		host.githubCancel()
+		host.githubCancel = nil
+	}
+	host.githubGeneration++
+	host.clearGitHubToken()
+	available := host.githubClient != nil
+	host.githubState.Set(&settingsview.GitHubAccountState{Available: available})
+}
+
+func (host *syncTargetHost) createGitHubRepository(
+	ctx context.Context,
+	name string,
+	description string,
+	done func(settingsview.GitHubRepository, error),
+) {
+	if done == nil || host == nil || host.closed || host.githubClient == nil || len(host.githubToken) == 0 {
+		if done != nil {
+			done(settingsview.GitHubRepository{}, githubaccount.ErrUnauthorized)
+		}
+		return
+	}
+	if host.busy || host.githubCancel != nil {
+		done(settingsview.GitHubRepository{}, settingsview.ErrPreferenceBusy)
+		return
+	}
+	if ctx == nil {
+		done(settingsview.GitHubRepository{}, githubaccount.ErrInvalidRequest)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(settingsview.GitHubRepository{}, err)
+		return
+	}
+	secret := bytes.Clone(host.githubToken)
+	operation, cancel := context.WithCancel(ctx)
+	host.githubCancel = cancel
+	host.githubGeneration++
+	generation := host.githubGeneration
+	stop := context.AfterFunc(host.ctx, cancel)
+	state := *host.githubState.GetUntracked()
+	state.Busy, state.Problem = true, ""
+	host.githubState.Set(&state)
+	host.workers.Go(func() {
+		defer clear(secret)
+		defer cancel()
+		defer stop()
+		repository, err := host.githubClient.CreatePrivateRepository(operation, secret, githubaccount.RepositoryInput{
+			Name: name, Description: description,
+		})
+		host.owner.Post(func() {
+			if host.closed || host.githubGeneration != generation {
+				return
+			}
+			host.githubCancel = nil
+			current := *host.githubState.GetUntracked()
+			current.Busy = false
+			if err == nil {
+				current.Repositories = append(current.Repositories, settingsview.GitHubRepository{
+					Owner: repository.Owner, Name: repository.Name, FullName: repository.FullName,
+					DefaultBranch: repository.DefaultBranch,
+				})
+				current.Problem = ""
+			} else {
+				current.Problem = githubAccountProblem(err)
+			}
+			host.githubState.Set(&current)
+			done(settingsview.GitHubRepository{
+				Owner: repository.Owner, Name: repository.Name, FullName: repository.FullName,
+				DefaultBranch: repository.DefaultBranch,
+			}, err)
+		})
+	})
+}
+
+func githubRepositories(repositories []githubaccount.Repository) []settingsview.GitHubRepository {
+	result := make([]settingsview.GitHubRepository, 0, len(repositories))
+	for _, repository := range repositories {
+		result = append(result, settingsview.GitHubRepository{
+			Owner: repository.Owner, Name: repository.Name, FullName: repository.FullName,
+			DefaultBranch: repository.DefaultBranch,
+		})
+	}
+	return result
+}
+
+func githubAccountProblem(err error) string {
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "GitHub 登录已取消"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "GitHub 请求超时，请重试"
+	case errors.Is(err, githubaccount.ErrDeviceExpired):
+		return "验证码已过期，请重新登录"
+	case errors.Is(err, githubaccount.ErrAccessDenied):
+		return "已取消 GitHub 授权"
+	case errors.Is(err, githubaccount.ErrDeviceFlowDisabled):
+		return "GitHub Device Flow 尚未启用"
+	case errors.Is(err, githubaccount.ErrUnauthorized), errors.Is(err, githubaccount.ErrMissingScope):
+		return "GitHub 授权无效或权限不足，请重新登录"
+	case errors.Is(err, githubaccount.ErrRateLimited):
+		return "GitHub 请求过于频繁，请稍后重试"
+	case errors.Is(err, githubaccount.ErrInvalidRepository), errors.Is(err, githubaccount.ErrConflict):
+		return "仓库名称无效或已存在，请检查后重试"
+	case errors.Is(err, githubaccount.ErrCreationUncertain):
+		return "无法确认仓库创建结果；请先检查 GitHub 仓库列表，避免重复创建"
+	case errors.Is(err, githubaccount.ErrForbidden):
+		return "GitHub 拒绝此操作，请检查授权范围或组织策略"
+	default:
+		return "GitHub 请求未完成；访问凭据和远端数据未显示"
+	}
+}
+
+func (host *syncTargetHost) clearGitHubToken() {
+	clear(host.githubToken)
+	host.githubToken = nil
+}
+
+func (host *syncTargetHost) configureGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
+	if done == nil || host == nil || host.closed {
+		return
+	}
+	if len(host.githubToken) == 0 {
+		done(githubaccount.ErrUnauthorized)
+		return
+	}
+	secret := bytes.Clone(host.githubToken)
+	host.configure(ctx, target, secret, func(err error) {
+		clear(secret)
+		if err == nil {
+			host.clearGitHubToken()
+		}
+		done(err)
+	})
 }
 
 const syncPreviewTimeout = 30 * time.Second
@@ -942,6 +1209,12 @@ func (host *syncTargetHost) Close() {
 		return
 	}
 	host.closed = true
+	if host.githubCancel != nil {
+		host.githubCancel()
+		host.githubCancel = nil
+	}
+	host.githubGeneration++
+	host.clearGitHubToken()
 	host.cancel()
 	if host.previewJob != nil {
 		host.previewJob.cancel()

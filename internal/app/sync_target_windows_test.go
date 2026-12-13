@@ -15,6 +15,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/githubaccount"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -23,6 +24,64 @@ import (
 	"github.com/nspark-dev/nspark/internal/syncjournal"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
+
+type syncTestGitHubClient struct {
+	token            []byte
+	deviceCode       chan struct{}
+	authorizeRelease <-chan struct{}
+	createdName      string
+}
+
+func (client *syncTestGitHubClient) Authorize(ctx context.Context, onDevice func(githubaccount.DevicePrompt)) (githubaccount.AccessToken, error) {
+	onDevice(githubaccount.DevicePrompt{UserCode: "ABCD-EFGH", VerificationURL: "https://github.com/login/device"})
+	if client.deviceCode != nil {
+		select {
+		case client.deviceCode <- struct{}{}:
+		default:
+		}
+	}
+	if client.authorizeRelease != nil {
+		select {
+		case <-client.authorizeRelease:
+		case <-ctx.Done():
+			return githubaccount.AccessToken{}, ctx.Err()
+		}
+	}
+	select {
+	case <-ctx.Done():
+		return githubaccount.AccessToken{}, ctx.Err()
+	default:
+		return githubaccount.AccessToken{Value: bytes.Clone(client.token)}, nil
+	}
+}
+
+func (client *syncTestGitHubClient) CurrentUser(_ context.Context, token []byte) (githubaccount.User, error) {
+	if !bytes.Equal(token, client.token) {
+		return githubaccount.User{}, githubaccount.ErrUnauthorized
+	}
+	return githubaccount.User{Login: "alice"}, nil
+}
+
+func (client *syncTestGitHubClient) ListPrivateRepositories(_ context.Context, token []byte) ([]githubaccount.Repository, error) {
+	if !bytes.Equal(token, client.token) {
+		return nil, githubaccount.ErrUnauthorized
+	}
+	return []githubaccount.Repository{{ID: 42, Owner: "alice", Name: "sync", FullName: "alice/sync", IsPrivate: true}}, nil
+}
+
+func (client *syncTestGitHubClient) CreatePrivateRepository(
+	_ context.Context,
+	token []byte,
+	input githubaccount.RepositoryInput,
+) (githubaccount.Repository, error) {
+	if !bytes.Equal(token, client.token) {
+		return githubaccount.Repository{}, githubaccount.ErrUnauthorized
+	}
+	client.createdName = input.Name
+	return githubaccount.Repository{
+		ID: 43, Owner: "alice", Name: input.Name, FullName: "alice/" + input.Name, IsPrivate: true,
+	}, nil
+}
 
 // 所有目标 UI/宿主测试注入隔离的凭据存储，不写入当前用户的 Windows 凭据管理器。
 type syncTestVault struct {
@@ -237,6 +296,98 @@ func TestSyncTargetDeletePreservesProfileAndRecoveryEvidence(test *testing.T) {
 			}
 		})
 	}
+}
+
+func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	authorizeRelease := make(chan struct{})
+	client := &syncTestGitHubClient{
+		token: []byte("github-test-token"), deviceCode: make(chan struct{}, 1), authorizeRelease: authorizeRelease,
+	}
+	loginDone := make(chan error, 1)
+	app.Post(func() {
+		host.githubClient = client
+		host.loginGitHub(test.Context(), func(err error) { loginDone <- err })
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		return syncGitHubState(app, host).Prompt != nil
+	})
+	if state := syncGitHubState(app, host); state.Prompt.UserCode != "ABCD-EFGH" {
+		test.Fatal("device code was not published to the settings state")
+	}
+	close(authorizeRelease)
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case <-loginDone:
+			return true
+		default:
+			return false
+		}
+	})
+	if state := syncGitHubState(app, host); !state.Authenticated || state.Login != "alice" || len(state.Repositories) != 1 {
+		test.Fatalf("GitHub account state = %+v", state)
+	}
+	vault.mu.Lock()
+	storedCredentials := len(vault.values)
+	vault.mu.Unlock()
+	if storedCredentials != 0 {
+		test.Fatal("GitHub access token persisted before a sync target was selected")
+	}
+	created := make(chan error, 1)
+	app.Post(func() {
+		host.createGitHubRepository(test.Context(), "new-sync", "", func(repository settingsview.GitHubRepository, err error) {
+			if err == nil && repository.FullName != "alice/new-sync" {
+				err = errors.New("created repository was not returned")
+			}
+			created <- err
+		})
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case <-created:
+			return true
+		default:
+			return false
+		}
+	})
+	if client.createdName != "new-sync" {
+		test.Fatalf("created repository name = %q", client.createdName)
+	}
+	target := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
+		Repository: "sync", Path: "nspark-sync.json",
+	}
+	configured := make(chan error, 1)
+	app.Post(func() { host.configureGitHub(test.Context(), target, func(err error) { configured <- err }) })
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case err := <-configured:
+			if err != nil {
+				test.Errorf("configure GitHub target: %v", err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	state := syncHostState(app, host)
+	if !state.Configured || !state.CredentialReady || state.Target != target || len(host.githubToken) != 0 {
+		test.Fatal("GitHub target or Windows credential state was not confirmed")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if len(vault.values) != 1 || !bytes.Equal(vault.values[host.profile.ID()], client.token) {
+		test.Fatal("GitHub token was not saved under the profile credential ID")
+	}
+}
+
+func syncGitHubState(app *nsgotest.App, host *syncTargetHost) settingsview.GitHubAccountState {
+	var state settingsview.GitHubAccountState
+	app.Post(func() { state = host.githubAccountState() })
+	app.Settle()
+	return state
 }
 
 func TestSyncTargetDeleteChecksReadinessAndIdentity(test *testing.T) {

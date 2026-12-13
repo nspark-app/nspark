@@ -16,6 +16,7 @@ import (
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/updater"
 
+	"github.com/nspark-dev/nspark/internal/githubaccount"
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
@@ -67,6 +68,7 @@ type Application struct {
 	// syncTargets 由正式组合根启用本机目标设置；不表示启用远端同步。
 	syncTargets     bool
 	syncCredentials credentialVault
+	githubClient    *githubaccount.Client
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
@@ -108,6 +110,11 @@ func (a *Application) EnableSyncTargetSettings() {
 		ID: appSyncID, Title: "同步设置", Kind: search.HostSetting,
 		Keywords: []string{"WebDAV", "GitHub", "同步目标"},
 	}})
+}
+
+// EnableGitHubAccount 启用 GitHub Device Flow；client 不持有用户令牌。
+func (a *Application) EnableGitHubAccount(client *githubaccount.Client) {
+	a.githubClient = client
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -222,6 +229,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	if a.syncTargets {
 		syncHost = newSyncTargetHost(cx, a.syncCredentials)
 		syncHost.installer = installer
+		syncHost.githubClient = a.githubClient
 	}
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。

@@ -36,6 +36,43 @@ type syncTargetTestHarness struct {
 	deletions chan syncCredentialDeleteRequest
 }
 
+type githubSyncTestHarness struct {
+	app       *nsgotest.App
+	surface   *nsgotest.Surface
+	state     *core.Signal[SyncTargetState]
+	account   *core.Signal[*GitHubAccountState]
+	login     func(context.Context, func(error))
+	openURL   string
+	target    syncprofile.Target
+	configure func(context.Context, syncprofile.Target, func(error))
+}
+
+func startGitHubSyncPage(test *testing.T) *githubSyncTestHarness {
+	test.Helper()
+	harness := &githubSyncTestHarness{}
+	harness.app = nsgotest.StartApp(test, func(scope *core.Scope) {
+		harness.state = core.NewSignal(scope, SyncTargetState{})
+		harness.account = core.NewSignal(scope, &GitHubAccountState{Available: true})
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{
+				State: harness.state.Get,
+				ConfigureGitHub: func(ctx context.Context, target syncprofile.Target, done func(error)) {
+					harness.target = target
+					harness.configure(ctx, target, done)
+				},
+				GitHub: GitHubAccountOptions{
+					State:   func() GitHubAccountState { return *harness.account.Get() },
+					Login:   func(ctx context.Context, done func(error)) { harness.login(ctx, done) },
+					OpenURL: func(value string) { harness.openURL = value },
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	harness.surface = settingsTestSurface(test, harness.app)
+	return harness
+}
+
 // 页面测试只捕获用户动作，不创建真实目标或读取用户凭据。
 func startSyncTargetPage(test *testing.T, initial SyncTargetState) *syncTargetTestHarness {
 	test.Helper()
@@ -177,6 +214,78 @@ func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
 	}
 	if request.target != want || string(request.secret) != "test-only-token" {
 		test.Fatal("GitHub 字段包含 WebDAV 旧值或默认地址错误")
+	}
+}
+
+func TestSyncTargetGitHubDeviceLoginSelectsPrivateRepository(test *testing.T) {
+	harness := startGitHubSyncPage(test)
+	loginRequest := make(chan struct {
+		ctx  context.Context
+		done func(error)
+	}, 1)
+	harness.login = func(ctx context.Context, done func(error)) {
+		loginRequest <- struct {
+			ctx  context.Context
+			done func(error)
+		}{ctx: ctx, done: done}
+	}
+	configured := make(chan syncTargetTestRequest, 1)
+	harness.configure = func(ctx context.Context, target syncprofile.Target, done func(error)) {
+		configured <- syncTargetTestRequest{ctx: ctx, target: target, done: done}
+	}
+	harness.surface.Focus("id:app-settings-sync-target-kind")
+	harness.surface.Key("down")
+	harness.surface.Press("role:option /^GitHub 仓库$/")
+	harness.surface.Press("id:app-settings-sync-github-login")
+	request := <-loginRequest
+	if request.ctx.Err() != nil {
+		test.Fatal("GitHub login received an expired page context")
+	}
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{
+			Available: true, Busy: true,
+			Prompt: &GitHubDevicePrompt{UserCode: "ABCD-EFGH", VerificationURL: "https://github.com/login/device"},
+		})
+	})
+	harness.app.Settle()
+	harness.surface.ScrollIntoView("id:app-settings-sync-github-code")
+	if harness.surface.Find("id:app-settings-sync-github-code").Text != "验证码：ABCD-EFGH" {
+		test.Fatal("Device Flow code was not shown")
+	}
+	harness.surface.Press("id:app-settings-sync-github-open")
+	if harness.openURL != "https://github.com/login/device" {
+		test.Fatal("verification page was not opened")
+	}
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{
+			Available: true, Authenticated: true, Login: "alice",
+			Repositories: []GitHubRepository{
+				{Owner: "alice", Name: "first", FullName: "alice/first"},
+				{Owner: "alice", Name: "sync", FullName: "alice/sync"},
+			},
+		})
+	})
+	harness.app.Settle()
+	if harness.surface.Exists("id:app-settings-sync-owner") || !harness.surface.Exists("id:app-settings-sync-github-repository") {
+		test.Fatal("GitHub login did not replace manual repository fields")
+	}
+	harness.surface.Focus("id:app-settings-sync-github-repository")
+	harness.surface.Key("down")
+	harness.surface.Press(`role:option /^alice\/sync$/`)
+	harness.surface.Press("id:app-settings-sync-save")
+	selectRequest := <-configured
+	if selectRequest.target != (syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice", Repository: "sync", Path: "nspark-sync.json",
+	}) {
+		test.Fatalf("GitHub target = %+v", selectRequest.target)
+	}
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: selectRequest.target, Configured: true, CredentialReady: true})
+		selectRequest.done(nil)
+	})
+	harness.app.Settle()
+	if !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "凭据存储中") {
+		test.Fatal("saved GitHub token boundary was not communicated")
 	}
 }
 

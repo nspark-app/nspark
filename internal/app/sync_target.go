@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -66,6 +67,7 @@ type syncTargetHost struct {
 	customDataStore  *syncdata.Store
 	customDataRepo   *syncdata.Repository
 	recoveryJob      *syncPreviewJob
+	recoveryRevision string
 	installer        *installflow.Installer
 	previewJob       *syncPreviewJob
 	httpClient       *http.Client
@@ -642,8 +644,7 @@ type syncPreviewJob struct {
 	customRevision       string
 	customData           syncdata.Records
 	recoverySnapshot     syncmerge.Snapshot
-	recoveryBeforeData   syncdata.Records
-	recoveryDataRevision string
+	recoveryBeforeValues map[string]string
 	recoveryValues       map[string]string
 	recoveryPlugins      []syncinventory.Plugin
 	recoveryObserved     settingsview.SyncRecoveryObservation
@@ -657,14 +658,6 @@ type syncPreviewJob struct {
 	operationCancel      context.CancelFunc
 	operation            context.Context
 	stopExpiry           func() bool
-}
-
-type syncRecoveryCandidate struct {
-	values   map[string]string
-	plugins  []syncinventory.Plugin
-	data     syncdata.Records
-	snapshot syncmerge.Snapshot
-	revision string
 }
 
 // preview 在图线程冻结偏好和插件快照，后台只读取远端并准备一次性计划。
@@ -1091,7 +1084,7 @@ func (host *syncTargetHost) inspectRecovery(
 		return
 	}
 	state := host.state.GetUntracked()
-	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired {
+	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired || state.Unavailable {
 		done(settingsview.SyncRecoveryUninspected, syncflow.ErrRecoveryRequired)
 		return
 	}
@@ -1102,6 +1095,8 @@ func (host *syncTargetHost) inspectRecovery(
 	value := bytes.Clone(passphrase)
 	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
 	stop := context.AfterFunc(host.ctx, cancel)
+	host.recoveryRevision = ""
+	state.RecoveryObserved = settingsview.SyncRecoveryUninspected
 	host.busy = true
 	state.Busy = true
 	host.state.Set(state)
@@ -1111,6 +1106,7 @@ func (host *syncTargetHost) inspectRecovery(
 		defer stop()
 		codec, err := settingsview.NewSyncConfigurationCodec()
 		var observation settingsview.SyncRecoveryObservation
+		var revision string
 		if err == nil {
 			var connection *syncprofile.Connection
 			connection, err = host.profile.Connect(operation, syncprofile.ConnectOptions{
@@ -1121,6 +1117,9 @@ func (host *syncTargetHost) inspectRecovery(
 				report, err = connection.InspectRecovery(operation, value)
 				if err == nil {
 					observation = syncRecoveryObservation(report.RemoteState)
+					if observation == settingsview.SyncRecoveryRemoteCandidate {
+						revision = report.JournalRevision
+					}
 				}
 				clearSyncSnapshot(report.Before)
 				clearSyncSnapshot(report.Candidate)
@@ -1135,6 +1134,7 @@ func (host *syncTargetHost) inspectRecovery(
 			current := host.state.GetUntracked()
 			current.Busy = false
 			if err == nil {
+				host.recoveryRevision = revision
 				current.RecoveryRequired = true
 				current.RecoveryObserved = observation
 				current.Problem = ""
@@ -1165,7 +1165,7 @@ func (host *syncTargetHost) applyRecovery(ctx context.Context, passphrase []byte
 		done(settingsview.ErrPreferenceBusy)
 		return
 	}
-	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired ||
+	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired || state.Unavailable || host.recoveryRevision == "" ||
 		state.RecoveryObserved != settingsview.SyncRecoveryRemoteCandidate || host.profile == nil {
 		done(syncflow.ErrRecoveryRequired)
 		return
@@ -1194,6 +1194,9 @@ func (host *syncTargetHost) applyRecovery(ctx context.Context, passphrase []byte
 		return
 	}
 	job.guard, job.lease = guard, lease
+	job.records = lease.Records()
+	job.applied.JournalRevision = host.recoveryRevision
+	host.recoveryRevision = ""
 	host.recoveryJob = job
 	host.busy = true
 	state.Busy, state.PreviewBusy = true, true
@@ -1222,39 +1225,8 @@ func (host *syncTargetHost) prepareRecoveryCandidate(job *syncPreviewJob) {
 	if err == nil {
 		report, err = connection.InspectRecovery(ctx, passphrase)
 	}
-	job.mu.Lock()
-	job.recoveryObserved = syncRecoveryObservation(report.RemoteState)
-	job.recoveryDataRevision = report.DataRevision
-	job.mu.Unlock()
-	if err == nil && report.RemoteState != syncflow.RecoveryRemoteCandidate {
-		err = syncflow.ErrRecoveryStateChanged
-	}
 	if err == nil {
-		var candidate syncRecoveryCandidate
-		candidate.revision = report.JournalRevision
-		candidate.snapshot = report.Candidate.Clone()
-		candidate.values, err = codec.Values(report.Candidate)
-		if err == nil {
-			candidate.plugins, err = codec.Plugins(report.Candidate)
-		}
-		if err == nil {
-			candidate.data, err = codec.CustomData(report.Candidate)
-		}
-		var beforeData syncdata.Records
-		if err == nil {
-			beforeData, err = codec.CustomData(report.Before)
-		}
-		if err == nil {
-			job.mu.Lock()
-			job.connection = connection
-			job.applied.JournalRevision = candidate.revision
-			job.recoverySnapshot, job.recoveryBeforeData, job.recoveryValues = candidate.snapshot, beforeData, candidate.values
-			job.recoveryPlugins, job.customData = candidate.plugins, candidate.data
-			job.mu.Unlock()
-		} else {
-			clearSyncRecoveryCandidate(&candidate)
-			clearSyncData(&beforeData)
-		}
+		err = host.preflightRecovery(job, codec, report)
 	}
 	clearSyncSnapshot(report.Before)
 	clearSyncSnapshot(report.Candidate)
@@ -1263,7 +1235,52 @@ func (host *syncTargetHost) prepareRecoveryCandidate(job *syncPreviewJob) {
 		host.owner.Post(func() { host.finishRecovery(job, err) })
 		return
 	}
+	job.connection = connection
 	host.owner.Post(func() { host.applyRecoveryPreferences(job) })
+}
+
+// 在应用偏好之前核对整份恢复现场。仅接受提交前原值或已经落盘的候选，保留后续本机编辑。
+func (host *syncTargetHost) preflightRecovery(job *syncPreviewJob, codec *settingsview.SyncConfigurationCodec, report syncflow.RecoveryReport) error {
+	if report.JournalRevision != job.applied.JournalRevision {
+		return syncflow.ErrRecoveryStateChanged
+	}
+	if report.RemoteState != syncflow.RecoveryRemoteCandidate {
+		job.recoveryObserved = syncRecoveryObservation(report.RemoteState)
+		return syncflow.ErrRecoveryStateChanged
+	}
+	if err := host.ensureCustomDataStore(job.ctx); err != nil {
+		return err
+	}
+	local, err := host.customDataStore.VerifiedSnapshot(job.ctx)
+	if err != nil {
+		return err
+	}
+	defer clearSyncData(&local.Records)
+	if report.DataRevision != "" && local.Revision == "" {
+		return syncflow.ErrRecoveryStateChanged
+	}
+	job.customRevision = local.Revision
+	candidate, err := job.prepareCommit(codec, host.profile.ID(), report.Candidate)
+	if err != nil {
+		return err
+	}
+	job.recoveryValues, job.recoveryPlugins, job.customData = candidate.values, candidate.plugins, candidate.data
+	if !syncdata.Equal(local.Records, candidate.data) {
+		before, err := codec.CustomData(report.Before)
+		if err != nil {
+			return err
+		}
+		defer clearSyncData(&before)
+		if !syncdata.Equal(local.Records, before) {
+			return syncflow.ErrRecoveryStateChanged
+		}
+	}
+	job.recoveryBeforeValues, err = codec.Values(report.Before)
+	if err != nil {
+		return err
+	}
+	job.recoverySnapshot = report.Candidate.Clone()
+	return host.profile.Check(job.ctx)
 }
 
 func (host *syncTargetHost) applyRecoveryPreferences(job *syncPreviewJob) {
@@ -1279,9 +1296,11 @@ func (host *syncTargetHost) applyRecoveryPreferences(job *syncPreviewJob) {
 		host.finishRecovery(job, err)
 		return
 	}
-	job.mu.Lock()
-	values := cloneSyncValues(job.recoveryValues)
-	job.mu.Unlock()
+	if !maps.Equal(state.Values, job.recoveryBeforeValues) && !maps.Equal(state.Values, job.recoveryValues) {
+		host.finishRecovery(job, syncflow.ErrRecoveryStateChanged)
+		return
+	}
+	values := maps.Clone(job.recoveryValues)
 	applyContext, cancel := context.WithTimeout(job.ctx, syncPreviewTimeout)
 	host.applyPreferences(applyContext, settingsview.PreferenceChange{
 		Revision: state.Revision, Values: values, Guard: job.guard,
@@ -1310,23 +1329,17 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 	job.mu.Lock()
 	ctx, passphrase, plugins := job.ctx, job.passphrase, slices.Clone(job.recoveryPlugins)
 	expectedRevision := job.applied.JournalRevision
-	data, beforeData, snapshot := cloneSyncData(job.customData), cloneSyncData(job.recoveryBeforeData), job.recoverySnapshot.Clone()
+	data, snapshot := cloneSyncData(job.customData), job.recoverySnapshot.Clone()
 	job.mu.Unlock()
 	defer clearSyncData(&data)
-	defer clearSyncData(&beforeData)
 	defer clearSyncSnapshot(snapshot)
-	if err := host.ensureCustomDataStore(ctx); err != nil {
-		return err
-	}
-	local, err := host.customDataStore.Snapshot()
+	local, err := host.customDataStore.VerifiedSnapshot(ctx)
 	if err != nil {
 		return err
 	}
+	defer clearSyncData(&local.Records)
 	dataAlreadyApplied := syncdata.Equal(local.Records, data)
-	if job.recoveryDataRevision != "" && local.Revision == "" {
-		return syncflow.ErrRecoveryStateChanged
-	}
-	if !dataAlreadyApplied && !syncdata.Equal(local.Records, beforeData) {
+	if local.Revision != job.customRevision {
 		return syncflow.ErrRecoveryStateChanged
 	}
 	if err := host.applyPluginIntent(ctx, job, plugins); err != nil {
@@ -1337,10 +1350,11 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 			return err
 		}
 	}
-	currentData, err := host.customDataStore.Snapshot()
+	currentData, err := host.customDataStore.VerifiedSnapshot(ctx)
 	if err != nil {
 		return err
 	}
+	defer clearSyncData(&currentData.Records)
 	if !syncdata.Equal(currentData.Records, data) {
 		return syncflow.ErrRecoveryStateChanged
 	}
@@ -1363,9 +1377,6 @@ func (host *syncTargetHost) commitRecoveryCandidate(job *syncPreviewJob) error {
 	defer clear(encoded)
 	confirmedRevision, err := job.connection.ConfirmRecovery(ctx, passphrase, expectedRevision)
 	if err != nil {
-		job.mu.Lock()
-		job.recoveryObserved = settingsview.SyncRecoveryUninspected
-		job.mu.Unlock()
 		return err
 	}
 	_, err = job.connection.CompleteApplied(ctx, passphrase, confirmedRevision, encoded)
@@ -1402,14 +1413,6 @@ func (host *syncTargetHost) finishRecovery(job *syncPreviewJob, err error) {
 	}
 }
 
-func cloneSyncValues(values map[string]string) map[string]string {
-	cloned := make(map[string]string, len(values))
-	for key, value := range values {
-		cloned[key] = value
-	}
-	return cloned
-}
-
 func cloneSyncData(data syncdata.Records) syncdata.Records {
 	return syncdata.Records{
 		Commands: slices.Clone(data.Commands), Aliases: slices.Clone(data.Aliases), Secrets: slices.Clone(data.Secrets),
@@ -1430,16 +1433,6 @@ func clearSyncData(data *syncdata.Records) {
 		data.Secrets[index] = syncdata.Secret{}
 	}
 	*data = syncdata.Records{}
-}
-
-func clearSyncRecoveryCandidate(candidate *syncRecoveryCandidate) {
-	if candidate == nil {
-		return
-	}
-	clearSyncData(&candidate.data)
-	clearSyncSnapshot(candidate.snapshot)
-	clear(candidate.values)
-	clear(candidate.plugins)
 }
 
 func syncRecoveryObservation(state syncflow.RecoveryRemoteState) settingsview.SyncRecoveryObservation {
@@ -1708,8 +1701,9 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	job.applied.Checkpoint = nil
 	job.operation = nil
 	job.operationCancel = nil
-	customData, beforeData, snapshot := job.customData, job.recoveryBeforeData, job.recoverySnapshot
-	job.customData, job.recoveryBeforeData, job.recoverySnapshot = syncdata.Records{}, syncdata.Records{}, nil
+	customData, snapshot := job.customData, job.recoverySnapshot
+	job.customData, job.recoverySnapshot = syncdata.Records{}, nil
+	clear(job.recoveryBeforeValues)
 	clear(job.recoveryValues)
 	clear(job.recoveryPlugins)
 	job.recoveryValues, job.recoveryPlugins = nil, nil
@@ -1725,7 +1719,6 @@ func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	}
 	clear(checkpoint)
 	clearSyncData(&customData)
-	clearSyncData(&beforeData)
 	clearSyncSnapshot(snapshot)
 	job.clearPassphrase()
 }
@@ -1855,7 +1848,7 @@ func (host *syncTargetHost) save(
 	}
 	state := settingsview.SyncTargetState{
 		Target: host.profile.Target(), Configured: true, CredentialReady: previous.CredentialReady,
-		RecoveryRequired: previous.RecoveryRequired, RecoveryObserved: previous.RecoveryObserved,
+		RecoveryRequired: previous.RecoveryRequired,
 	}
 	if err := host.profile.Check(ctx); err != nil {
 		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
@@ -1936,9 +1929,12 @@ func (host *syncTargetHost) run(
 	work func(context.Context) (settingsview.SyncTargetState, error),
 	done func(error),
 ) {
+	// 加载或更改凭据后，旧账号下的只读核对结果不能用于恢复。
+	host.recoveryRevision = ""
 	host.busy = true
 	state := host.state.GetUntracked()
 	state.Busy = true
+	state.RecoveryObserved = settingsview.SyncRecoveryUninspected
 	host.state.Set(state)
 	operation, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(host.ctx, cancel)
@@ -1947,6 +1943,7 @@ func (host *syncTargetHost) run(
 		defer stop()
 		state, err := work(operation)
 		state.Busy = false
+		state.RecoveryObserved = settingsview.SyncRecoveryUninspected
 		if err != nil {
 			state.Problem = syncTargetProblem(err)
 		}

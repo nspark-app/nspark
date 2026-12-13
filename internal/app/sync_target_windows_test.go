@@ -240,6 +240,32 @@ func deleteSyncCredential(app *nsgotest.App, host *syncTargetHost, ctx context.C
 	return removedErr
 }
 
+func TestSyncTargetCredentialChangesInvalidateRecoveryInspection(test *testing.T) {
+	app, host := startSyncTargetHost(test, &syncTestVault{}, nil)
+	waitSyncTargetIdle(app, host)
+	if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-access")); err != nil {
+		test.Fatal(err)
+	}
+	for _, action := range []string{"replace", "delete"} {
+		app.Post(func() {
+			state := host.state.GetUntracked()
+			state.RecoveryRequired, state.RecoveryObserved = true, settingsview.SyncRecoveryRemoteCandidate
+			host.recoveryRevision = rand.Text()
+			host.state.Set(state)
+		})
+		var err error
+		if action == "replace" {
+			err = saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("different-test-access"))
+		} else {
+			err = deleteSyncCredential(app, host, test.Context())
+		}
+		state := syncHostState(app, host)
+		if err != nil || !state.RecoveryRequired || state.RecoveryObserved != settingsview.SyncRecoveryUninspected || host.recoveryRevision != "" {
+			test.Fatalf("%s 后仍可使用旧核对结果或丢失恢复入口: %v", action, err)
+		}
+	}
+}
+
 func TestSyncTargetDeletePreservesProfileAndRecoveryEvidence(test *testing.T) {
 	if nsgotest.Target() != "" {
 		test.Skip("删除故障矩阵在无头模式验证")
@@ -1067,12 +1093,14 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 }
 
 func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
-	test.Run("confirmed", func(test *testing.T) { runSyncTargetRecovery(test, false) })
-	test.Run("lost acknowledgement", func(test *testing.T) { runSyncTargetRecovery(test, true) })
+	for _, scenario := range []string{"confirmed", "lost acknowledgement", "edited preferences", "edited records", "stale inspection"} {
+		test.Run(scenario, func(test *testing.T) { runSyncTargetRecovery(test, scenario) })
+	}
 }
 
-func runSyncTargetRecovery(test *testing.T, lostAck bool) {
+func runSyncTargetRecovery(test *testing.T, scenario string) {
 	test.Helper()
+	lostAck := scenario == "lost acknowledgement"
 	t := test
 	var remoteMu sync.Mutex
 	var remoteData []byte
@@ -1165,8 +1193,31 @@ func runSyncTargetRecovery(test *testing.T, lostAck bool) {
 		if err != nil {
 			t.Fatal(err)
 		}
+		plain, err := codec.Encode(candidate)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer clear(plain)
+		cipher, err := syncproto.NewCipher(codec.Version())
+		if err != nil {
+			t.Fatal(err)
+		}
+		remoteMu.Lock()
+		remoteData, err = cipher.Seal(owner.Context(), passphrase, syncproto.Plaintext{Generation: rand.Text(), Data: plain})
+		remoteMu.Unlock()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defaults, err := preferenceCodec.Snapshot(nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before, err := settingsview.BuildSyncConfigurationSnapshotWithData(defaults, nil, &customData, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
 		plan, err := connection.Prepare(owner.Context(), passphrase, syncflow.RecordedRequest{
-			Enabled: true, Local: candidate, AppliedRevision: applied.JournalRevision,
+			Enabled: true, Local: before, AppliedRevision: applied.JournalRevision,
 		})
 		if err != nil {
 			t.Fatal(err)
@@ -1209,9 +1260,13 @@ func runSyncTargetRecovery(test *testing.T, lostAck bool) {
 	app.Post(func() {
 		host.installer = installer
 		host.httpClient = server.Client()
-		host.applyPreferences = func(_ context.Context, change settingsview.PreferenceChange, done func(error)) {
-			preferencesApplied <- cloneSyncValues(change.Values)
-			done(nil)
+		host.applyPreferences = func(ctx context.Context, change settingsview.PreferenceChange, done func(error)) {
+			preferencesApplied <- maps.Clone(change.Values)
+			update, err := settingsview.BeginPreferenceUpdate(ctx, host.owner, change)
+			if err == nil {
+				_, err = update.Commit(ctx)
+			}
+			done(err)
 		}
 	})
 	waitSyncTargetIdle(app, host)
@@ -1242,6 +1297,35 @@ func runSyncTargetRecovery(test *testing.T, lostAck bool) {
 		t.Fatalf("recovery inspection = %v", inspectErr)
 	}
 
+	switch scenario {
+	case "stale inspection":
+		app.Post(func() { host.recoveryRevision = rand.Text() })
+	case "edited preferences":
+		app.Post(func() {
+			current, err := settingsview.ReadPreferenceState(host.owner)
+			if err != nil {
+				test.Error(err)
+				return
+			}
+			update, err := settingsview.BeginPreferenceUpdate(test.Context(), host.owner, settingsview.PreferenceChange{
+				Revision: current.Revision, Values: map[string]string{"appearance": "light"},
+			})
+			if err == nil {
+				_, err = update.Commit(test.Context())
+			}
+			if err != nil {
+				test.Error(err)
+			}
+		})
+	case "edited records":
+		current, err := host.customDataStore.Snapshot()
+		if err != nil {
+			test.Fatal(err)
+		}
+		if _, err := host.customDataStore.Replace(test.Context(), current.Revision, syncdata.Records{}); err != nil {
+			test.Fatal(err)
+		}
+	}
 	recovered := make(chan error, 1)
 	app.Post(func() { host.applyRecovery(test.Context(), passphrase, func(err error) { recovered <- err }) })
 	var recoveryErr error
@@ -1253,6 +1337,24 @@ func runSyncTargetRecovery(test *testing.T, lostAck bool) {
 			return false
 		}
 	})
+	if scenario != "confirmed" && !lostAck {
+		state := syncHostState(app, host)
+		if !errors.Is(recoveryErr, syncflow.ErrRecoveryStateChanged) || !state.RecoveryRequired || state.Busy ||
+			state.RecoveryObserved != settingsview.SyncRecoveryUninspected || len(preferencesApplied) != 0 {
+			test.Fatalf("现场已变化时仍允许应用偏好或复用核对结果: %v", recoveryErr)
+		}
+		if pending, err := host.profile.HasPendingRecovery(test.Context()); !pending || err != nil {
+			test.Fatalf("恢复失败未保留日志: %v", err)
+		}
+		app.Post(func() {
+			current, err := settingsview.ReadPreferenceState(host.owner)
+			if err != nil || scenario == "edited preferences" && current.Values["appearance"] != "light" {
+				test.Error("恢复失败未释放编辑权限或覆盖了本机修改")
+			}
+		})
+		app.Settle()
+		return
+	}
 	if recoveryErr != nil || syncHostState(app, host).RecoveryRequired {
 		t.Fatalf("recovery apply = %v", recoveryErr)
 	}

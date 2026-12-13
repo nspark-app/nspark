@@ -24,6 +24,20 @@ import (
 
 const appliedProfile = "abcdefghijklmnopqrstuvwxyz"
 
+func TestCheckCheckpointSizeIncludesAppliedDocument(test *testing.T) {
+	test.Parallel()
+	if err := syncflow.CheckCheckpointSize(appliedProfile, []byte(`{"items":[]}`)); err != nil {
+		test.Fatal(err)
+	}
+	oversized := append([]byte(`{"items":"`), bytes.Repeat([]byte("a"), syncproto.MaxPlaintextBytes-64)...)
+	oversized = append(oversized, `"}`...)
+	for _, checkpoint := range [][]byte{nil, []byte(`[]`), []byte(`{`), oversized} {
+		if err := syncflow.CheckCheckpointSize(appliedProfile, checkpoint); !errors.Is(err, syncflow.ErrInvalidCheckpoint) {
+			test.Fatalf("长度 %d 的无效检查点未被拒绝: %v", len(checkpoint), err)
+		}
+	}
+}
+
 func pairedClient(test *testing.T, remote syncflow.Remote) (*syncflow.Client, *settings.SyncConfigurationCodec) {
 	test.Helper()
 	codec, err := settings.NewSyncConfigurationCodec()

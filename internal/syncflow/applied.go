@@ -7,6 +7,7 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"errors"
+	"strings"
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -144,19 +145,11 @@ func (client *Client) CompleteApplied(
 	if err != nil {
 		return AppliedState{}, err
 	}
-	data, err := json.Marshal(appliedDocument{
-		Format: "nspark.sync.applied", Version: 1, Profile: request.Journal.Profile(),
-		Baseline: digest, Data: request.Checkpoint,
-	})
-	if err != nil {
-		return AppliedState{}, ErrInvalidCheckpoint
-	}
+	data, err := encodeAppliedDocument(request.Journal.Profile(), digest, request.Checkpoint)
 	defer clear(data)
-	validated, err := decodeAppliedDocument(data)
 	if err != nil {
 		return AppliedState{}, err
 	}
-	clear(validated.Data)
 	sealed, err := client.cipher.Seal(ctx, passphrase, syncproto.Plaintext{Generation: candidate.Generation, Data: data})
 	if err != nil {
 		return AppliedState{}, err
@@ -251,6 +244,34 @@ var appliedSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
 		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
 	}).Resolve(nil)
 })
+
+// CheckCheckpointSize 在远端提交前核对本机完整检查点的编码上限。
+// 候选密文尚未生成，用等长的十六进制摘要占位，不生成或发布任何基线。
+func CheckCheckpointSize(profile string, checkpoint []byte) error {
+	data, err := encodeAppliedDocument(profile, strings.Repeat("0", sha256.Size*2), checkpoint)
+	clear(data)
+	return err
+}
+
+func encodeAppliedDocument(profile, digest string, checkpoint []byte) ([]byte, error) {
+	if len(checkpoint) == 0 || len(checkpoint) > syncproto.MaxPlaintextBytes {
+		return nil, ErrInvalidCheckpoint
+	}
+	data, err := json.Marshal(appliedDocument{
+		Format: "nspark.sync.applied", Version: 1, Profile: profile,
+		Baseline: digest, Data: checkpoint,
+	})
+	if err != nil {
+		return nil, ErrInvalidCheckpoint
+	}
+	validated, err := decodeAppliedDocument(data)
+	clear(validated.Data)
+	if err != nil {
+		clear(data)
+		return nil, err
+	}
+	return data, nil
+}
 
 func decodeAppliedDocument(data []byte) (appliedDocument, error) {
 	if len(data) == 0 || len(data) > syncproto.MaxPlaintextBytes {

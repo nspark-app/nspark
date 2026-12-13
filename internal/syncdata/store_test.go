@@ -1,0 +1,203 @@
+package syncdata
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"testing"
+)
+
+func TestStoreLifecycleSurvivesReopen(t *testing.T) {
+	requireStorePlatform(t)
+	directory := t.TempDir()
+	key := testStoreKey(t)
+	store := openTestStore(t, directory, key)
+
+	initial, err := store.Snapshot()
+	if err != nil || initial.Revision != "" || !reflect.DeepEqual(initial.Records, Records{}) {
+		t.Fatalf("initial Snapshot() = %+v, %v", initial, err)
+	}
+	if _, err := os.Stat(filepath.Join(directory, storeFilename)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("OpenStore created an empty data file: %v", err)
+	}
+
+	want := Records{
+		Commands: []Command{{ID: "open-terminal", Name: "打开终端", Trigger: "term", Action: "wt.exe", Enabled: true}},
+		Aliases:  []Alias{{ID: "settings", Alias: "设置", Target: "app-settings", Enabled: true}},
+		Secrets:  []Secret{{ID: "github-token", Kind: "token", Value: "private-value"}},
+	}
+	committed, err := store.Replace(t.Context(), initial.Revision, want)
+	if err != nil || committed.Revision == "" || !reflect.DeepEqual(committed.Records, want) {
+		t.Fatalf("Replace() = %+v, %v", committed, err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(directory, storeFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(data, []byte("private-value")) {
+		t.Fatal("local data file contains the secret in plaintext")
+	}
+	if len(data) == 0 || !bytes.Contains(data, []byte(storeFormat)) {
+		t.Fatal("local data file is not a valid envelope")
+	}
+
+	unchanged, err := store.Replace(t.Context(), committed.Revision, want)
+	if err != nil || unchanged.Revision != committed.Revision {
+		t.Fatalf("idempotent Replace() = %+v, %v", unchanged, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openTestStore(t, directory, key)
+	got, err := reopened.Snapshot()
+	if err != nil || !reflect.DeepEqual(got, committed) {
+		t.Fatalf("reopened Snapshot() = %+v, %v; want %+v", got, err, committed)
+	}
+}
+
+func TestStoreRejectsStaleRevisionWithoutChangingState(t *testing.T) {
+	requireStorePlatform(t)
+	store := openTestStore(t, t.TempDir(), testStoreKey(t))
+	committed, err := store.Replace(t.Context(), "", testStoreRecords())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	changed := testStoreRecords()
+	changed.Commands[0].Name = "第二个名称"
+	if _, err := store.Replace(t.Context(), "stale", changed); !errors.Is(err, ErrStoreConflict) {
+		t.Fatalf("stale Replace() = %v, want ErrStoreConflict", err)
+	}
+	got, err := store.Snapshot()
+	if err != nil || !reflect.DeepEqual(got, committed) {
+		t.Fatalf("Snapshot() after stale Replace() = %+v, %v; want %+v", got, err, committed)
+	}
+}
+
+func TestStoreRejectsWrongKeyAndTampering(t *testing.T) {
+	requireStorePlatform(t)
+	directory := t.TempDir()
+	key := testStoreKey(t)
+	store := openTestStore(t, directory, key)
+	if _, err := store.Replace(t.Context(), "", testStoreRecords()); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	wrongKey := testStoreKey(t)
+	if other, err := OpenStore(t.Context(), directory, wrongKey); !errors.Is(err, ErrStoreFormat) {
+		if other != nil {
+			_ = other.Close()
+		}
+		t.Fatalf("OpenStore(wrong key) = %v, want ErrStoreFormat", err)
+	}
+
+	data, err := os.ReadFile(filepath.Join(directory, storeFilename))
+	if err != nil {
+		t.Fatal(err)
+	}
+	data[len(data)-1] ^= 1
+	if err := os.WriteFile(filepath.Join(directory, storeFilename), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if other, err := OpenStore(t.Context(), directory, key); !errors.Is(err, ErrStoreFormat) {
+		if other != nil {
+			_ = other.Close()
+		}
+		t.Fatalf("OpenStore(tampered) = %v, want ErrStoreFormat", err)
+	}
+}
+
+func TestStoreReplacementFailureRequiresReopen(t *testing.T) {
+	requireStorePlatform(t)
+	directory := t.TempDir()
+	key := testStoreKey(t)
+	store := openTestStore(t, directory, key)
+	store.replace = func(string, string) error { return errors.New("injected replacement failure") }
+
+	if _, err := store.Replace(t.Context(), "", testStoreRecords()); !errors.Is(err, ErrStoreUncertain) {
+		t.Fatalf("Replace() = %v, want ErrStoreUncertain", err)
+	}
+	if _, err := store.Snapshot(); !errors.Is(err, ErrStoreUncertain) {
+		t.Fatalf("Snapshot() after uncertain replacement = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openTestStore(t, directory, key)
+	state, err := reopened.Snapshot()
+	if err != nil || state.Revision != "" || !reflect.DeepEqual(state.Records, Records{}) {
+		t.Fatalf("reopened state after failed replacement = %+v, %v", state, err)
+	}
+	entries, err := os.ReadDir(directory)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != storeLockname {
+		t.Fatalf("temporary files remain after failed replacement: %+v", entries)
+	}
+}
+
+func TestStoreClosedAndCanceled(t *testing.T) {
+	requireStorePlatform(t)
+	store := openTestStore(t, t.TempDir(), testStoreKey(t))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	if _, err := store.Replace(ctx, "", testStoreRecords()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("canceled Replace() = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Snapshot(); !errors.Is(err, ErrStore) {
+		t.Fatalf("closed Snapshot() = %v", err)
+	}
+	if _, err := store.Replace(t.Context(), "", Records{}); !errors.Is(err, ErrStore) {
+		t.Fatalf("closed Replace() = %v", err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func requireStorePlatform(t *testing.T) {
+	t.Helper()
+	if !storePlatformSupported {
+		t.Skip("自定义数据 Store 当前仅支持 Windows")
+	}
+}
+
+func openTestStore(t *testing.T, directory string, key []byte) *Store {
+	t.Helper()
+	store, err := OpenStore(t.Context(), directory, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			t.Error(err)
+		}
+	})
+	return store
+}
+
+func testStoreKey(t *testing.T) []byte {
+	t.Helper()
+	key, err := NewKey()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return key
+}
+
+func testStoreRecords() Records {
+	return Records{Commands: []Command{{ID: "first", Name: "第一条", Trigger: "one", Action: "one", Enabled: true}}}
+}

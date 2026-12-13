@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/url"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -229,26 +230,47 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		})
 	}
 
-	// 选择器持有设置内容的稳定 Scope；面板模式切换后旧答复仍可安全判定。
+	// 拖放和选择器共用安装器状态检查，避免在选择器等待期间抢占预览。
 	var pickerOwner *core.Scope
-	settings.Plugins.Import = func(view *core.Scope, activate func()) {
+	canImport := func(view *core.Scope) bool {
 		if view == nil || view.Disposed() || cx.Disposed() {
-			return
+			return false
 		}
 		if pickerOwner != nil && !pickerOwner.Disposed() {
 			notice.Set(installflow.ErrorMessage(installflow.ErrBusy))
-			return
+			return false
 		}
 		current := installer.Snapshot()
-		if options.OpenStore == nil || current.RecoveryRequired || current.Phase == installflow.Unavailable {
+		if options.OpenStore == nil || current.RecoveryRequired || current.Phase == installflow.Unavailable || current.Phase == installflow.Closed {
 			notice.Set(installflow.ErrorMessage(installflow.ErrUnavailable))
-			return
+			return false
 		}
 		if current.Busy() || current.Preview != nil || current.Phase == installflow.CleanupFailed {
 			notice.Set(installflow.ErrorMessage(installflow.ErrBusy))
+			return false
+		}
+		return true
+	}
+	settings.Plugins.Drop = func(view *core.Scope, uris []string, activate func()) {
+		if len(uris) == 0 || !canImport(view) {
 			return
 		}
-
+		if len(uris) != 1 {
+			notice.Set(installflow.MessageManyFiles)
+			return
+		}
+		filename, err := droppedPluginPath(uris[0])
+		if err != nil {
+			notice.Set(installflow.ErrorMessage(err))
+			return
+		}
+		receiveIn([]string{filename}, activate)
+	}
+	// 选择器持有设置内容的稳定 Scope；面板模式切换后旧答复仍可安全判定。
+	settings.Plugins.Import = func(view *core.Scope, activate func()) {
+		if !canImport(view) {
+			return
+		}
 		pickerOwner = view
 		view.PickFiles(core.PickFilesOptions{
 			Multiple: false, Limit: 1, Types: []string{install.Extension},
@@ -359,6 +381,23 @@ func pluginSnapshotPublisher(state *core.Signal[*installflow.State], publishSear
 			publishSearch(candidate)
 		}
 	}
+}
+
+// droppedPluginPath 只解码本机文件 URL。core.FileFromURL 会同步访问磁盘，
+// 此处留给安装器后台检查文件本身，避免阻塞窗口的事件处理。
+func droppedPluginPath(raw string) (string, error) {
+	uri, err := url.Parse(raw)
+	if err != nil || uri.Scheme != "file" || uri.User != nil || uri.Opaque != "" ||
+		(uri.Host != "" && !strings.EqualFold(uri.Host, "localhost")) ||
+		uri.RawQuery != "" || uri.ForceQuery || uri.Fragment != "" ||
+		!strings.HasPrefix(uri.Path, "/") || strings.HasPrefix(uri.Path, "//") || strings.ContainsAny(uri.Path, "\\\x00") {
+		return "", installflow.ErrFile
+	}
+	path := uri.Path
+	if filepath.VolumeName(path[1:]) != "" {
+		path = path[1:]
+	}
+	return filepath.FromSlash(path), nil
 }
 
 // pluginPackagePath 只筛选交付形态，不在图线程访问磁盘或打开用户文件。

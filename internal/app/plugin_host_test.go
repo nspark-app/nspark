@@ -8,6 +8,7 @@ import (
 	"errors"
 	"image"
 	"image/png"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -391,6 +392,47 @@ func TestPluginInstallCancelThenReimport(t *testing.T) {
 		if err != nil || len(entries) != 0 || len(store.Snapshot()) != 0 {
 			t.Fatalf("取消后未清理暂存或意外提交: entries=%v, error=%v", entries, err)
 		}
+	}
+}
+
+func TestPluginInstallFileDrop(test *testing.T) {
+	harness := startHostInstallHarness(test)
+	filename := hostPluginPackage(test, "示例 #1.nspp", "1.0.0", nil)
+	uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(filename)}).String()
+	harness.surface.Press("id:launcher-brand")
+	harness.surface.Press("id:app-settings-nav-plugins")
+	store := harness.store(test)
+	harness.surface.WaitFor("id:plugin-list", 3*time.Second)
+	const target = "id:plugin-settings-page"
+	for _, scenario := range []struct {
+		uris []string
+		want string
+	}{
+		{[]string{uri, uri}, installflow.MessageManyFiles},
+		{[]string{"file:///C:/not-a-plugin.zip"}, installflow.MessageFile},
+		{[]string{"https://example.com/file.nspp"}, installflow.MessageFile},
+		{[]string{"file://remote/share/file.nspp"}, installflow.MessageFile},
+		{[]string{uri + "?query"}, installflow.MessageFile},
+		{[]string{uri + "#fragment"}, installflow.MessageFile},
+	} {
+		harness.surface.DropFiles(target, scenario.uris...)
+		harness.surface.Find("id:plugin-notice >> text:" + scenario.want)
+		if state := harness.state(test); state.Phase != installflow.Idle || state.Preview != nil {
+			test.Fatalf("非法拖放改变了安装状态：%+v", state)
+		}
+	}
+	harness.surface.DropFiles("id:plugin-list-empty", uri)
+	harness.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	if source := harness.surface.Find("id:plugin-preview-source").Text; source != "本地文件 · 示例 #1.nspp" {
+		test.Fatalf("拖放来源 = %q", source)
+	}
+	if len(store.Snapshot()) != 0 || harness.surface.Find(target).Events.Has(nsgotest.EventFileDrop) {
+		test.Fatal("拖放后不应直接安装或继续接受覆盖预览的拖放")
+	}
+	harness.surface.Press("id:plugin-preview-cancel")
+	harness.surface.WaitFor("id:plugin-list", 3*time.Second)
+	if len(store.Snapshot()) != 0 || !harness.surface.Find(target).Events.Has(nsgotest.EventFileDrop) {
+		test.Fatal("取消预览后未恢复拖放入口或错误提交了安装")
 	}
 }
 

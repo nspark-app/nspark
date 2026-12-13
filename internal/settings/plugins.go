@@ -113,13 +113,28 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		)
 	}
 
-	return pluginSettingsRoot(parts...)
+	root := pluginSettingsRoot(parts...)
+	if settings.Plugins.Drop != nil && pluginImportAllowed(state) {
+		root.OnFileDrop = func(uris []string) {
+			settings.Plugins.Drop(window, uris, settings.Activate)
+		}
+		// 列表为空时，内容区下方的留白也能接收拖放。
+		root.StyleFunc = func() core.Style {
+			height := core.Points(Height)
+			if settings.Size != nil {
+				height = settings.Size().Height
+			}
+			return core.Style{MinHeight: core.Pt(height)}
+		}
+	}
+	return root
 }
 
 // pluginSettingsRoot 是插件页的纵向容器；各区块自行处理左右内边距，
 // 预览区块才能保持 480 points 的最大内容宽度。
-func pluginSettingsRoot(children ...core.Node) core.Node {
+func pluginSettingsRoot(children ...core.Node) core.View {
 	return core.View{
+		TestID: "plugin-settings-page",
 		Style: core.Style{
 			Direction: core.Column,
 			Width:     core.Pct(100),
@@ -170,6 +185,11 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 	}
 }
 
+func pluginImportAllowed(state installflow.State) bool {
+	return !state.Busy() && state.Preview == nil && !state.RecoveryRequired &&
+		state.Phase != installflow.Unavailable && state.Phase != installflow.CleanupFailed && state.Phase != installflow.Closed
+}
+
 // pluginSettingsImportMenu 提供“更多 → 导入本地插件”。
 //
 // base.Menu 没有禁用字段；忙碌、已有预览或需要恢复时退化为禁用的只读
@@ -177,11 +197,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 func pluginSettingsImportMenu(window *core.Scope, settings Options,
 	state installflow.State, colors settingsTheme,
 ) core.Node {
-	plugins := settings.Plugins
-	importAllowed := plugins.Import != nil && !state.Busy() && state.Preview == nil &&
-		!state.RecoveryRequired && state.Phase != installflow.Unavailable &&
-		state.Phase != installflow.CleanupFailed
-	if !importAllowed {
+	if settings.Plugins.Import == nil || !pluginImportAllowed(state) {
 		return base.Button{
 			TestID:    "plugin-import-more",
 			Style:     pluginSettingsSecondaryButtonStyle(colors),
@@ -496,6 +512,9 @@ func pluginSettingsEmptyMessage(settings Options, updatesOnly, searching bool) s
 		return "没有匹配的插件。"
 	}
 	if !updatesOnly {
+		if settings.Plugins.Drop != nil {
+			return "拖入一个 .nspp 插件包，或通过右上角“更多”菜单导入。"
+		}
 		return "使用右上角“更多”菜单导入 .nspp 本地插件包。"
 	}
 	if settings.Market.State == nil {

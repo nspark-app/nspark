@@ -339,6 +339,7 @@ func TestPluginSettingsImportAfterConflictOrRecovery(t *testing.T) {
 			Plugins: InstallViewOptions{
 				State:  func() installflow.State { return state.Get().Clone() },
 				Import: func(*core.Scope, func()) { imports++ },
+				Drop:   func(*core.Scope, []string, func()) { imports++ },
 			},
 		}))
 	}, testDesktopEnvironment())
@@ -366,6 +367,9 @@ func TestPluginSettingsImportAfterConflictOrRecovery(t *testing.T) {
 			surface.Find("id:plugin-status >> text:" + tc.state.Message)
 		}
 		more := surface.Find("id:plugin-import-more")
+		if surface.Find("id:plugin-settings-page").Events.Has(nsgotest.EventFileDrop) != tc.allowed {
+			t.Fatalf("%s：拖放入口与安装状态不符", tc.name)
+		}
 		if more.Props.Disabled == tc.allowed {
 			t.Fatalf("%s：导入入口可用性与失败阶段不一致：Disabled=%v", tc.name, more.Props.Disabled)
 		}

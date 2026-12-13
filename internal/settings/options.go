@@ -263,7 +263,9 @@ type InstallViewOptions struct {
 	State  func() installflow.State
 	Notice func() string
 	// Import 将选择结果交给当前设置实例的 activate，不把独立窗结果转回主面板。
-	Import  func(*core.Scope, func())
+	Import func(*core.Scope, func())
+	// Drop 接收 NSGo 桌面拖放的文件 URL，沿用当前设置实例的预览流程。
+	Drop    func(*core.Scope, []string, func())
 	Refresh func()
 	Confirm func()
 	Cancel  func()

@@ -1586,28 +1586,19 @@ func (host *syncTargetHost) applyCustomData(ctx context.Context, expected string
 	return err
 }
 
+// 远端独有的插件只保留在同步清单中。本机插件必须精确匹配版本，避免隐式卸载或替换。
 func validateSyncPluginIntent(current []catalog.Record, plugins []syncinventory.Plugin) (map[string]bool, error) {
-	desired := make(map[string]bool, len(plugins))
-	desiredVersions := make(map[string]string, len(plugins))
+	byID := make(map[string]syncinventory.Plugin, len(plugins))
 	for _, plugin := range plugins {
+		byID[plugin.ID] = plugin
+	}
+	desired := make(map[string]bool, len(current))
+	for _, record := range current {
+		plugin, ok := byID[record.Manifest.ID]
+		if !ok || plugin.Version != record.Manifest.Version {
+			return nil, errSyncPluginApply
+		}
 		desired[plugin.ID] = plugin.Enabled
-		desiredVersions[plugin.ID] = plugin.Version
-	}
-	currentByID := make(map[string]catalog.Record, len(current))
-	for _, record := range current {
-		currentByID[record.Manifest.ID] = record
-	}
-	for id, version := range desiredVersions {
-		record, ok := currentByID[id]
-		if !ok || record.Manifest.Version != version {
-			return nil, errSyncPluginApply
-		}
-	}
-	for _, record := range current {
-		version, ok := desiredVersions[record.Manifest.ID]
-		if !ok || version != record.Manifest.Version {
-			return nil, errSyncPluginApply
-		}
 	}
 	return desired, nil
 }
@@ -2023,12 +2014,12 @@ func syncTargetProblem(err error) string {
 	switch {
 	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
 		return "恢复现场已变化；未确认恢复基线，请重新核对现场"
-	case errors.Is(err, errSyncPluginApply):
-		return "同步已提交，但本机插件清单未能安全应用；请先完成本机插件处理后恢复"
-	case errors.Is(err, syncflow.ErrInvalidCheckpoint):
-		return "同步检查点无效或超出容量；请核对本机数据后重试"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
 		return "同步结果需要恢复核对；已停止新的同步操作"
+	case errors.Is(err, errSyncPluginApply):
+		return "本机已安装的插件在同步清单中缺失或版本不同，请核对后重试。"
+	case errors.Is(err, syncflow.ErrInvalidCheckpoint):
+		return "同步检查点无效或超出容量，请核对本机数据后重试。"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return "操作已取消；已有目标和凭据未被删除"
 	case errors.Is(err, syncprofile.ErrCredential):
@@ -2042,7 +2033,7 @@ func syncTargetProblem(err error) string {
 	case errors.Is(err, syncdata.ErrStoreUncertain), errors.Is(err, syncdata.ErrStore), errors.Is(err, syncdata.ErrStoreFormat):
 		return "本机自定义数据不可用；已停止同步修改，请重启后核对"
 	case errors.Is(err, syncdata.ErrDataUnavailable):
-		return "同步包含尚未接入本机的数据类型；未修改本机或远端"
+		return "缺少先前同步的本机自定义数据，请检查数据文件后重试。"
 	default:
 		return "同步目标不可用，已停止修改；请重启后核对"
 	}

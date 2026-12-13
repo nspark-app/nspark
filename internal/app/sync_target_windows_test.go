@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -878,7 +879,8 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 		Aliases: []syncdata.Alias{{ID: "remote", Alias: "夜间模式", Target: appAppearanceID, Enabled: true}},
 		Secrets: []syncdata.Secret{{ID: "remote-credential", Kind: "token", Value: "remote-test-value"}},
 	}
-	snapshot, err := settingsview.BuildSyncConfigurationSnapshotWithData(defaults, nil, &want, nil, nil)
+	remotePlugin := pluginSearchRecord(test, "dev.example.remote", true)
+	snapshot, err := settingsview.BuildSyncConfigurationSnapshotWithData(defaults, []catalog.Record{remotePlugin}, &want, nil, nil)
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -1004,6 +1006,18 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	if state := syncHostState(app, host); !state.PreviewReady || state.PreviewConflicts == nil || len(state.PreviewConflicts.Items) != 0 {
 		test.Fatal("第二轮预览未正确复用基线")
 	}
+	app.Post(func() {
+		resolved, err := host.previewJob.plan.Resolve(nil)
+		if err != nil {
+			test.Error(err)
+			return
+		}
+		defer clearSyncSnapshot(resolved)
+		plugins, err := codec.Plugins(resolved)
+		if err != nil || len(plugins) != 1 || plugins[0].ID != remotePlugin.Manifest.ID || !plugins[0].Enabled || len(host.previewJob.records) != 0 {
+			test.Error("远端插件意图丢失或被误记为本机安装")
+		}
+	})
 	app.Post(host.cancelPreview)
 	app.Settle()
 
@@ -1118,7 +1132,8 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		candidate, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, nil, &customData, nil, nil)
+		plugins := []catalog.Record{pluginSearchRecord(test, "dev.example.remote", true)}
+		candidate, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, plugins, &customData, nil, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1407,7 +1422,7 @@ func TestSyncTargetHostRejectsChangedProfileBeforeCredentialWrite(test *testing.
 	}
 }
 
-func TestValidateSyncPluginIntentRequiresExactInstalledSet(test *testing.T) {
+func TestValidateSyncPluginIntentProjectsInstalledVersions(test *testing.T) {
 	current := []catalog.Record{
 		{Manifest: manifest.Manifest{ID: "dev.example.first", Version: "1.0.0"}, Enabled: true},
 		{Manifest: manifest.Manifest{ID: "dev.example.second", Version: "2.0.0"}, Enabled: false},
@@ -1433,9 +1448,9 @@ func TestValidateSyncPluginIntentRequiresExactInstalledSet(test *testing.T) {
 			name: "remote adds unavailable plugin",
 			plugins: []syncinventory.Plugin{
 				{ID: "dev.example.first", Version: "1.0.0"},
+				{ID: "dev.example.second", Version: "2.0.0", Enabled: true},
 				{ID: "dev.example.third", Version: "3.0.0"},
 			},
-			wantErr: true,
 		},
 		{
 			name: "remote changes installed version",
@@ -1447,9 +1462,12 @@ func TestValidateSyncPluginIntentRequiresExactInstalledSet(test *testing.T) {
 		},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
-			_, err := validateSyncPluginIntent(current, testCase.plugins)
-			if (err != nil) != testCase.wantErr {
+			got, err := validateSyncPluginIntent(current, testCase.plugins)
+			if (err != nil) != testCase.wantErr || testCase.wantErr && !errors.Is(err, errSyncPluginApply) {
 				test.Fatalf("validateSyncPluginIntent() error = %v, want error %v", err, testCase.wantErr)
+			}
+			if err == nil && !maps.Equal(got, map[string]bool{"dev.example.first": false, "dev.example.second": true}) {
+				test.Fatalf("本机插件启用状态 = %v", got)
 			}
 		})
 	}

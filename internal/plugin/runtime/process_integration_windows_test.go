@@ -55,6 +55,10 @@ func TestProcessCloseChildHelper(*testing.T) {
 // TestProcessQueryChildHelper 仅由 process.query 集成测试启动的自制副本调用。
 func TestProcessQueryChildHelper(*testing.T) {
 	if slices.Contains(os.Args, processQueryChildMarker) {
+		if slices.Contains(os.Args, "--oversized") {
+			_, _ = os.Stdout.WriteString(strings.Repeat("x", processQueryMaxOutput+1))
+			os.Exit(23)
+		}
 		_, _ = os.Stdout.Write([]byte(`{"ok":true}`))
 		os.Exit(23)
 	}
@@ -147,6 +151,27 @@ func TestProcessHostQueriesRegisteredHelper(t *testing.T) {
 	methods := session.sandbox().Capabilities.Host
 	if !slices.Contains(methods, ProcessQueryMethod) || slices.Contains(methods, ProcessLaunchMethod) || slices.Contains(methods, ProcessWaitMethod) {
 		t.Fatalf("query-only host methods = %v", methods)
+	}
+}
+
+func TestProcessQueryRejectsOversizedOutputOnNonzeroExit(t *testing.T) {
+	arguments := []string{"-test.run=^TestProcessQueryChildHelper$", "--", processQueryChildMarker, "--oversized"}
+	source := strings.Replace(processQueryPluginSource(arguments), "JSON.stringify(result)", `"accepted"`, 1)
+	store, record, _ := processSessionFixtureWithCapability(t, source, capability.ProcessQuery)
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(15*time.Second, func() bool {
+		text := app.Find("id:process-query-result").Text
+		return text != "" && text != "waiting"
+	})
+	if text := app.Find("id:process-query-result").Text; !strings.Contains(text, ProcessFailedCode) {
+		t.Fatalf("oversized query result = %q, want %s", text, ProcessFailedCode)
 	}
 }
 

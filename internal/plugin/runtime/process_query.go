@@ -23,14 +23,17 @@ type processQueryResponse struct {
 }
 
 type processQueryOutput struct {
-	bytes.Buffer
+	// 不嵌入 Buffer，避免 io.Copy 通过 ReadFrom 跳过 Write 的上限。
+	buffer   bytes.Buffer
+	exceeded bool
 }
 
 func (output *processQueryOutput) Write(data []byte) (int, error) {
-	if len(data) > processQueryMaxOutput-output.Len() {
+	if output.exceeded || len(data) > processQueryMaxOutput-output.buffer.Len() {
+		output.exceeded = true
 		return 0, errors.New("process query output limit exceeded")
 	}
-	return output.Buffer.Write(data)
+	return output.buffer.Write(data)
 }
 
 func (bridge *processBridge) handleQuery(call *core.HostCall) {
@@ -96,11 +99,14 @@ func (bridge *processBridge) handleQuery(call *core.HostCall) {
 			call.Reject(processHostError(ProcessTimeoutCode, "process query cancelled or timed out"))
 			return
 		}
-		var exitError *exec.ExitError
-		if err != nil && !errors.As(err, &exitError) || !utf8.Valid(output.Bytes()) {
+		// 非零退出会优先返回 ExitError，仍需单独排除写入失败的部分结果。
+		_, exited := errors.AsType[*exec.ExitError](err)
+		if output.exceeded || (err != nil && !exited) || !utf8.Valid(output.buffer.Bytes()) {
 			call.Reject(processHostError(ProcessFailedCode, "process query failed"))
 			return
 		}
-		call.Resolve(processQueryResponse{Version: ProcessVersion, Stdout: output.String(), ExitCode: command.ProcessState.ExitCode()})
+		call.Resolve(processQueryResponse{
+			Version: ProcessVersion, Stdout: output.buffer.String(), ExitCode: command.ProcessState.ExitCode(),
+		})
 	}()
 }

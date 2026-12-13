@@ -1,6 +1,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -47,32 +48,33 @@ type senderPayload struct {
 // NewHTTPSender 创建生产环境的 HTTPS 统计适配器。
 func NewHTTPSender(endpoint, token string, client *http.Client) (*HTTPSender, error) {
 	parsed, err := url.Parse(endpoint)
-	if err != nil || parsed.Scheme != "https" || parsed.Host == "" || parsed.User != nil || parsed.RawQuery != "" || parsed.Fragment != "" {
+	if err != nil || parsed.Scheme != "https" || parsed.Hostname() == "" || parsed.User != nil ||
+		parsed.RawQuery != "" || parsed.ForceQuery || strings.Contains(endpoint, "#") {
 		return nil, ErrInvalidEndpoint
 	}
-	if strings.TrimSpace(token) == "" {
+	if token == "" || strings.TrimSpace(token) != token || strings.IndexFunc(token, func(character rune) bool {
+		return character < 0x20 || character == 0x7f
+	}) >= 0 {
 		return nil, ErrInvalidEndpoint
 	}
-	if client == nil {
-		client = &http.Client{Timeout: defaultHTTPSenderTimeout}
-	} else {
-		clone := *client
-		if clone.Timeout <= 0 {
-			clone.Timeout = defaultHTTPSenderTimeout
-		}
-		clone.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
-		client = &clone
+	var transport http.Client
+	if client != nil {
+		transport = *client
 	}
-	if client.CheckRedirect == nil {
-		client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if transport.Timeout <= 0 {
+		transport.Timeout = defaultHTTPSenderTimeout
 	}
-	return &HTTPSender{endpoint: parsed.String(), token: token, client: client}, nil
+	transport.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &HTTPSender{endpoint: parsed.String(), token: token, client: &transport}, nil
 }
 
 // Send 只发送当前报告的白名单字段；发送失败由上层 Worker 丢弃。
 func (sender *HTTPSender) Send(ctx context.Context, report Report) error {
 	if sender == nil || sender.client == nil || ctx == nil {
 		return ErrInvalidEndpoint
+	}
+	if err := ctx.Err(); err != nil {
+		return err
 	}
 	payload, err := json.Marshal(senderPayload{
 		InstallID: report.InstallID, OS: report.OS, OSVersion: report.OSVersion,
@@ -82,7 +84,7 @@ func (sender *HTTPSender) Send(ctx context.Context, report Report) error {
 	if err != nil {
 		return err
 	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost, sender.endpoint, strings.NewReader(string(payload)))
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, sender.endpoint, bytes.NewReader(payload))
 	if err != nil {
 		return err
 	}

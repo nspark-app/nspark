@@ -5,6 +5,7 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 )
 
@@ -117,6 +118,41 @@ func TestDisabledAndClosedManagersRejectEvents(t *testing.T) {
 	}
 }
 
+func TestInvalidationDropsDequeuedReports(test *testing.T) {
+	for _, reset := range []bool{false, true} {
+		// 手动驱动消费步骤，固定事件已出队、尚未取得发送锁的时序。
+		manager, err := New(test.Context(), nil, nil, Options{})
+		if err != nil {
+			test.Fatal(err)
+		}
+		test.Cleanup(manager.Close)
+		sender := &reportSender{reports: make(chan Report, 2)}
+		manager.sender = sender
+		event := Event{Type: EventUse, PluginID: "dev.example.tool", PluginVersion: "1.0.0"}
+		if err := manager.Record(event); err != nil {
+			test.Fatal(err)
+		}
+		stale := <-manager.queue
+		if reset {
+			if err := manager.ResetInstallID(nil); err != nil {
+				test.Fatal(err)
+			}
+		} else {
+			manager.SetEnabled(false)
+			manager.SetEnabled(true)
+		}
+		manager.send(manager.life, stale)
+		event.Type = EventUpdate
+		if err := manager.Record(event); err != nil {
+			test.Fatal(err)
+		}
+		manager.send(manager.life, <-manager.queue)
+		if len(sender.reports) != 1 || (<-sender.reports).Type != EventUpdate {
+			test.Fatalf("重置标识=%v，期望仅发送新事件", reset)
+		}
+	}
+}
+
 func TestParentContextCancellationClosesManager(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	sender := &reportSender{reports: make(chan Report, 1), entered: make(chan struct{}, 1), block: true}
@@ -182,6 +218,29 @@ func TestQueueLimitAndDisableCancelSender(t *testing.T) {
 		t.Fatal("disabled manager sent a queued report")
 	default:
 	}
+}
+
+func TestConcurrentResetsKeepStoredID(test *testing.T) {
+	synctest.Test(test, func(test *testing.T) {
+		store := &memoryStore{}
+		manager, err := New(test.Context(), store, nil, Options{})
+		if err != nil {
+			test.Fatal(err)
+		}
+		defer manager.Close()
+		var resets sync.WaitGroup
+		for range 32 {
+			resets.Go(func() {
+				if err := manager.ResetInstallID(store); err != nil {
+					test.Error(err)
+				}
+			})
+		}
+		resets.Wait()
+		if stored, ok := store.GetItem(InstallIDKey); !ok || stored != manager.InstallID() {
+			test.Fatal("并发重置后存储与内存标识不一致")
+		}
+	})
 }
 
 func TestResetInstallIDDropsQueuedReports(t *testing.T) {

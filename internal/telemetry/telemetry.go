@@ -101,18 +101,25 @@ type Options struct {
 	SendTimeout time.Duration
 }
 
+type queuedReport struct {
+	report     Report
+	generation uint64
+}
+
 // Manager 管理匿名事件的本地状态和发送生命周期。
 //
 // Manager 不应复制。Record、SetEnabled、ResetInstallID、Enabled、InstallID 和
 // Close 可以从任意 goroutine 调用；Close 返回后不会再调用 Sender。
 type Manager struct {
+	resetMu     sync.Mutex
 	mu          sync.Mutex
 	installID   string
 	persistent  bool
 	osVersion   string
 	enabled     bool
 	closed      bool
-	queue       chan Report
+	queue       chan queuedReport
+	generation  uint64
 	sender      Sender
 	sendTimeout time.Duration
 	sendCancel  context.CancelFunc
@@ -156,7 +163,7 @@ func New(ctx context.Context, store Store, sender Sender, options Options) (*Man
 		persistent:  persistent,
 		osVersion:   options.OSVersion,
 		enabled:     enabled,
-		queue:       make(chan Report, options.QueueSize),
+		queue:       make(chan queuedReport, options.QueueSize),
 		sender:      sender,
 		sendTimeout: options.SendTimeout,
 		life:        life,
@@ -216,10 +223,7 @@ func (m *Manager) SetEnabled(enabled bool) {
 	}
 	m.enabled = enabled
 	if !enabled {
-		if m.sendCancel != nil {
-			m.sendCancel()
-		}
-		drainReports(m.queue)
+		m.discardLocked()
 	}
 	m.mu.Unlock()
 }
@@ -257,7 +261,7 @@ func (m *Manager) Record(event Event) error {
 		OccurredAt:    time.Now().UTC(),
 	}
 	select {
-	case m.queue <- report:
+	case m.queue <- queuedReport{report: report, generation: m.generation}:
 		return nil
 	default:
 		return ErrQueueFull
@@ -269,6 +273,10 @@ func (m *Manager) ResetInstallID(store Store) error {
 	if m == nil {
 		return ErrClosed
 	}
+	// 串行提交重置，避免存储和内存的更新顺序相反。写入期间仍可关闭统计。
+	m.resetMu.Lock()
+	defer m.resetMu.Unlock()
+
 	m.mu.Lock()
 	if m.closed || m.life.Err() != nil {
 		m.mu.Unlock()
@@ -291,10 +299,7 @@ func (m *Manager) ResetInstallID(store Store) error {
 	if m.closed || m.life.Err() != nil {
 		return ErrClosed
 	}
-	if m.sendCancel != nil {
-		m.sendCancel()
-	}
-	drainReports(m.queue)
+	m.discardLocked()
 	m.installID = installID
 	m.persistent = persistent
 	return nil
@@ -348,9 +353,9 @@ func (m *Manager) run(ctx context.Context) {
 	}
 }
 
-func (m *Manager) send(parent context.Context, report Report) {
+func (m *Manager) send(parent context.Context, pending queuedReport) {
 	m.mu.Lock()
-	if m.closed || !m.enabled || m.life.Err() != nil {
+	if m.closed || !m.enabled || m.life.Err() != nil || pending.generation != m.generation {
 		m.mu.Unlock()
 		return
 	}
@@ -359,7 +364,7 @@ func (m *Manager) send(parent context.Context, report Report) {
 	sender := m.sender
 	m.mu.Unlock()
 
-	_ = sender.Send(ctx, report)
+	_ = sender.Send(ctx, pending.report)
 	cancel()
 
 	m.mu.Lock()
@@ -428,7 +433,16 @@ func validIdentifier(value string, maxRunes int) bool {
 	return !strings.ContainsAny(value, "\\/\x00\r\n\t")
 }
 
-func drainReports(queue <-chan Report) {
+func (m *Manager) discardLocked() {
+	// 已出队但尚未获得发送锁的报告也必须失效，即使统计随即重新开启。
+	m.generation++
+	if m.sendCancel != nil {
+		m.sendCancel()
+	}
+	drainReports(m.queue)
+}
+
+func drainReports(queue <-chan queuedReport) {
 	for {
 		select {
 		case <-queue:

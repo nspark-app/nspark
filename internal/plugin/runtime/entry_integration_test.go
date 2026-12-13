@@ -57,12 +57,24 @@ func TestPluginEntryCodeReachesHost(t *testing.T) {
 		return node
 	})
 	app.WaitUntil(5*time.Second, func() bool {
-		text := app.Find("id:entry-result").Text
-		return strings.Contains(text, `"code":"clock"`) && strings.Contains(text, `"mode":"compact"`) &&
-			strings.Contains(text, `"image":"AQID"`) && strings.Contains(text, `"name":"scan.png"`) &&
-			strings.Contains(text, `"dynamic":{"requestId":"REQ1","itemId":"item-1","title":"动态项"}`) &&
-			strings.Contains(text, `"available":true`)
+		return json.Valid([]byte(app.Find("id:entry-result").Text))
 	})
+	// Host 转成 JS 对象后不保证属性顺序，按协议字段核对实际载荷。
+	var result struct {
+		Available bool      `json:"available"`
+		Info      entryInfo `json:"info"`
+	}
+	text := app.Find("id:entry-result").Text
+	if err := json.Unmarshal([]byte(text), &result); err != nil {
+		t.Fatal(err)
+	}
+	input := result.Info.Input
+	wantDynamic := entryDynamicJSON{RequestID: "REQ1", ItemID: "item-1", Title: "动态项"}
+	if !result.Available || result.Info.Code != "clock" || result.Info.Params["mode"] != "compact" ||
+		input == nil || input.Image != "AQID" || len(input.Files) != 1 || input.Files[0].Name != "scan.png" ||
+		input.Dynamic == nil || *input.Dynamic != wantDynamic {
+		t.Fatalf("插件收到的入口参数不符：%s", text)
+	}
 
 	// 整包入口（无 code）保持空 Host。
 	plainStore, plainRecord, _ := sessionFixture(t, code, nil)

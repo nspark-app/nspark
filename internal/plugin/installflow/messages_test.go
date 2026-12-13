@@ -112,6 +112,15 @@ func TestPluginInstallErrorMessageFixedReasons(t *testing.T) {
 	}
 }
 
+func TestMigrationUnavailableMessageDescribesExecutionFailure(t *testing.T) {
+	if strings.Contains(MessageMigrationUnavailable, "尚未接入") {
+		t.Fatalf("迁移失败文案仍声称功能未接入：%q", MessageMigrationUnavailable)
+	}
+	if got := ErrorMessage(install.ErrDataMigrationUnavailable); got != MessageMigrationUnavailable {
+		t.Fatalf("迁移不可用文案 = %q，期望 %q", got, MessageMigrationUnavailable)
+	}
+}
+
 // TestPluginInstallFailureStateUnavailableCategories 保持各不可用原因的阶段和写入合同。
 // 未带根哨兵的文件访问错误仍可重试，不能伪装成安装根恢复失败。
 func TestPluginInstallFailureStateUnavailableCategories(t *testing.T) {

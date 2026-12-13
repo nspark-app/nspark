@@ -35,7 +35,7 @@ const (
 	MessageConflict             = "插件在预览后已发生变化，请重新预览并确认"
 	MessageVersionExists        = "该插件版本已安装，未覆盖现有版本"
 	MessageMigrationRequired    = "插件数据 schema 已变化，但未声明可用的迁移入口"
-	MessageMigrationUnavailable = "插件数据迁移尚未接入，已保留当前版本和数据"
+	MessageMigrationUnavailable = "插件数据迁移无法执行，已保留当前版本和数据"
 	MessageCleanup              = "安装暂存清理失败，请重试取消"
 	MessageCommitted            = "插件安装登记已完成，但未授权或运行插件"
 	MessageCommittedFinalize    = "安装登记已提交，但收尾失败，请重启后检查"

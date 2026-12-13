@@ -21,7 +21,7 @@ func TestPluginGrantsTrackOldInstancesUntilLastClose(test *testing.T) {
 		host.app.pluginLookup = func(id string) (catalog.Record, bool) { return record.Clone(), id == runnerTestID }
 	})
 	_, first := harness.openPlugin(test, core.Text{TestID: "fake-plugin", Content: "旧授权"})
-	harness.detach(test, first)
+	harness.detachWindow(test, first, false)
 	var observed []string
 	harness.app.Post(func() {
 		host := harness.host

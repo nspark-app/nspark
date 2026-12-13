@@ -89,6 +89,8 @@ type PluginUpdateOptions struct {
 type TelemetryOptions struct {
 	Value  func() bool
 	Change func(bool)
+	// SenderConfigured 只表示已配置发送器，不代表服务可达或事件已接收。
+	SenderConfigured bool
 	// ResetID 由宿主保存新标识并丢弃旧标识的待发送事件，不改变统计开关。
 	ResetID func() error
 }

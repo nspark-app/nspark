@@ -118,6 +118,40 @@ func telemetryRow(scope *core.Scope, options TelemetryOptions, colors settingsTh
 				}
 			}),
 			telemetryResetIDRow(scope, options.ResetID, colors),
+			telemetryPrivacy(scope, options.SenderConfigured, colors),
+		},
+	}
+}
+
+// 隐私说明可离线查看，不读取安装标识、端点或其他用户配置。
+func telemetryPrivacy(scope *core.Scope, configured bool, colors settingsTheme) core.Node {
+	open := core.NewSignal(scope, false)
+	label := func() string {
+		if open.Get() {
+			return "收起统计隐私说明"
+		}
+		return "查看统计隐私说明"
+	}
+	status := "当前未配置统计服务，开启开关也不会上报。"
+	if configured {
+		status = "当前已配置统计服务。开启统计后，客户端通过 HTTPS 发送报告。"
+	}
+	return base.Collapsible{
+		Open: open.Get, Style: core.Style{Direction: core.Column, Gap: 6},
+		Children: []core.Node{base.Button{
+			TestID: "app-settings-telemetry-privacy", LabelFunc: label, Expanded: open.Get,
+			Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+			OnPress:  func(core.PressEvent) { open.Set(!open.Get()) },
+			Children: []core.Node{core.Text{ContentFunc: label}},
+		}},
+		Content: core.Text{
+			TestID: "app-settings-telemetry-policy",
+			Content: status + "\n\n" +
+				"匿名统计默认开启，用于了解插件的安装、更新和使用情况。每份报告包含事件类型、随机生成的匿名安装 ID、操作系统、系统大版本、处理器架构、插件 ID 和插件版本。\n\n" +
+				"报告不包含搜索词、插件输入、剪贴板正文、文件内容、账号凭据或设备指纹。\n\n" +
+				"统计服务按收到报告的 UTC 日期汇总，在内存中用匿名安装 ID 为当天的安装事件去重。统计表只保存汇总计数和统计维度，默认保留 90 天，不保存原始报告或安装 ID。\n\n" +
+				"关闭统计会停止后续上报并清空待发送事件。重置匿名标识会更换本机保存的 ID。两项操作都无法撤回已接收的报告或删除历史汇总。",
+			Style: core.Style{Color: colors.subtle, FontSize: 12},
 		},
 	}
 }

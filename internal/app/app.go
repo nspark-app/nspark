@@ -149,7 +149,8 @@ func (a *Application) startTelemetry(ctx context.Context, cx *core.Scope) (*tele
 			manager.SetEnabled(next)
 			enabled.Set(manager.Enabled())
 		},
-		ResetID: func() error { return manager.ResetInstallID(cx.Storage()) },
+		SenderConfigured: a.telemetrySender != nil,
+		ResetID:          func() error { return manager.ResetInstallID(cx.Storage()) },
 	}
 }
 

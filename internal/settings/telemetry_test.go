@@ -74,6 +74,29 @@ func TestTelemetrySetting(t *testing.T) {
 	}
 }
 
+func TestTelemetryPrivacyOffline(test *testing.T) {
+	app := nsgotest.Start(test, func(scope *core.Scope) core.Node {
+		return telemetryRow(scope, TelemetryOptions{}, settingsColorsFor(false))
+	}, testDesktopEnvironment(), nsgotest.Size(600, 556))
+	const trigger = "id:app-settings-telemetry-privacy"
+	if app.Exists("id:app-settings-telemetry-policy") {
+		test.Fatal("说明应默认收起")
+	}
+	app.Focus(trigger)
+	app.Key("Enter")
+	policy := app.Find("id:app-settings-telemetry-policy").Text
+	for _, want := range []string{"未配置统计服务", "安装、更新和使用", "事件类型", "匿名安装 ID", "操作系统", "系统大版本",
+		"处理器架构", "插件 ID", "插件版本", "搜索词", "剪贴板正文", "UTC", "90 天", "停止后续上报", "重置匿名标识"} {
+		if !strings.Contains(policy, want) {
+			test.Errorf("隐私说明缺少 %q", want)
+		}
+	}
+	app.Press(trigger)
+	if !app.Exists("text:查看统计隐私说明") {
+		test.Fatal("说明未收起")
+	}
+}
+
 // TestTelemetrySettingUnavailable 未注入宿主动作时明确显示不可用，不伪造开关状态。
 func TestTelemetrySettingUnavailable(t *testing.T) {
 	app := nsgotest.Start(t, func(scope *core.Scope) core.Node {

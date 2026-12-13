@@ -40,6 +40,10 @@ func TestTelemetrySettingsControlSender(test *testing.T) {
 	if !errors.Is(manager.Record(event), telemetry.ErrDisabled) {
 		test.Fatal("没有应用已保存的统计开关")
 	}
+	panel.Press("id:app-settings-telemetry-privacy")
+	if !panel.Exists("text:/当前已配置统计服务/") || manager.Enabled() || len(reports) != 0 {
+		test.Fatal("查看隐私说明时发送器配置显示错误或触发了统计")
+	}
 	panel.Press("id:app-settings-telemetry")
 	event.Type = telemetry.EventUse
 	if err := manager.Record(event); err != nil {

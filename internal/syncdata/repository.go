@@ -2,8 +2,10 @@ package syncdata
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"slices"
+	"strings"
 )
 
 var (
@@ -48,6 +50,11 @@ func NewRepository(store *Store) *Repository {
 	return &Repository{store: store}
 }
 
+// NewID 生成可用于指令、别名或秘密记录的随机稳定 ID。
+func NewID() string {
+	return strings.ToLower(rand.Text())
+}
+
 // Snapshot 返回完整本地状态，包含秘密值；调用方只能在同步或明确的秘密业务边界使用。
 func (repository *Repository) Snapshot() (StoreState, error) {
 	if repository == nil || repository.store == nil {
@@ -62,6 +69,7 @@ func (repository *Repository) View() (View, error) {
 	if err != nil {
 		return View{}, err
 	}
+	defer clearSecretValues(&state.Records)
 	return viewFromState(state), nil
 }
 
@@ -71,27 +79,39 @@ func (repository *Repository) Secret(id string) (Secret, error) {
 	if err != nil {
 		return Secret{}, err
 	}
+	var result Secret
+	found := false
 	for _, secret := range state.Records.Secrets {
 		if secret.ID == id {
-			return secret, nil
+			result, found = secret, true
+			break
 		}
 	}
-	return Secret{}, ErrRecordNotFound
+	clearSecretValues(&state.Records)
+	if !found {
+		return Secret{}, ErrRecordNotFound
+	}
+	return result, nil
 }
 
 // Replace 以 expected 修订号替换完整本地数据。
-func (repository *Repository) Replace(ctx context.Context, expected string, records Records) (StoreState, error) {
+func (repository *Repository) Replace(ctx context.Context, expected string, records Records) (string, error) {
 	if err := validRepositoryContext(ctx); err != nil {
-		return StoreState{}, err
+		return "", err
 	}
 	if repository == nil || repository.store == nil {
-		return StoreState{}, ErrStore
+		return "", ErrStore
 	}
-	return repository.store.Replace(ctx, expected, records)
+	state, err := repository.store.Replace(ctx, expected, records)
+	if err != nil {
+		return "", err
+	}
+	clearSecretValues(&state.Records)
+	return state.Revision, nil
 }
 
 // CreateCommand 新增一条指令；ID 已存在时拒绝覆盖。
-func (repository *Repository) CreateCommand(ctx context.Context, expected string, command Command) (StoreState, error) {
+func (repository *Repository) CreateCommand(ctx context.Context, expected string, command Command) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		if containsCommand(records.Commands, command.ID) {
 			return ErrDuplicateID
@@ -102,7 +122,7 @@ func (repository *Repository) CreateCommand(ctx context.Context, expected string
 }
 
 // UpdateCommand 更新一条已有指令；不会因输入 ID 不存在而创建记录。
-func (repository *Repository) UpdateCommand(ctx context.Context, expected string, command Command) (StoreState, error) {
+func (repository *Repository) UpdateCommand(ctx context.Context, expected string, command Command) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Commands {
 			if records.Commands[index].ID == command.ID {
@@ -115,7 +135,7 @@ func (repository *Repository) UpdateCommand(ctx context.Context, expected string
 }
 
 // DeleteCommand 删除一条已有指令；删除不存在的记录会返回 ErrRecordNotFound。
-func (repository *Repository) DeleteCommand(ctx context.Context, expected, id string) (StoreState, error) {
+func (repository *Repository) DeleteCommand(ctx context.Context, expected, id string) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Commands {
 			if records.Commands[index].ID == id {
@@ -128,7 +148,7 @@ func (repository *Repository) DeleteCommand(ctx context.Context, expected, id st
 }
 
 // CreateAlias 新增一条别名；ID 已存在时拒绝覆盖。
-func (repository *Repository) CreateAlias(ctx context.Context, expected string, alias Alias) (StoreState, error) {
+func (repository *Repository) CreateAlias(ctx context.Context, expected string, alias Alias) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		if containsAlias(records.Aliases, alias.ID) {
 			return ErrDuplicateID
@@ -139,7 +159,7 @@ func (repository *Repository) CreateAlias(ctx context.Context, expected string, 
 }
 
 // UpdateAlias 更新一条已有别名；不会因输入 ID 不存在而创建记录。
-func (repository *Repository) UpdateAlias(ctx context.Context, expected string, alias Alias) (StoreState, error) {
+func (repository *Repository) UpdateAlias(ctx context.Context, expected string, alias Alias) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Aliases {
 			if records.Aliases[index].ID == alias.ID {
@@ -152,7 +172,7 @@ func (repository *Repository) UpdateAlias(ctx context.Context, expected string, 
 }
 
 // DeleteAlias 删除一条已有别名；删除不存在的记录会返回 ErrRecordNotFound。
-func (repository *Repository) DeleteAlias(ctx context.Context, expected, id string) (StoreState, error) {
+func (repository *Repository) DeleteAlias(ctx context.Context, expected, id string) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Aliases {
 			if records.Aliases[index].ID == id {
@@ -165,7 +185,7 @@ func (repository *Repository) DeleteAlias(ctx context.Context, expected, id stri
 }
 
 // CreateSecret 新增一条秘密；ID 已存在时拒绝覆盖。
-func (repository *Repository) CreateSecret(ctx context.Context, expected string, secret Secret) (StoreState, error) {
+func (repository *Repository) CreateSecret(ctx context.Context, expected string, secret Secret) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		if containsSecret(records.Secrets, secret.ID) {
 			return ErrDuplicateID
@@ -176,7 +196,7 @@ func (repository *Repository) CreateSecret(ctx context.Context, expected string,
 }
 
 // UpdateSecret 更新一条已有秘密；不会因输入 ID 不存在而创建记录。
-func (repository *Repository) UpdateSecret(ctx context.Context, expected string, secret Secret) (StoreState, error) {
+func (repository *Repository) UpdateSecret(ctx context.Context, expected string, secret Secret) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Secrets {
 			if records.Secrets[index].ID == secret.ID {
@@ -189,7 +209,7 @@ func (repository *Repository) UpdateSecret(ctx context.Context, expected string,
 }
 
 // DeleteSecret 删除一条已有秘密；删除不存在的记录会返回 ErrRecordNotFound。
-func (repository *Repository) DeleteSecret(ctx context.Context, expected, id string) (StoreState, error) {
+func (repository *Repository) DeleteSecret(ctx context.Context, expected, id string) (string, error) {
 	return repository.change(ctx, expected, func(records *Records) error {
 		for index := range records.Secrets {
 			if records.Secrets[index].ID == id {
@@ -205,22 +225,41 @@ func (repository *Repository) change(
 	ctx context.Context,
 	expected string,
 	mutate func(*Records) error,
-) (StoreState, error) {
+) (string, error) {
 	if err := validRepositoryContext(ctx); err != nil {
-		return StoreState{}, err
+		return "", err
 	}
 	if repository == nil || repository.store == nil {
-		return StoreState{}, ErrStore
+		return "", ErrStore
 	}
 	state, err := repository.store.Snapshot()
 	if err != nil {
-		return StoreState{}, err
+		return "", err
+	}
+	defer clearSecretValues(&state.Records)
+	if state.Revision != expected {
+		return "", ErrStoreConflict
 	}
 	records := cloneRecords(state.Records)
+	defer clearSecretValues(&records)
 	if err := mutate(&records); err != nil {
-		return StoreState{}, err
+		return "", err
 	}
-	return repository.store.Replace(ctx, expected, records)
+	next, err := repository.store.Replace(ctx, expected, records)
+	if err != nil {
+		return "", err
+	}
+	clearSecretValues(&next.Records)
+	return next.Revision, nil
+}
+
+func clearSecretValues(records *Records) {
+	if records == nil {
+		return
+	}
+	for index := range records.Secrets {
+		records.Secrets[index].Value = ""
+	}
 }
 
 func viewFromState(state StoreState) View {

@@ -7,23 +7,37 @@ import (
 	"testing"
 )
 
+func TestNewIDReturnsValidUniqueIdentifiers(t *testing.T) {
+	seen := make(map[string]struct{}, 32)
+	for range 32 {
+		id := NewID()
+		if !validRecordID(CommandPrefix + id) {
+			t.Fatalf("NewID() = %q, which is not a valid record identifier", id)
+		}
+		if _, exists := seen[id]; exists {
+			t.Fatalf("NewID() returned duplicate identifier %q", id)
+		}
+		seen[id] = struct{}{}
+	}
+}
+
 func TestRepositoryCRUDUsesRevisionCAS(t *testing.T) {
 	requireStorePlatform(t)
 	store := openTestStore(t, t.TempDir(), testStoreKey(t))
 	repository := NewRepository(store)
 
 	command := Command{ID: "open-terminal", Name: "打开终端", Trigger: "term", Action: "wt.exe", Enabled: true}
-	state, err := repository.CreateCommand(t.Context(), "", command)
+	revision, err := repository.CreateCommand(t.Context(), "", command)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if state.Revision == "" || !reflect.DeepEqual(state.Records.Commands, []Command{command}) {
-		t.Fatalf("CreateCommand() = %+v", state)
+	if revision == "" {
+		t.Fatal("CreateCommand() returned an empty revision")
 	}
 
 	updated := command
 	updated.Name = "终端"
-	state, err = repository.UpdateCommand(t.Context(), state.Revision, updated)
+	revision, err = repository.UpdateCommand(t.Context(), revision, updated)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,12 +45,13 @@ func TestRepositoryCRUDUsesRevisionCAS(t *testing.T) {
 	if _, err := repository.DeleteCommand(t.Context(), "stale", command.ID); !errors.Is(err, ErrStoreConflict) {
 		t.Fatalf("DeleteCommand(stale) = %v, want ErrStoreConflict", err)
 	}
-	state, err = repository.DeleteCommand(t.Context(), state.Revision, command.ID)
+	revision, err = repository.DeleteCommand(t.Context(), revision, command.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(state.Records.Commands) != 0 {
-		t.Fatalf("DeleteCommand() left commands: %+v", state.Records.Commands)
+	state, err := repository.Snapshot()
+	if err != nil || len(state.Records.Commands) != 0 {
+		t.Fatalf("DeleteCommand() left commands: %+v, %v", state.Records.Commands, err)
 	}
 }
 
@@ -44,7 +59,7 @@ func TestRepositoryRejectsDuplicateAndMissingRecords(t *testing.T) {
 	requireStorePlatform(t)
 	repository := NewRepository(openTestStore(t, t.TempDir(), testStoreKey(t)))
 	command := Command{ID: "first", Name: "第一条", Trigger: "one", Action: "one"}
-	state, err := repository.CreateCommand(t.Context(), "", command)
+	revision, err := repository.CreateCommand(t.Context(), "", command)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +72,7 @@ func TestRepositoryRejectsDuplicateAndMissingRecords(t *testing.T) {
 		{
 			name: "duplicate command",
 			call: func() error {
-				_, err := repository.CreateCommand(t.Context(), state.Revision, command)
+				_, err := repository.CreateCommand(t.Context(), revision, command)
 				return err
 			},
 			want: ErrDuplicateID,
@@ -65,7 +80,7 @@ func TestRepositoryRejectsDuplicateAndMissingRecords(t *testing.T) {
 		{
 			name: "missing alias update",
 			call: func() error {
-				_, err := repository.UpdateAlias(t.Context(), state.Revision, Alias{
+				_, err := repository.UpdateAlias(t.Context(), revision, Alias{
 					ID: "missing", Alias: "缺失", Target: "target",
 				})
 				return err
@@ -75,7 +90,7 @@ func TestRepositoryRejectsDuplicateAndMissingRecords(t *testing.T) {
 		{
 			name: "missing secret delete",
 			call: func() error {
-				_, err := repository.DeleteSecret(t.Context(), state.Revision, "missing")
+				_, err := repository.DeleteSecret(t.Context(), revision, "missing")
 				return err
 			},
 			want: ErrRecordNotFound,
@@ -94,7 +109,7 @@ func TestRepositoryViewHidesSecretValues(t *testing.T) {
 	requireStorePlatform(t)
 	repository := NewRepository(openTestStore(t, t.TempDir(), testStoreKey(t)))
 	secret := Secret{ID: "api-token", Kind: "token", Value: "private-value"}
-	state, err := repository.CreateSecret(t.Context(), "", secret)
+	revision, err := repository.CreateSecret(t.Context(), "", secret)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -103,7 +118,7 @@ func TestRepositoryViewHidesSecretValues(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if view.Revision != state.Revision || !reflect.DeepEqual(view.Secrets, []SecretMetadata{{ID: secret.ID, Kind: secret.Kind}}) {
+	if view.Revision != revision || !reflect.DeepEqual(view.Secrets, []SecretMetadata{{ID: secret.ID, Kind: secret.Kind}}) {
 		t.Fatalf("View() = %+v", view)
 	}
 	if strings.Contains(strings.Join([]string{view.Secrets[0].ID, view.Secrets[0].Kind}, " "), secret.Value) {
@@ -124,8 +139,12 @@ func TestRepositoryValidatesReplacementAndContext(t *testing.T) {
 	}
 
 	secret := Secret{ID: "private", Kind: "token", Value: "private-value"}
-	if _, err := repository.Replace(t.Context(), "", Records{Secrets: []Secret{secret}}); err != nil {
+	revision, err := repository.Replace(t.Context(), "", Records{Secrets: []Secret{secret}})
+	if err != nil {
 		t.Fatal(err)
+	}
+	if revision == "" {
+		t.Fatal("Replace() returned an empty revision")
 	}
 	if _, err := repository.Replace(t.Context(), "", Records{}); !errors.Is(err, ErrStoreConflict) {
 		t.Fatalf("Replace(stale) = %v, want ErrStoreConflict", err)

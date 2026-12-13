@@ -598,7 +598,7 @@ func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
 	previews := 0
 	app := nsgotest.StartApp(test, func(scope *core.Scope) {
 		state = core.NewSignal(scope, SyncTargetState{
-			Target: target, Configured: true, CredentialReady: true, RecoveryRequired: true,
+			Target: target, Configured: true, Enabled: true, CredentialReady: true, RecoveryRequired: true,
 		})
 		openSettingsTestContent(test, scope, Content(scope, Options{
 			Section: core.NewSignal(scope, SectionSync),
@@ -646,7 +646,7 @@ func TestSyncRecoveryApplyRequiresCandidateAndUsesTransientPassphrase(test *test
 	t := test
 	stateValue := SyncTargetState{
 		Target:     syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"},
-		Configured: true, CredentialReady: true, RecoveryRequired: true,
+		Configured: true, Enabled: true, CredentialReady: true, RecoveryRequired: true,
 		RecoveryObserved: SyncRecoveryRemoteCandidate,
 	}
 	var state *core.Signal[SyncTargetState]

@@ -454,9 +454,12 @@ func customDataEnabledSwitch(
 	colors settingsTheme,
 	disabled func() bool,
 ) core.Node {
-	checked := value.Get
+	return settingsEnabledSwitch(id, label, value.Get, value.Set, colors, disabled)
+}
+
+func settingsEnabledSwitch(id, label string, checked func() bool, change func(bool), colors settingsTheme, disabled func() bool) core.Node {
 	return base.Switch{
-		TestID: id, Label: label, Checked: checked, Disabled: disabled, OnChange: value.Set,
+		TestID: id, Label: label, Checked: checked, Disabled: disabled, OnChange: change,
 		Style: core.Style{FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
 		TrackStyleFunc: func() core.Style {
 			if checked() {

@@ -15,6 +15,7 @@ import (
 
 const (
 	selectionFilename = "active.json"
+	enabledFilename   = "enabled.json"
 	targetPrefix      = "target-"
 )
 
@@ -186,7 +187,7 @@ func (profile *Profile) Switch(ctx context.Context, target Target) (*Profile, er
 	}
 	defer root.Close()
 	if _, err := root.Lstat(selectionFilename); errors.Is(err, fs.ErrNotExist) {
-		if err := saveSelection(operation, root, profile.document); err != nil {
+		if err := saveDocument(operation, root, selectionFilename, profile.document); err != nil {
 			return nil, err
 		}
 	} else if err != nil {
@@ -223,7 +224,7 @@ func (profile *Profile) Switch(ctx context.Context, target Target) (*Profile, er
 	if err := profile.Check(operation); err != nil {
 		return nil, err
 	}
-	if err := saveSelection(operation, root, next.document); err != nil {
+	if err := saveDocument(operation, root, selectionFilename, next.document); err != nil {
 		return nil, err
 	}
 	next.home, next.lifetime = profile.home, profile.lifetime
@@ -231,12 +232,64 @@ func (profile *Profile) Switch(ctx context.Context, target Target) (*Profile, er
 	return next, nil
 }
 
-func saveSelection(ctx context.Context, root *os.Root, selected document) error {
+// Enabled 仅读取本机启用标记。未显式启用的目标默认关闭，其他目标的标记无效。
+func (profile *Profile) Enabled(ctx context.Context) (bool, error) {
+	operation, finish, err := profile.begin(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer finish()
+	return profile.readEnabled(operation)
+}
+
+func (profile *Profile) readEnabled(ctx context.Context) (bool, error) {
+	marker, err := readDocument(ctx, profile.root, enabledFilename)
+	if errors.Is(err, ErrNotConfigured) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	if marker != profile.document {
+		return false, ErrChanged
+	}
+	return true, nil
+}
+
+// SetEnabled 只变更当前身份的本机标记，不连接远端或清除凭据、基线与恢复记录。
+func (profile *Profile) SetEnabled(ctx context.Context, enabled bool) error {
+	if profile == nil {
+		return ErrClosed
+	}
+	profile.switchMu.Lock()
+	defer profile.switchMu.Unlock()
+	operation, finish, err := profile.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	current, err := profile.readEnabled(operation)
+	if err != nil || enabled == current {
+		return err
+	}
+	if enabled {
+		return saveDocument(operation, profile.root, enabledFilename, profile.document)
+	}
+	if err := operation.Err(); err != nil {
+		return err
+	}
+	if err := profile.root.Remove(enabledFilename); err != nil {
+		return ErrIO
+	}
+	return nil
+}
+
+func saveDocument(ctx context.Context, root *os.Root, filename string, selected document) error {
 	data, err := json.Marshal(selected)
 	if err != nil {
 		return ErrInvalidProfile
 	}
-	name := ".active-" + rand.Text()
+	name := ".profile-" + rand.Text()
 	file, err := root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return ErrIO
@@ -249,7 +302,7 @@ func saveSelection(ctx context.Context, root *os.Root, selected document) error 
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := root.Rename(name, selectionFilename); err != nil {
+	if err := root.Rename(name, filename); err != nil {
 		return ErrIO
 	}
 	return nil

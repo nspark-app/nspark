@@ -32,7 +32,7 @@ type Connection struct {
 }
 
 // Connect 要求宿主传入用户明确启用的状态，仅构造连接，不进行网络请求。
-// Enabled 不是持久化开关；本模块尚不负责目标选择、设置 UI 或凭据保存/删除。
+// 由 OpenSelected 或 CreateSelected 打开的宿主目标还需通过本机启用标记检查。
 func (profile *Profile) Connect(ctx context.Context, options ConnectOptions) (*Connection, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -43,7 +43,7 @@ func (profile *Profile) Connect(ctx context.Context, options ConnectOptions) (*C
 	if options.Credentials == nil || options.Codec == nil {
 		return nil, syncflow.ErrInvalidConfig
 	}
-	operation, finish, err := profile.begin(ctx)
+	operation, finish, err := profile.beginSync(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -144,7 +144,25 @@ func (connection *Connection) begin(ctx context.Context) (context.Context, func(
 	if connection == nil || connection.client == nil {
 		return nil, nil, ErrClosed
 	}
-	return connection.profile.begin(ctx)
+	return connection.profile.beginSync(ctx)
+}
+
+func (profile *Profile) beginSync(ctx context.Context) (context.Context, func(), error) {
+	operation, finish, err := profile.begin(ctx)
+	if err != nil {
+		return nil, nil, err
+	}
+	if profile.home != "" {
+		enabled, err := profile.readEnabled(operation)
+		if err != nil || !enabled {
+			finish()
+			if err != nil {
+				return nil, nil, err
+			}
+			return nil, nil, syncflow.ErrDisabled
+		}
+	}
+	return operation, finish, nil
 }
 
 // Plan 保留创建连接的目标和生命周期；关闭 profile 后不能继续上传旧计划。

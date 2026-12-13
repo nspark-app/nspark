@@ -145,6 +145,7 @@ type SyncTargetList struct {
 type SyncTargetState struct {
 	Target            syncprofile.Target
 	Saved             *SyncTargetList
+	Enabled           bool
 	Configured        bool
 	CredentialReady   bool
 	Busy              bool
@@ -202,6 +203,7 @@ type SyncTargetOptions struct {
 	// SwitchTarget 选择已保存的目标时不传凭据，新增目标时仅写入新身份的凭据。
 	SwitchTarget func(context.Context, syncprofile.Target, []byte, func(error))
 	SwitchGitHub func(context.Context, syncprofile.Target, func(error))
+	SetEnabled   func(context.Context, bool, func(error))
 	// ConfigureGitHub 使用已完成 Device Flow 的内存令牌保存同步目标，令牌不进入页面输入。
 	ConfigureGitHub func(context.Context, syncprofile.Target, func(error))
 	GitHub          GitHubAccountOptions

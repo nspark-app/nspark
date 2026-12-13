@@ -1082,6 +1082,12 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 		return operationErr
 	}
 	preview := func(done func(error)) { host.preview(ctx, passphrase, done) }
+	if err := perform(preview); !errors.Is(err, syncflow.ErrDisabled) {
+		test.Fatalf("未启用的目标允许生成预览: %v", err)
+	}
+	if err := perform(func(done func(error)) { host.setSyncEnabled(ctx, true, done) }); err != nil {
+		test.Fatal(err)
+	}
 	if err := perform(preview); err != nil {
 		test.Fatalf("新设备预览失败: %v", err)
 	}
@@ -1306,6 +1312,9 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 		}
 		_, err = plan.Commit(owner.Context(), passphrase, nil)
 		if lostAck && !errors.Is(err, syncflow.ErrCommitUncertain) || !lostAck && err != nil {
+			t.Fatal(err)
+		}
+		if err := profile.SetEnabled(owner.Context(), true); err != nil {
 			t.Fatal(err)
 		}
 		if err := profile.Close(); err != nil {
@@ -1788,6 +1797,11 @@ func TestApplicationSyncTargetSwitchesFromSettings(test *testing.T) {
 		panel.WaitFor("id:app-settings-sync-credential-status", 5*time.Second)
 	}
 	save(fixtureSyncTarget().Endpoint, "first-test-secret")
+	if !panel.Find("id:app-settings-sync-preview").Props.Disabled || !panel.Find("id:app-settings-sync-passphrase").Props.Disabled {
+		test.Fatal("保存目标后自动启用了同步")
+	}
+	press("id:app-settings-sync-enabled")
+	panel.WaitUntil(5*time.Second, func() bool { return !panel.Find("id:app-settings-sync-preview").Props.Disabled })
 	panel.ScrollIntoView("id:app-settings-sync-passphrase")
 	panel.Type("id:app-settings-sync-passphrase", "unused-test-passphrase")
 	press("id:app-settings-sync-add")
@@ -1802,13 +1816,23 @@ func TestApplicationSyncTargetSwitchesFromSettings(test *testing.T) {
 	press("id:app-settings-sync-add")
 	save("https://other.example.test/data.enc", "second-test-secret")
 	panel.WaitFor("id:app-settings-sync-switch-0", 5*time.Second)
+	if !panel.Find("id:app-settings-sync-preview").Props.Disabled {
+		test.Fatal("新增目标复用了首个目标的启用状态")
+	}
 	panel.ScrollIntoView("id:app-settings-sync-credential")
 	panel.Type("id:app-settings-sync-credential", "unsaved-test-secret")
 	press("id:app-settings-sync-switch-0")
 	panel.WaitFor("id:app-settings-sync-switch-1", 5*time.Second)
+	if panel.Find("id:app-settings-sync-preview").Props.Disabled {
+		test.Fatal("切回后丢失了原目标的启用状态")
+	}
 	if panel.Find("id:app-settings-sync-credential").Text != "" || panel.Find("id:app-settings-sync-passphrase").Text != "" {
 		test.Fatal("切回原目标时残留了另一目标的输入")
 	}
+	press("id:app-settings-sync-enabled")
+	panel.WaitUntil(5*time.Second, func() bool {
+		return !panel.Find("id:app-settings-sync-enabled").Props.Disabled && panel.Find("id:app-settings-sync-passphrase").Props.Disabled
+	})
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
 	if vault.writes != 2 || vault.deletes != 0 || len(vault.values) != 2 {

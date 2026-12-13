@@ -98,6 +98,7 @@ func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 	return settingsview.SyncTargetOptions{
 		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
 		SwitchTarget: host.switchTarget, SwitchGitHub: host.switchGitHub,
+		SetEnabled:      host.setSyncEnabled,
 		ConfigureGitHub: host.configureGitHub,
 		GitHub: settingsview.GitHubAccountOptions{
 			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub,
@@ -691,6 +692,10 @@ func (host *syncTargetHost) preview(ctx context.Context, passphrase []byte, done
 		return
 	}
 	state := host.state.GetUntracked()
+	if !state.Enabled {
+		done(syncflow.ErrDisabled)
+		return
+	}
 	if !state.Configured || !state.CredentialReady || state.Unavailable || state.RecoveryRequired || host.profile == nil {
 		done(syncprofile.ErrCredential)
 		return
@@ -1100,6 +1105,10 @@ func (host *syncTargetHost) inspectRecovery(
 		return
 	}
 	state := host.state.GetUntracked()
+	if !state.Enabled {
+		done(settingsview.SyncRecoveryUninspected, syncflow.ErrDisabled)
+		return
+	}
 	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired || state.Unavailable {
 		done(settingsview.SyncRecoveryUninspected, syncflow.ErrRecoveryRequired)
 		return
@@ -1179,6 +1188,10 @@ func (host *syncTargetHost) applyRecovery(ctx context.Context, passphrase []byte
 	state := host.state.GetUntracked()
 	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
 		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	if !state.Enabled {
+		done(syncflow.ErrDisabled)
 		return
 	}
 	if !state.Configured || !state.CredentialReady || !state.RecoveryRequired || state.Unavailable || host.recoveryRevision == "" ||
@@ -1788,6 +1801,11 @@ func (host *syncTargetHost) selectedTargetState(ctx context.Context) (settingsvi
 		return state, err
 	}
 	state.Saved = &settingsview.SyncTargetList{Items: targets}
+	state.Enabled, err = profile.Enabled(ctx)
+	if err != nil {
+		state.Unavailable = true
+		return state, err
+	}
 	state.RecoveryRequired, err = profile.HasPendingRecovery(ctx)
 	if err != nil {
 		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
@@ -1809,6 +1827,35 @@ func (host *syncTargetHost) selectedTargetState(ctx context.Context) (settingsvi
 		state.Problem = settingsview.SyncTargetError(syncflow.ErrRecoveryRequired)
 	}
 	return state, nil
+}
+
+func (host *syncTargetHost) setSyncEnabled(ctx context.Context, enabled bool, done func(error)) {
+	if done == nil || host.closed {
+		return
+	}
+	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	state := host.state.GetUntracked()
+	if !state.Configured || state.Unavailable || host.profile == nil || ctx == nil {
+		done(syncprofile.ErrInvalidProfile)
+		return
+	}
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		writeErr := host.profile.SetEnabled(operation, enabled)
+		// 文件替换后可能晚到取消，始终以应用生命周期读回实际状态。
+		actual, err := host.profile.Enabled(host.ctx)
+		state.Enabled, state.Problem = actual, ""
+		if err != nil {
+			state.Unavailable = true
+			return state, err
+		}
+		if writeErr == nil && actual != enabled {
+			writeErr = syncprofile.ErrChanged
+		}
+		return state, writeErr
+	}, done)
 }
 
 // 切换已有目标只读回该身份的凭据。新增目标的凭据必须等独立身份持久化后才可写入。
@@ -1942,7 +1989,7 @@ func (host *syncTargetHost) save(
 	}
 	state := settingsview.SyncTargetState{
 		Target: host.profile.Target(), Saved: previous.Saved, Configured: true, CredentialReady: previous.CredentialReady,
-		RecoveryRequired: previous.RecoveryRequired,
+		Enabled: previous.Enabled, RecoveryRequired: previous.RecoveryRequired,
 	}
 	if err := host.profile.Check(ctx); err != nil {
 		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)

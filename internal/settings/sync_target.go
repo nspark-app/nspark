@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -79,7 +80,11 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		current := stateFunc()
 		return SyncTargetState{Target: current.Target, Saved: current.Saved, Configured: current.Configured, Unavailable: current.Unavailable}
 	}, func(left, right SyncTargetState) bool {
-		return left == right
+		savedEqual := left.Saved == nil && right.Saved == nil
+		if left.Saved != nil && right.Saved != nil {
+			savedEqual = slices.Equal(left.Saved.Items, right.Saved.Items)
+		}
+		return left.Target == right.Target && left.Configured == right.Configured && left.Unavailable == right.Unavailable && savedEqual
 	})
 	configured := func() bool { return stateFunc().Configured && !adding.Get() }
 	disabled := func() bool {
@@ -331,7 +336,33 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}
 	previewDisabled := func() bool {
 		current := stateFunc()
-		return options.Preview == nil || !current.Configured || !current.CredentialReady || current.PreviewBusy || current.RecoveryRequired || current.Unavailable
+		return options.Preview == nil || !current.Enabled || !current.Configured || !current.CredentialReady || current.Busy || current.PreviewBusy || current.RecoveryRequired || current.Unavailable
+	}
+	enabledDisabled := func() bool {
+		current := stateFunc()
+		return options.State == nil || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable || adding.Get()
+	}
+	changeEnabled := func(next bool) {
+		if options.SetEnabled == nil || enabledDisabled() {
+			return
+		}
+		passphrase.Set("")
+		failed.Set(false)
+		status.Set("正在保存同步开关…")
+		options.SetEnabled(pageContext, next, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			failed.Set(err != nil)
+			switch {
+			case err != nil:
+				status.Set(SyncTargetError(err))
+			case next:
+				status.Set("已启用手动同步。请先预览，再确认提交。")
+			default:
+				status.Set("已停用同步。凭据、恢复记录和远端数据均保留。")
+			}
+		})
 	}
 	startPreview := func() {
 		if previewDisabled() {
@@ -363,7 +394,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}
 	inspectRecovery := func() {
 		current := stateFunc()
-		if options.InspectRecovery == nil || !current.RecoveryRequired || current.Busy {
+		if options.InspectRecovery == nil || !current.Enabled || !current.RecoveryRequired || current.Busy {
 			return
 		}
 		value := passphrase.GetUntracked()
@@ -392,7 +423,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}
 	applyRecovery := func() {
 		current := stateFunc()
-		if options.ApplyRecovery == nil || !current.RecoveryRequired ||
+		if options.ApplyRecovery == nil || !current.Enabled || !current.RecoveryRequired ||
 			current.RecoveryObserved != SyncRecoveryRemoteCandidate || current.Busy {
 			return
 		}
@@ -486,6 +517,17 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					}, Children: []core.Node{core.Text{Content: "添加同步目标"}}})
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 			}),
+			core.Show{When: func() bool { return configured() && options.SetEnabled != nil }, Then: func(*core.Scope) core.Node {
+				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16}, Children: []core.Node{
+					core.View{Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1}, Children: []core.Node{
+						core.Text{Content: "启用当前目标的同步", Style: labelStyle},
+						core.Text{Content: "只在手动预览、提交或恢复时连接远端。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+					}},
+					settingsEnabledSwitch("app-settings-sync-enabled", "启用当前目标的同步", func() bool {
+						return stateFunc().Enabled
+					}, changeEnabled, colors, enabledDisabled),
+				}}
+			}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				problem := stateFunc().Problem
 				if problem == "" {
@@ -508,7 +550,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					children = append(children, base.Button{
 						TestID: "app-settings-sync-recovery-inspect", Label: "核对恢复现场",
 						Disabled: func() bool {
-							return stateFunc().Busy || !stateFunc().CredentialReady || strings.TrimSpace(passphrase.Get()) == ""
+							return !stateFunc().Enabled || stateFunc().Busy || !stateFunc().CredentialReady || strings.TrimSpace(passphrase.Get()) == ""
 						},
 						Style:   pluginSettingsSecondaryButtonStyle(colors),
 						OnPress: func(core.PressEvent) { inspectRecovery() },
@@ -525,7 +567,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 						TestID: "app-settings-sync-recovery-apply", Label: "恢复已提交配置",
 						Disabled: func() bool {
 							current := stateFunc()
-							return current.Busy || !current.RecoveryRequired ||
+							return !current.Enabled || current.Busy || !current.RecoveryRequired ||
 								current.RecoveryObserved != SyncRecoveryRemoteCandidate || strings.TrimSpace(passphrase.Get()) == ""
 						},
 						Style:   pluginSettingsSecondaryButtonStyle(colors),
@@ -561,7 +603,9 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					core.Text{Content: "同步口令（不保存）", Style: labelStyle},
 					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
 						Masked: true, MaxLength: 1024, Value: passphrase.Get, OnChange: passphrase.Set,
-						Disabled: func() bool { return stateFunc().PreviewBusy || stateFunc().Unavailable || !stateFunc().Configured }, Style: inputStyle},
+						Disabled: func() bool {
+							return !stateFunc().Enabled || stateFunc().Busy || stateFunc().Unavailable || !stateFunc().Configured
+						}, Style: inputStyle},
 					core.Text{Content: "预览和恢复核对只读取数据。预览闲置 30 秒后失效，选择冲突项会重新计时。",
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
@@ -1114,6 +1158,8 @@ func SyncTargetError(err error) string {
 	switch {
 	case err == nil:
 		return ""
+	case errors.Is(err, syncflow.ErrDisabled):
+		return "请先启用当前目标的同步。"
 	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
 		return "恢复现场已变化，请重新核对本机配置与远端候选。"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):

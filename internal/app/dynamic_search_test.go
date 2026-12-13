@@ -2,9 +2,11 @@ package app
 
 import (
 	"context"
+	"errors"
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -102,9 +104,150 @@ func startDynamicHarness(t *testing.T, record catalog.Record) *dynamicHarness {
 			},
 			Records: func() []catalog.Record { return []catalog.Record{h.record} },
 		})
+		cx.Cleanup(h.host.Close)
 	}, testDesktopEnvironment())
 
 	return h
+}
+
+// 同一插件的两个入口共用一次加载；失败后只有新查询可以重新尝试。
+func TestDynamicSearchFailedSessionWaitsForNewQuery(test *testing.T) {
+	for _, failure := range []string{"open", "interface", "mount"} {
+		test.Run(failure, func(test *testing.T) {
+			harness := startDynamicHarness(test, dynamicRecord(test))
+			broken := harness.record.Clone()
+			broken.Manifest.ID = "dev.example.broken"
+			broken.Manifest.Entries[1].MainPush = true
+			broken.Manifest.Entries[1].Title = "天气"
+			var attempts atomic.Int32
+			failed := newFakeDynamicQuerySession()
+			retry := newFakeDynamicQuerySession()
+			retry.results["weather"] = []dynsearch.Item{{Title: "重试成功"}}
+			harness.host.records = func() []catalog.Record { return []catalog.Record{broken, harness.record} }
+			harness.host.open = func(_ context.Context, id, _ string) (pluginSession, error) {
+				if id == harness.record.Manifest.ID {
+					return harness.session, nil
+				}
+				if attempts.Add(1) > 1 {
+					return retry, nil
+				}
+				switch failure {
+				case "open":
+					return failed, errors.New("读取失败")
+				case "interface":
+					return failed.fakePluginSession, nil
+				default:
+					return failed, nil
+				}
+			}
+			harness.host.mount = func(session pluginSession) (*core.Window, error) {
+				if session == failed {
+					return nil, errors.New("挂载失败")
+				}
+				return nil, nil
+			}
+			harness.setQuery(test, "天气")
+			harness.app.WaitUntil(time.Second, func() bool {
+				return len(harness.host.run.done) == 3 || attempts.Load() > 1
+			})
+			if attempts.Load() != 1 || len(harness.host.Entries()) != 1 || harness.host.Entries()[0].Title != "北京天气" {
+				test.Fatalf("加载次数 %d，其他插件结果 %+v", attempts.Load(), harness.host.Entries())
+			}
+			select {
+			case <-failed.Done():
+			default:
+				test.Fatal("加载失败的会话未关闭")
+			}
+			harness.setQuery(test, "天气 明天")
+			entries := harness.waitDynamicEntries(test, 2)
+			if attempts.Load() != 2 || entries[0].Title != "重试成功" {
+				test.Fatalf("重试后加载次数 %d，结果 %+v", attempts.Load(), entries)
+			}
+		})
+	}
+}
+
+func TestDynamicSearchLateOpenCannotReplaceNewVersion(test *testing.T) {
+	harness := startDynamicHarness(test, dynamicRecord(test))
+	old := newFakeDynamicQuerySession()
+	started := make(chan context.Context, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	test.Cleanup(release)
+	previous := harness.record.TransactionID
+	harness.host.open = func(ctx context.Context, _, transaction string) (pluginSession, error) {
+		if transaction == previous {
+			started <- ctx
+			<-resume
+			return old, nil
+		}
+		return harness.session, nil
+	}
+	harness.setQuery(test, "天气")
+	harness.app.WaitUntil(time.Second, func() bool { return len(started) != 0 })
+	opening := <-started
+	harness.app.Post(func() {
+		harness.record.TransactionID = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+		harness.host.SyncRecords([]catalog.Record{harness.record})
+	})
+	harness.app.Settle()
+	if opening.Err() != context.Canceled {
+		test.Fatal("旧版本仍在加载")
+	}
+	harness.setQuery(test, "天气 北京")
+	keep := harness.waitDynamicEntries(test, 1)[0]
+	release()
+	harness.app.WaitUntil(time.Second, func() bool {
+		select {
+		case <-old.Done():
+			return true
+		default:
+			return false
+		}
+	})
+	if entries := harness.waitDynamicEntries(test, 1); entries[0].ID != keep.ID || old.queryCount() != 0 {
+		test.Fatalf("迟到会话干扰了新版查询 %+v", entries)
+	}
+}
+
+// 一个隐藏会话退出、更新或闲置，仅撤回自己的结果，其他会话仍可被选择。
+func TestDynamicSearchReleaseIsolatedByPlugin(test *testing.T) {
+	for _, release := range []string{"ended", "update", "idle", "close"} {
+		test.Run(release, func(test *testing.T) {
+			harness := startDynamicHarness(test, dynamicRecord(test))
+			other := harness.record.Clone()
+			other.Manifest.ID = "dev.example.other"
+			otherSession := newFakeDynamicQuerySession()
+			otherSession.results["weather"] = []dynsearch.Item{{Title: "其他天气"}}
+			harness.host.records = func() []catalog.Record { return []catalog.Record{harness.record, other} }
+			harness.host.open = func(_ context.Context, id, _ string) (pluginSession, error) {
+				if id == other.Manifest.ID {
+					return otherSession, nil
+				}
+				return harness.session, nil
+			}
+			harness.setQuery(test, "天气")
+			keep := harness.waitDynamicEntries(test, 2)[1]
+			switch release {
+			case "ended":
+				harness.session.Close()
+			case "update":
+				updated := harness.record.Clone()
+				updated.TransactionID = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+				harness.app.Post(func() { harness.host.SyncRecords([]catalog.Record{updated, other}) })
+			case "idle":
+				harness.app.Advance(dynamicSessionIdle / 2)
+				harness.app.Post(func() { harness.host.SelectSession(keep.Dynamic) })
+				harness.app.Settle()
+				harness.app.Advance(dynamicSessionIdle/2 + time.Second)
+			case "close":
+				harness.app.Post(func() { harness.host.ClosePlugin(harness.record.Manifest.ID) })
+			}
+			if remaining := harness.waitDynamicEntries(test, 1); remaining[0].ID != keep.ID {
+				test.Fatalf("保留了错误的动态结果 %+v", remaining)
+			}
+		})
+	}
 }
 
 // waitDynamicEntries 在图线程读取当前动态结果，直到数量达到 want。

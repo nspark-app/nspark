@@ -165,12 +165,9 @@ func (d *dynamicSearchHost) Entries() []search.Entry {
 
 // ClosePlugin 在插件卸载、禁用或更新前释放隐藏会话并清除相关结果。
 func (d *dynamicSearchHost) ClosePlugin(id string) {
-	if d == nil || d.sessions[id] == nil {
+	if d == nil {
 		return
 	}
-	d.guard.Reset()
-	d.run = nil
-	d.publishEntries(nil)
 	d.closeSession(id)
 }
 
@@ -185,20 +182,12 @@ func (d *dynamicSearchHost) SyncRecords(records []catalog.Record) {
 			enabled[record.Manifest.ID] = record
 		}
 	}
-	closed := false
 	for id, session := range d.sessions {
 		record, ok := enabled[id]
 		if ok && record.TransactionID == session.transactionID {
 			continue
 		}
 		d.closeSession(id)
-		closed = true
-	}
-	if closed {
-		// 旧查询可能仍持有已被替换的会话；旧结果不能继续展示。
-		d.guard.Reset()
-		d.run = nil
-		d.publishEntries(nil)
 	}
 }
 
@@ -304,7 +293,7 @@ func (d *dynamicSearchHost) queryCandidate(run *dynamicRun, key string, candidat
 
 // queryDone 只接受当前查询序号的结果；过期结果不覆盖新查询。
 func (d *dynamicSearchHost) queryDone(run *dynamicRun, key string, candidate dynamicCandidate, requestID string, items []dynsearch.Item, err error) {
-	if run == nil || run != d.run || !d.guard.Current(run.sequence) {
+	if run == nil || run != d.run || run.done[key] || !d.guard.Current(run.sequence) {
 		return
 	}
 	run.done[key] = true
@@ -345,11 +334,10 @@ func (d *dynamicSearchHost) session(record catalog.Record) dynamicQuerySession {
 	id := record.Manifest.ID
 	existing := d.sessions[id]
 	if existing != nil {
-		if existing.loading {
-			return nil
-		}
 		if existing.transactionID != record.TransactionID {
 			d.closeSession(id)
+		} else if existing.loading {
+			return nil
 		} else if existing.session != nil {
 			return existing.session
 		}
@@ -370,7 +358,13 @@ func (d *dynamicSearchHost) session(record catalog.Record) dynamicQuerySession {
 		// 只限制读取与创建阶段；成功后取消定时器，保留生命周期 context。
 		timeout := time.AfterFunc(dynamicSessionOpenTimeout, cancel)
 		opened, err := d.open(ctx, id, record.TransactionID)
-		timeout.Stop()
+		if !timeout.Stop() || ctx.Err() != nil {
+			if opened != nil {
+				opened.Close()
+				opened = nil
+			}
+			err = context.Cause(ctx)
+		}
 		d.cx.Post(func() {
 			if d.cx.Disposed() {
 				cancel()
@@ -390,7 +384,6 @@ func (d *dynamicSearchHost) session(record catalog.Record) dynamicQuerySession {
 func (d *dynamicSearchHost) sessionOpened(session *dynamicSession, opened pluginSession, err error) {
 	if d.sessions[session.id] != session {
 		// 加载期间被卸载、禁用或替换：迟到的会话必须立即释放。
-		session.cancel()
 		if opened != nil {
 			opened.Close()
 		}
@@ -398,12 +391,10 @@ func (d *dynamicSearchHost) sessionOpened(session *dynamicSession, opened plugin
 	}
 	query, ok := opened.(dynamicQuerySession)
 	if err != nil || opened == nil || !ok {
-		session.cancel()
 		if opened != nil {
 			opened.Close()
 		}
-		delete(d.sessions, session.id)
-		d.dispatch(d.run)
+		d.removeSession(session)
 		return
 	}
 	var window *core.Window
@@ -411,13 +402,11 @@ func (d *dynamicSearchHost) sessionOpened(session *dynamicSession, opened plugin
 		window, err = d.mount(opened)
 	}
 	if err != nil {
-		session.cancel()
 		opened.Close()
-		delete(d.sessions, session.id)
+		d.removeSession(session)
 		if d.log != nil {
 			d.log.Debug("动态搜索隐藏窗口不可用", "plugin", session.id)
 		}
-		d.dispatch(d.run)
 		return
 	}
 	session.session = query
@@ -442,7 +431,6 @@ func (d *dynamicSearchHost) sessionEnded(session *dynamicSession, opened pluginS
 		return
 	}
 	d.removeSession(session)
-	d.dispatch(d.run)
 }
 
 // loading 报告指定插件是否正在后台创建隐藏会话。
@@ -464,10 +452,6 @@ func (d *dynamicSearchHost) touch(session *dynamicSession) {
 		if d.sessions[session.id] != session {
 			return
 		}
-		// 会话释放后结果载荷已不可选择；同步清除，避免留下无法打开的条目。
-		d.guard.Reset()
-		d.run = nil
-		d.publishEntries(nil)
 		d.closeSession(session.id)
 	})
 }
@@ -501,6 +485,24 @@ func (d *dynamicSearchHost) removeSession(session *dynamicSession) {
 	if session.cancel != nil {
 		session.cancel()
 		session.cancel = nil
+	}
+	// 一个插件的所有入口共用会话。标记本轮结束，避免其他会话就绪时再次加载，
+	// 并拒绝已发出查询的迟到结果。新事务和其他插件仍可正常发布。
+	if run := d.run; run != nil {
+		changed := false
+		for key, candidate := range run.candidates {
+			if candidate.record.Manifest.ID != session.id || candidate.record.TransactionID != session.transactionID {
+				continue
+			}
+			run.done[key] = true
+			if len(run.results[key]) != 0 {
+				delete(run.results, key)
+				changed = true
+			}
+		}
+		if changed {
+			d.publish(run)
+		}
 	}
 }
 

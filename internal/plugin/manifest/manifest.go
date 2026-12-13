@@ -147,6 +147,8 @@ type Entry struct {
 	// Extensions/FileType/MinLength/MaxLength 用于 files 入口；MaxLength 也用于
 	// over 入口限制输入文本长度。files 扩展名不带点，目录跳过扩展名过滤。
 	Extensions []string `json:"extensions,omitempty"`
+	// Match 只用于 files 入口，逐项匹配文件或目录的名称，不包含父路径。
+	Match string `json:"match,omitempty"`
 	// Exclude 只用于 over（任意文本）入口：匹配该正则的文本不进入结果。
 	Exclude string `json:"exclude,omitempty"`
 	// Regex 只用于 regex 入口：文本满足该表达式时入口参与当前上下文。
@@ -462,8 +464,13 @@ func validateProcessPath(path string, directory bool) error {
 	return nil
 }
 
-// validateFileRules 校验 files 类型的扩展名、文件/目录类型与数量范围。
+// validateFileRules 校验 files 类型的名称、扩展名、文件/目录类型与数量范围。
 func validateFileRules(entry Entry) error {
+	if entry.Match != "" {
+		if _, err := compilePattern(entry.Match); err != nil {
+			return fmt.Errorf("%w: invalid match: %w", ErrInvalidManifest, err)
+		}
+	}
 	if len(entry.Extensions) > maxExtensions {
 		return fmt.Errorf("%w: more than %d extensions", ErrInvalidManifest, maxExtensions)
 	}
@@ -522,7 +529,8 @@ func validateEntries(entries []Entry) error {
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
 		}
 		if entry.Type != "files" {
-			if len(entry.Extensions) > 0 || entry.FileType != "" || entry.MinLength != 0 || entry.MaxLength != 0 && entry.Type != "over" {
+			if len(entry.Extensions) > 0 || entry.Match != "" || entry.FileType != "" ||
+				entry.MinLength != 0 || entry.MaxLength != 0 && entry.Type != "over" {
 				return &ParseError{Field: field, Err: fmt.Errorf("%w: file rules require type files", ErrInvalidManifest)}
 			}
 		} else if err := validateFileRules(entry); err != nil {
@@ -671,7 +679,7 @@ var resolveManifestSchema = sync.OnceValues(func() (*jsonschema.Resolved, error)
 	return buildManifestSchema().Resolve(nil)
 })
 
-// FileInfo 是文件上下文匹配所需的最小输入，不包含路径之外的数据。
+// FileInfo 仅传递文件或目录的名称和类型，不包含父路径。
 type FileInfo struct {
 	Name        string
 	IsDirectory bool
@@ -684,7 +692,7 @@ func (e Entry) MatchesImage(hasImage bool) bool {
 
 // MatchesFiles 报告入口是否接收当前文件上下文，语义与 ZTools files 规则一致。
 //
-// 目录跳过扩展名过滤；每个文件都必须满足文件/目录类型与扩展名规则；
+// 每一项都必须满足类型和名称规则，目录跳过扩展名过滤；
 // 数量默认 1..10000。未声明 files 类型时返回 false。
 func (e Entry) MatchesFiles(files []FileInfo) bool {
 	if e.Type != "files" || e.MainPush || len(files) == 0 {
@@ -700,6 +708,14 @@ func (e Entry) MatchesFiles(files []FileInfo) bool {
 	}
 	if len(files) < minLength || len(files) > maxLength {
 		return false
+	}
+	var namePattern *regexp.Regexp
+	if e.Match != "" {
+		var err error
+		namePattern, err = compilePattern(e.Match)
+		if err != nil {
+			return false
+		}
 	}
 	for _, file := range files {
 		switch e.FileType {
@@ -720,6 +736,9 @@ func (e Entry) MatchesFiles(files []FileInfo) bool {
 			if !slices.Contains(e.Extensions, extension) {
 				return false
 			}
+		}
+		if namePattern != nil && !namePattern.MatchString(file.Name) {
+			return false
 		}
 	}
 

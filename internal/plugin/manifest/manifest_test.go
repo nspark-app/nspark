@@ -792,14 +792,14 @@ func TestParseImageAndFilesEntries(t *testing.T) {
 	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
 		`"format": "nspark-plugin", "entries": [
 			{"code":"ocr","title":"识别截图","type":"img"},
-			{"code":"archive","title":"压缩文件","type":"files","extensions":["zip","tar"],"minLength":1,"maxLength":3}
+			{"code":"archive","title":"压缩文件","type":"files","match":"/^backup-/i","extensions":["zip","tar"],"minLength":1,"maxLength":3}
 		],`, 1)
 	parsed, err := Parse([]byte(data))
 	if err != nil {
 		t.Fatalf("Parse(img/files) error = %v", err)
 	}
 	if len(parsed.Entries) != 2 || parsed.Entries[0].Type != "img" ||
-		len(parsed.Entries[1].Extensions) != 2 || parsed.Entries[1].MaxLength != 3 {
+		len(parsed.Entries[1].Extensions) != 2 || parsed.Entries[1].MaxLength != 3 || parsed.Entries[1].Match != "/^backup-/i" {
 		t.Fatalf("entries = %+v", parsed.Entries)
 	}
 
@@ -807,6 +807,12 @@ func TestParseImageAndFilesEntries(t *testing.T) {
 		`{"code":"bad","title":"x","type":"files","extensions":["zip","zip"]}`,
 		`{"code":"bad","title":"x","type":"files","extensions":[".zip"]}`,
 		`{"code":"bad","title":"x","type":"files","fileType":"link"}`,
+		`{"code":"bad","title":"x","type":"files","match":""}`,
+		`{"code":"bad","title":"x","type":"files","match":"  "}`,
+		`{"code":"bad","title":"x","type":"files","match":"("}`,
+		`{"code":"bad","title":"x","type":"files","match":"/zip/q"}`,
+		`{"code":"bad","title":"x","type":"files","match":"` + strings.Repeat("a", maxRegexLength+1) + `"}`,
+		`{"code":"bad","title":"x","type":"text","match":"zip"}`,
 		`{"code":"bad","title":"x","type":"files","minLength":5,"maxLength":2}`,
 		`{"code":"bad","title":"x","type":"img","extensions":["png"]}`,
 		`{"code":"bad","title":"x","type":"window"}`,
@@ -816,6 +822,29 @@ func TestParseImageAndFilesEntries(t *testing.T) {
 		if _, err := Parse([]byte(data)); err == nil {
 			t.Fatalf("非法入口未被拒绝：%s", bad)
 		}
+	}
+}
+
+func TestEntryMatchesFileNames(test *testing.T) {
+	entry := Entry{Type: "files", Match: "/^backup-/i", Extensions: []string{"zip"}, MinLength: 2}
+	archive := FileInfo{Name: "Backup-01.ZIP"}
+	for _, scenario := range []struct {
+		name  string
+		files []FileInfo
+		want  bool
+	}{
+		{"文件和目录名称均匹配", []FileInfo{archive, {Name: "backup-昨天", IsDirectory: true}}, true},
+		{"目录仍需匹配名称", []FileInfo{archive, {Name: "昨天", IsDirectory: true}}, false},
+		{"每个文件均需匹配", []FileInfo{archive, {Name: "other.zip"}}, false},
+		{"扩展名仍需匹配", []FileInfo{archive, {Name: "backup-02.txt"}}, false},
+		{"数量仍需匹配", []FileInfo{archive}, false},
+	} {
+		if got := entry.MatchesFiles(scenario.files); got != scenario.want {
+			test.Errorf("%s：MatchesFiles() = %v", scenario.name, got)
+		}
+	}
+	if (Entry{Type: "files", Match: "("}).MatchesFiles([]FileInfo{archive}) {
+		test.Fatal("无效名称正则不应匹配")
 	}
 }
 

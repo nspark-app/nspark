@@ -19,7 +19,7 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 	record.Manifest.Entries = []manifest.Entry{
 		{Code: "ocr", Title: "识别截图", Type: "img", Mode: manifest.EntryModeNone},
 		{Code: "migrate", Title: "数据迁移", Type: "img", Mode: manifest.EntryModeNone},
-		{Code: "zip", Title: "压缩文件", Type: "files", Extensions: []string{"zip"}},
+		{Code: "zip", Title: "压缩文件", Type: "files", Extensions: []string{"zip"}, Match: `^[ab]\.`},
 	}
 	record.Manifest.DataSchemaVersion = 1
 	record.Manifest.DataMigrationEntry = "migrate"
@@ -51,6 +51,17 @@ func TestClipboardContextMatchesImageAndFiles(t *testing.T) {
 	h.app.Settle()
 	if len(fileEntries) != 0 {
 		t.Fatalf("含不匹配扩展名的文件仍生成入口：%+v", fileEntries)
+	}
+
+	h.app.Post(func() {
+		h.host.setClipboardContext(launcherClipboard{Files: []search.InputFile{
+			{Name: "other.zip", Path: "C:/a.zip/other.zip"},
+		}})
+		fileEntries = h.host.app.contextEntries()
+	})
+	h.app.Settle()
+	if len(fileEntries) != 0 {
+		t.Fatalf("名称不匹配的文件仍生成入口：%+v", fileEntries)
 	}
 
 	h.app.Post(func() {

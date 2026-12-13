@@ -697,6 +697,7 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 		records = h.settings.Plugins.State().Records
 	}
 	entries := make([]search.Entry, 0)
+	files := fileInfos(snapshot.Files)
 	for _, record := range records {
 		if !record.Enabled {
 			continue
@@ -709,7 +710,7 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 				continue
 			}
 			if !feature.MatchesImage(len(snapshot.ImagePNG) > 0) &&
-				!feature.MatchesFiles(fileInfos(snapshot.Files)) &&
+				!feature.MatchesFiles(files) &&
 				!feature.MatchesText(snapshot.Text) &&
 				!feature.MatchesRegex(snapshot.Text) {
 				continue

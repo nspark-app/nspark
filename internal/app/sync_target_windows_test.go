@@ -551,6 +551,7 @@ func TestSyncTargetHostPersistsAndKeepsApplicationLifetime(test *testing.T) {
 }
 
 func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
+	t := test
 	vault := &syncTestVault{}
 	app, host := startSyncTargetHost(test, vault, nil)
 	waitSyncTargetIdle(app, host)
@@ -574,18 +575,54 @@ func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
 	if ensureErr != nil {
 		test.Fatalf("ensureCustomDataStore() = %v", ensureErr)
 	}
+	want := syncdata.Records{Secrets: []syncdata.Secret{{ID: "migrated-token", Kind: "token", Value: "stored-secret-value"}}}
 	app.Post(func() {
 		state, err := host.customDataStore.Snapshot()
-		if err != nil || state.Revision != "" || len(state.Records.Commands)+len(state.Records.Aliases)+len(state.Records.Secrets) != 0 {
-			test.Errorf("custom data initial state = %+v, %v", state, err)
+		if err == nil {
+			_, err = host.customDataStore.Replace(test.Context(), state.Revision, want)
+		}
+		if err == nil {
+			err = host.customDataStore.Close()
+		}
+		host.customDataStore = nil
+		result <- err
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case ensureErr = <-result:
+			return true
+		default:
+			return false
+		}
+	})
+	if ensureErr != nil {
+		t.Fatalf("seed custom data = %v", ensureErr)
+	}
+
+	customID := customDataCredentialID()
+	legacyID := legacyCustomDataCredentialID(host.profile.ID())
+	vault.mu.Lock()
+	legacyKey := bytes.Clone(vault.values[customID])
+	clear(vault.values[customID])
+	delete(vault.values, customID)
+	vault.values[legacyID] = bytes.Clone(legacyKey)
+	vault.mu.Unlock()
+	app.Post(func() {
+		err := host.ensureCustomDataStore(test.Context())
+		if err != nil {
+			test.Errorf("custom data migration = %v", err)
+			return
+		}
+		state, err := host.customDataStore.Snapshot()
+		if err != nil || !syncdata.Equal(state.Records, want) {
+			test.Errorf("migrated custom data = %+v, %v", state, err)
 		}
 	})
 	app.Settle()
 
 	vault.mu.Lock()
 	defer vault.mu.Unlock()
-	customID := customDataCredentialID(host.profile.ID())
-	if bytes.Equal(vault.values[customID], vault.values[host.profile.ID()]) || len(vault.values[customID]) != 32 {
+	if !bytes.Equal(vault.values[customID], legacyKey) || len(vault.values[customID]) != 32 {
 		test.Fatal("custom data key was not stored under an independent credential")
 	}
 }
@@ -694,7 +731,7 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := vault.Set(customDataCredentialID(profile.ID()), key); err != nil {
+		if err := vault.Set(customDataCredentialID(), key); err != nil {
 			clear(key)
 			t.Fatal(err)
 		}
@@ -791,12 +828,12 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 }
 
 func TestCustomDataCredentialIDIsStableAndIndependent(test *testing.T) {
-	first := customDataCredentialID("profile-a")
-	if first == "" || first != customDataCredentialID("profile-a") || first == customDataCredentialID("profile-b") {
-		test.Fatalf("customDataCredentialID() is not stable and profile-bound: %q", first)
+	first := customDataCredentialID()
+	if first == "" || first != customDataCredentialID() {
+		test.Fatalf("customDataCredentialID() is not stable: %q", first)
 	}
-	if strings.Contains(first, "profile-a") || len(first) != 52 {
-		test.Fatalf("customDataCredentialID() exposed the profile identifier: %q", first)
+	if strings.Contains(first, "profile") || len(first) != 52 {
+		test.Fatalf("customDataCredentialID() exposed profile state: %q", first)
 	}
 }
 

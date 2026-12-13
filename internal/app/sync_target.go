@@ -329,9 +329,14 @@ func (host *syncTargetHost) clearGitHubToken() {
 	host.githubToken = nil
 }
 
-// customDataCredentialID 将同步 profile 绑定到独立的本机数据密钥，不把 profile
-// ID、目标地址或密钥内容直接作为凭据管理器的可见标识。
-func customDataCredentialID(profileID string) string {
+// customDataCredentialID 将自定义数据绑定到应用级本机密钥，不随同步 profile
+// 或目标地址变化；标识中不直接包含 profile ID、目标地址或密钥内容。
+func customDataCredentialID() string {
+	digest := sha256.Sum256([]byte("nspark.syncdata.local.key.v1"))
+	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
+}
+
+func legacyCustomDataCredentialID(profileID string) string {
 	digest := sha256.Sum256([]byte("nspark.syncdata.key.v1\x00" + profileID))
 	return strings.ToLower(base32.StdEncoding.WithPadding(base32.NoPadding).EncodeToString(digest[:]))
 }
@@ -345,17 +350,24 @@ func (host *syncTargetHost) ensureCustomDataStore(ctx context.Context) error {
 	if host.profile == nil {
 		return syncprofile.ErrNotConfigured
 	}
-	keyID := customDataCredentialID(host.profile.ID())
+	keyID := customDataCredentialID()
 	key, err := host.credentials.Get(keyID)
 	if errors.Is(err, synccredential.ErrNotFound) {
-		if _, fileErr := os.Stat(filepath.Join(host.dataDir, "sync", "data.json")); fileErr == nil {
-			clear(key)
-			return syncprofile.ErrCredential
-		} else if !errors.Is(fileErr, os.ErrNotExist) {
-			clear(key)
-			return syncdata.ErrStore
+		legacyKey, legacyErr := host.credentials.Get(legacyCustomDataCredentialID(host.profile.ID()))
+		if legacyErr == nil {
+			key, err = legacyKey, nil
+		} else if !errors.Is(legacyErr, synccredential.ErrNotFound) {
+			err = legacyErr
+		} else {
+			if _, fileErr := os.Stat(filepath.Join(host.dataDir, "sync", "data.json")); fileErr == nil {
+				clear(key)
+				return syncprofile.ErrCredential
+			} else if !errors.Is(fileErr, os.ErrNotExist) {
+				clear(key)
+				return syncdata.ErrStore
+			}
+			key, err = syncdata.NewKey()
 		}
-		key, err = syncdata.NewKey()
 		if err == nil {
 			err = host.credentials.Set(keyID, key)
 		}

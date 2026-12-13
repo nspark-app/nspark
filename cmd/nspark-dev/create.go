@@ -229,7 +229,7 @@ func printCreateUsage(w io.Writer) {
   -category string
         插件分类，可选，默认“其他工具”；最多 32 个 Unicode 字符，可留空或自定义
   -example string
-        默认 minimal（无权限）。可选 storage、file-read、network、open-url、window
+        默认 minimal（无权限）。可选 storage、file-read、file-write、network、open-url、window、background
         每个示例仅声明对应能力，须安装并授权才能使用
   -host-api uint
         调用方提供的宿主 Host API 版本，必填正整数；示例值不代表宿主已发布该版本

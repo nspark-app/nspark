@@ -39,6 +39,8 @@ func TestCLIExampleProjects(t *testing.T) {
 		{"minimal", "", "mount(App)"},
 		{"storage", "plugin.storage", "plugin.storage.setItem"},
 		{"file-read", "filesystem.read", "filesystem.read"},
+		{"file-write", "filesystem.write", "filesystem.write"},
+		{"background", "backgroundRunning", "clearInterval("},
 		{"network", "network", "fetch("},
 		{"open-url", "system.openURL", "openUrl("},
 		{"window", "window.create/manage", "window.create"},

@@ -39,7 +39,7 @@ func TestRunCreateHelp(t *testing.T) {
 			combined := stdout.String() + stderr.String()
 			for _, want := range []string{
 				"-id", "-name", "-version", "-category", "其他工具", "32 个 Unicode 字符",
-				"-host-api", "-nsgo", "退出码", "-example", "storage", "file-read", "network", "open-url", "window",
+				"-host-api", "-nsgo", "退出码", "-example", "storage", "file-read", "file-write", "network", "open-url", "window", "background",
 			} {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("帮助缺少 %q: %q", want, combined)

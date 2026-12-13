@@ -216,7 +216,7 @@ try {
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明、发布工作流和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
-可用 `-example` 选择 `minimal`（默认无权限）、`storage`（保存计数）、`file-read`（读取小文件并显示大小）、`network`（请求 example.com）、`open-url`（浏览器打开 example.com）或 `window`（创建并聚焦子窗口）。例如运行 `nspark-dev create -id dev.example.counter -name 计数器 -host-api 1 -nsgo 0.5.0 -example storage counter`。
+可用 `-example` 选择 `minimal`（默认无权限）、`storage`（保存计数）、`file-read`（读取小文件并显示大小）、`file-write`（在指定测试目录写入带时间戳的文本文件，同名会替换）、`network`（请求 example.com）、`open-url`（浏览器打开 example.com）、`window`（创建并聚焦子窗口）或 `background`（在内嵌页面隐藏恢复期继续计时）。例如运行 `nspark-dev create -id dev.example.counter -name 计数器 -host-api 1 -nsgo 0.5.0 -example storage counter`。
 
 权限示例只声明一项能力，点击按钮才发起操作。生成的 README 和 Windows 发布工作流已为打包、校验、安装演练填写对应的 `-capability` 参数，市场说明也沿用项目的 ID、名称和权限。执行 `run` 可以检查界面，实际调用需要在宿主安装并授权。
 

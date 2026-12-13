@@ -51,6 +51,61 @@ async function run() {
         value={path()} onChange={({ value }) => path.set(value)} />
 `),
 		}, nil
+	case "file-write":
+		return projectExample{
+			permission: capability.FilesystemWrite, description: "输入已有测试目录的绝对路径，点击后写入带时间戳的文本文件。同名文件会被替换。",
+			source: `import { host } from "nsgo";
+import { Input } from "nsgo/ui";
+import type { FilesystemWriteResponse } from "nspark/filesystem";
+
+const directory = signal("");
+async function run() {
+  const folder = directory().trim();
+  if (!folder) return "请先填写测试目录的绝对路径";
+  const filename = "nspark-example-" + Date.now() + ".txt";
+  const separator = folder.endsWith("/") || folder.endsWith("\\") ? "" : "\\";
+  const result = await host.call<FilesystemWriteResponse>("filesystem.write", {
+    version: 1, path: folder + separator + filename, encoding: "utf8", data: "NSpark 写入示例\n",
+  });
+  return "已写入 " + filename + "，共 " + result.bytes + " 字节";
+}
+` + exampleView("写入测试文件", `      <Input testID="example-directory" accessibilityLabel="测试目录" placeholder="测试目录的绝对路径"
+        value={directory()} onChange={({ value }) => directory.set(value)} />
+`),
+		}, nil
+	case "background":
+		return projectExample{
+			permission: capability.BackgroundRunning, description: "启动计时后隐藏内嵌页面，在恢复期内重新唤起，观察计时次数。授权不会延长恢复期。",
+			source: `import { cleanup } from "nsgo";
+
+function App() {
+  const ticks = signal(0);
+  const running = signal(false);
+  let timer: ReturnType<typeof setInterval> | undefined;
+  function stop() {
+    if (timer !== undefined) clearInterval(timer);
+    timer = undefined;
+    running.set(false);
+  }
+  function toggle() {
+    if (running()) return stop();
+    timer = setInterval(() => ticks.set(ticks() + 1), 1000);
+    running.set(true);
+  }
+  cleanup(stop);
+  return (
+    <View class="flex-1 gap-3 p-4">
+      <Text class="text-[18px] font-semibold">{pluginName}</Text>
+      <Text>{description}</Text>
+      <Button testID="example-action" text={running() ? "停止计时" : "开始计时"} onPress={toggle} />
+      <Text testID="example-status">{"计时次数 " + ticks()}</Text>
+    </View>
+  );
+}
+
+mount(App);
+`,
+		}, nil
 	case "network":
 		return projectExample{
 			permission: capability.Network, description: "点击后请求 https://example.com/，只显示 HTTP 状态码。",

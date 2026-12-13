@@ -188,7 +188,8 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		current := desktop.CurrentWindow(windowScope)
 		childHost := core.NewHost()
 		b.attach(childHost, windowScope, current)
-		windowScope.Cleanup(func() { b.unregisterHandle(current) })
+		// 程序化关闭不会触发 OnClosing。跟随子窗口回收登记，避免父作用域持有已关闭的窗口。
+		windowScope.Cleanup(func() { b.unregister(id) })
 		windowScope.Cleanup(func() {
 			if b.session != nil {
 				b.session.detachEntryHost(childHost)
@@ -221,7 +222,19 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		call.Reject(windowHostError(WindowUnsupportedCode, "native windows are unavailable"))
 		return
 	}
+	// OpenWindow 期间会话可能开始退出，登记和保存 owner 必须与 close 互斥。
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		window.Close()
+		call.Reject(windowHostError(WindowClosedCode, "window bridge is closed"))
+		return
+	}
 	id, err := b.registry.Register(b.ownerID, parentID, window)
+	if err == nil {
+		b.owners[id] = ctx.owner
+	}
+	b.mu.Unlock()
 	if err != nil {
 		window.Close()
 		if errors.Is(err, pluginwindow.ErrLimit) {
@@ -231,10 +244,6 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 		call.Reject(windowHostError(WindowFailedCode, "window could not be registered"))
 		return
 	}
-	window.OnClosing(ctx.owner, func(*desktop.WindowClosing) { b.unregister(id) })
-	b.mu.Lock()
-	b.owners[id] = ctx.owner
-	b.mu.Unlock()
 	call.Resolve(windowCreateResponse{Version: WindowVersion, WindowID: id})
 }
 
@@ -267,7 +276,6 @@ func (b *windowBridge) handleManage(ctx *windowContext, call *core.HostCall) {
 		case "focus":
 			record.Handle.Focus()
 		case "close":
-			b.registry.Remove(request.WindowID)
 			record.Handle.Close()
 		default:
 			call.Reject(windowHostError(WindowInvalidRequestCode, "invalid window operation"))
@@ -331,13 +339,6 @@ func (b *windowBridge) unregister(id string) {
 	b.mu.Lock()
 	delete(b.owners, id)
 	b.mu.Unlock()
-}
-
-func (b *windowBridge) unregisterHandle(handle pluginwindow.Handle) {
-	if b == nil || handle == nil {
-		return
-	}
-	b.unregister(b.registry.IDFor(b.ownerID, handle))
 }
 
 func windowHostError(code, message string) *core.Error {

@@ -51,7 +51,7 @@ func TestLauncherHotkeyChangesAfterRegistration(t *testing.T) {
 	const next = "ctrl+alt+k"
 	var controller *launcherHotkey
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
-		controller = newLauncherHotkey(cx, nil)
+		controller = startRegisteredTestLauncherHotkey(cx)
 	}, testDesktopEnvironment())
 	postHotkey(t, app, func() { controller.change(next) })
 	postHotkey(t, app, func() {
@@ -66,7 +66,9 @@ func TestLauncherHotkeyChangesAfterRegistration(t *testing.T) {
 	postHotkey(t, app, func() { controller.change(settingsview.DefaultHotkey) })
 	postHotkey(t, app, func() {
 		if controller.value.Get() != settingsview.DefaultHotkey || settingsview.ReadSavedHotkey(controller.owner) != settingsview.DefaultHotkey {
-			t.Fatal("恢复默认未经过同一注册与保存路径")
+			t.Fatalf("恢复默认未经过同一注册与保存路径：value=%q saved=%q state=%v busy=%v notice=%q",
+				controller.value.Get(), settingsview.ReadSavedHotkey(controller.owner), controller.status.Get(),
+				controller.busy.Get(), controller.noticeText())
 		}
 	})
 }
@@ -129,7 +131,9 @@ func TestLauncherHotkeyStartupStateRetainsConfiguredValue(t *testing.T) {
 func TestLauncherHotkeyRecordingReleaseAndChange(t *testing.T) {
 	var controller *launcherHotkey
 	var release func()
-	app := nsgotest.StartApp(t, func(cx *core.Scope) { controller = newLauncherHotkey(cx, nil) }, testDesktopEnvironment())
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		controller = startRegisteredTestLauncherHotkey(cx)
+	}, testDesktopEnvironment())
 	postHotkey(t, app, func() {
 		release = controller.beginRecording()
 		if release == nil || controller.active != nil || !controller.recording.Get() {
@@ -146,7 +150,8 @@ func TestLauncherHotkeyRecordingReleaseAndChange(t *testing.T) {
 	postHotkey(t, app, func() { release(); release() })
 	postHotkey(t, app, func() {
 		if controller.status.Get() != desktop.HotKeyRegistered || controller.recording.Get() {
-			t.Fatal("重复释放未恢复原绑定并结束录入")
+			t.Fatalf("重复释放未恢复原绑定并结束录入：state=%v recording=%v busy=%v active=%v",
+				controller.status.Get(), controller.recording.Get(), controller.busy.Get(), controller.active != nil)
 		}
 		release = controller.beginRecording()
 		release()
@@ -157,6 +162,16 @@ func TestLauncherHotkeyRecordingReleaseAndChange(t *testing.T) {
 			t.Fatal("排队恢复覆盖了同帧提交的新组合")
 		}
 	})
+}
+
+// startRegisteredTestLauncherHotkey 固定平台注册成功，只测试事务和持久化逻辑。
+func startRegisteredTestLauncherHotkey(owner *core.Scope) *launcherHotkey {
+	return startLauncherHotkey(owner, settingsview.DefaultHotkey, nil,
+		func(scope *core.Scope, _ string, _ func()) *launcherKeyBinding {
+			return fakeLauncherKey(scope, desktop.HotKeyRegistered)
+		}, func(key string) error {
+			return settingsview.SaveHotkey(owner, key)
+		})
 }
 
 // TestLauncherHotkeyPendingAndRollbackFailure 使用可控注册边界覆盖超时、过期回复和回退冲突。

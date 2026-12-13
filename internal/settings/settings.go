@@ -237,7 +237,7 @@ func Content(cx *core.Scope, options ...Options) func(*core.Scope) core.Node {
 		settings.Section = section
 		settings.backup = newBackupUI(view)
 		settings.backup.apply = settings.ApplyPreferences
-		diagnostics := newDiagnosticsUI(view)
+		diagnostics := newDiagnosticsUI(view, section)
 		view.Effect(func() {
 			if section.Get() != SectionGeneral {
 				settings.backup.cancel()

@@ -55,7 +55,7 @@ func TestDiagnosticsPreviewDefaultsToMinimalFields(test *testing.T) {
 	if !strings.Contains(preview, "应用版本: v9.9.9") || !strings.Contains(preview, "NSGo: 0.5.0") {
 		test.Fatalf("缺少基本诊断字段：%q", preview)
 	}
-	for _, excluded := range []string{record.Manifest.ID, "已安装插件:", "最近插件错误:", "NSP-PLUGIN-003"} {
+	for _, excluded := range []string{record.Manifest.ID, "已安装插件:", "最近插件错误:", "NSP-PLUGIN-003", "本次启动", "最近崩溃报告"} {
 		if strings.Contains(preview, excluded) {
 			test.Fatalf("默认预览包含可选字段 %q", excluded)
 		}
@@ -67,6 +67,56 @@ func TestDiagnosticsPreviewDefaultsToMinimalFields(test *testing.T) {
 	harness.surface.Press("id:app-settings-diagnostics-confirm")
 	if len(harness.app.Saves) != 1 || string(harness.app.Saves[0].Data) != preview {
 		test.Fatal("最小导出与预览不一致")
+	}
+}
+
+func TestDiagnosticsStartupAndCrashMetadata(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("使用隔离的无头日志目录和登录启动标记")
+	}
+	started := time.Date(2026, time.March, 4, 12, 30, 0, 0, time.Local)
+	harness := startDiagnosticsTest(test, Options{About: AboutOptions{StartedAt: started}},
+		nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop, LaunchedAtLogin: true}))
+	harness.surface.WaitFor("text:/暂无报告/", time.Second)
+	harness.app.Post(func() { harness.section.Set(SectionAppearance) })
+	harness.app.Settle()
+	dir := filepath.Join(harness.scope.LogsDir(), "crashes")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		test.Fatal(err)
+	}
+	path := filepath.Join(dir, "report-test.log")
+	fixture := `{"platform":"windows","version":"private-version","kind":"seh"}` + "\nprivate-stack\n"
+	if err := os.WriteFile(path, []byte(fixture), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	harness.app.Post(func() { harness.section.Set(SectionAbout) })
+	harness.surface.WaitFor("text:/Windows 结构化异常/", time.Second)
+	label := harness.surface.Find("id:app-settings-about-startup").Text
+	if !strings.Contains(label, "2026-03-04 12:30:00 · 登录时自动启动") || strings.Contains(label, "private-") {
+		test.Fatalf("启动与崩溃摘要不正确：%q", label)
+	}
+	harness.open()
+	harness.surface.Press("id:app-settings-diagnostics-startup")
+	preview := harness.surface.Find("id:app-settings-diagnostics-preview").Text
+	if !strings.Contains(preview, label) || strings.Contains(preview, "private-") || strings.Contains(preview, path) {
+		test.Fatalf("诊断预览包含非白名单信息或未包含摘要：%q", preview)
+	}
+	harness.surface.Press("id:app-settings-diagnostics-cancel")
+	harness.open()
+	if harness.surface.Find("id:app-settings-diagnostics-startup").Props.Checked {
+		test.Fatal("再次打开预览时仍选中了启动信息")
+	}
+	if data, err := os.ReadFile(path); err != nil || string(data) != fixture {
+		test.Fatal("预览修改了原始崩溃报告")
+	}
+}
+
+func TestCrashReportLabelUsesKnownCategories(test *testing.T) {
+	if got := crashReportLabel(core.CrashReport{Kind: "go"}); got != "Go 运行时异常" {
+		test.Fatalf("Go 异常类别 = %q", got)
+	}
+	if got := crashReportLabel(core.CrashReport{Kind: "private-kind"}); got != "未知异常" {
+		test.Fatalf("未知异常类别 = %q", got)
 	}
 }
 
@@ -167,7 +217,7 @@ func TestDiagnosticsLeavingAboutClearsPreview(test *testing.T) {
 func TestDiagnosticsFieldIndicatorsMatchSelection(test *testing.T) {
 	harness := startDiagnosticsTest(test, Options{})
 	harness.open()
-	for _, field := range []string{"plugins", "errors"} {
+	for _, field := range []string{"plugins", "errors", "startup"} {
 		selector := "id:app-settings-diagnostics-" + field
 		if harness.surface.Exists(selector + "-mark") {
 			test.Fatalf("未勾选的 %s 显示标记", field)

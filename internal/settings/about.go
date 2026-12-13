@@ -42,6 +42,8 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 			aboutInfoCard(colors, "插件界面", "原生 TSX", lucide.Puzzle()),
 		}},
 		core.Text{Content: runtime.Version() + "   NSGo " + nsgoVersionLabel, Style: core.Style{Color: colors.subtle, FontSize: 12}},
+		core.Text{TestID: "app-settings-about-startup", ContentFunc: func() string { return diagnostics.startupSummary(settings.About) },
+			Style: core.Style{Color: colors.subtle, FontSize: 12}},
 		core.Text{TestID: "app-settings-about-update-status", ContentFunc: func() string { return aboutUpdateStatus(scope) },
 			Style: core.Style{Color: colors.subtle, FontSize: 12}},
 		core.Show{When: func() bool {

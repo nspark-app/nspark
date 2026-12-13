@@ -1,11 +1,14 @@
 package settings
 
 import (
+	"context"
 	"fmt"
 	"runtime"
 	"strings"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/updater"
 )
 
@@ -15,6 +18,58 @@ type diagnosticSnapshot struct {
 	host    string
 	plugins string
 	failure string
+	startup string
+}
+
+// 仅在关于页读取 NSGo 提供的报告元数据，不打开堆栈正文，不确认或删除报告。
+func latestCrashResource(scope *core.Scope, section *core.Signal[string]) *core.Resource[string] {
+	return core.NewResource(scope, func() (string, bool) {
+		return SectionAbout, section.Get() == SectionAbout
+	}, func(ctx context.Context, _ string, _ core.ResourceInfo) (string, error) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		reports, err := scope.CrashReports()
+		if err != nil {
+			return "无法读取报告", nil
+		}
+		if len(reports) == 0 {
+			return "暂无报告", nil
+		}
+		return crashReportLabel(reports[len(reports)-1]), ctx.Err()
+	})
+}
+
+// 报告头来自本地文件，未知类别与版本等原始字符串均不直接展示。
+func crashReportLabel(report core.CrashReport) string {
+	kind := "未知异常"
+	switch report.Kind {
+	case "go":
+		kind = "Go 运行时异常"
+	case "seh":
+		kind = "Windows 结构化异常"
+	}
+	if report.Time.IsZero() {
+		return kind
+	}
+	return report.Time.Local().Format(time.DateTime) + " · " + kind
+}
+
+func (dialog *diagnosticsUI) startupSummary(about AboutOptions) string {
+	launch := "未检测到登录启动"
+	if desktop.LaunchedAtLogin(dialog.scope) {
+		launch = "登录时自动启动"
+	}
+	if !about.StartedAt.IsZero() {
+		launch = about.StartedAt.Local().Format(time.DateTime) + " · " + launch
+	}
+	crash, ok := dialog.latestCrash.Get()
+	if dialog.latestCrash.Loading() {
+		crash = "正在读取报告…"
+	} else if !ok || dialog.latestCrash.Err() != nil {
+		crash = "无法读取报告"
+	}
+	return "本次启动：" + launch + "\n最近崩溃报告：" + crash
 }
 
 func captureDiagnostics(scope *core.Scope, settings Options) diagnosticSnapshot {
@@ -61,9 +116,12 @@ func captureDiagnostics(scope *core.Scope, settings Options) diagnosticSnapshot 
 	return diagnosticSnapshot{host: host.String(), plugins: plugins.String(), failure: failure}
 }
 
-func (snapshot diagnosticSnapshot) text(includePlugins, includeFailure bool) string {
+func (snapshot diagnosticSnapshot) text(includePlugins, includeFailure, includeStartup bool) string {
 	var content strings.Builder
 	content.WriteString(snapshot.host)
+	if includeStartup {
+		content.WriteString(snapshot.startup + "\n")
+	}
 	if includeFailure {
 		content.WriteString(snapshot.failure)
 	}

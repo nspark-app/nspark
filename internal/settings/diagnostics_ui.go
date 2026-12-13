@@ -15,13 +15,16 @@ type diagnosticsUI struct {
 	snapshot       *core.Signal[diagnosticSnapshot]
 	includePlugins *core.Signal[bool]
 	includeFailure *core.Signal[bool]
+	includeStartup *core.Signal[bool]
+	latestCrash    *core.Resource[string]
 }
 
-func newDiagnosticsUI(scope *core.Scope) *diagnosticsUI {
+func newDiagnosticsUI(scope *core.Scope, section *core.Signal[string]) *diagnosticsUI {
 	return &diagnosticsUI{
 		scope: scope, open: core.NewSignal(scope, false), saving: core.NewSignal(scope, false),
 		status: core.NewSignal(scope, ""), snapshot: core.NewSignal(scope, diagnosticSnapshot{}),
 		includePlugins: core.NewSignal(scope, false), includeFailure: core.NewSignal(scope, false),
+		includeStartup: core.NewSignal(scope, false), latestCrash: latestCrashResource(scope, section),
 	}
 }
 
@@ -31,9 +34,12 @@ func (dialog *diagnosticsUI) begin(settings Options) {
 	}
 	dialog.scope.Batch(func() {
 		dialog.status.Set("")
-		dialog.snapshot.Set(captureDiagnostics(dialog.scope, settings))
+		snapshot := captureDiagnostics(dialog.scope, settings)
+		snapshot.startup = dialog.startupSummary(settings.About)
+		dialog.snapshot.Set(snapshot)
 		dialog.includePlugins.Set(false)
 		dialog.includeFailure.Set(false)
+		dialog.includeStartup.Set(false)
 		dialog.open.Set(true)
 	})
 }
@@ -44,11 +50,12 @@ func (dialog *diagnosticsUI) close() {
 		dialog.snapshot.Set(diagnosticSnapshot{})
 		dialog.includePlugins.Set(false)
 		dialog.includeFailure.Set(false)
+		dialog.includeStartup.Set(false)
 	})
 }
 
 func (dialog *diagnosticsUI) preview() string {
-	return dialog.snapshot.Get().text(dialog.includePlugins.Get(), dialog.includeFailure.Get())
+	return dialog.snapshot.Get().text(dialog.includePlugins.Get(), dialog.includeFailure.Get(), dialog.includeStartup.Get())
 }
 
 func (dialog *diagnosticsUI) confirm() {
@@ -100,6 +107,7 @@ func (dialog *diagnosticsUI) dialog(colors settingsTheme) core.Node {
 				Style: core.Style{Color: colors.subtle, FontSize: 12}},
 			diagnosticFieldCheckbox("app-settings-diagnostics-plugins", "包含已安装插件信息", dialog.includePlugins, colors),
 			diagnosticFieldCheckbox("app-settings-diagnostics-errors", "包含最近插件错误", dialog.includeFailure, colors),
+			diagnosticFieldCheckbox("app-settings-diagnostics-startup", "包含启动信息与最近崩溃类别", dialog.includeStartup, colors),
 			core.Scroll{
 				TestID: "app-settings-diagnostics-scroll",
 				Style: core.Style{Width: core.Pct(100), Height: core.Pt(180), MinHeight: core.Pt(0), FlexShrink: core.Shrink(1),

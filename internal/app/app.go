@@ -216,6 +216,7 @@ func (a *Application) Run(ctx context.Context) error {
 }
 
 func (a *Application) start(ctx context.Context, cx *core.Scope) {
+	startedAt := time.Now()
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { cx.Post(cx.Quit) })
 	cx.Cleanup(func() { stop() })
@@ -328,6 +329,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	settings.Telemetry = telemetrySettings
 	settings.About = settingsview.AboutOptions{
 		Version: func() string { return Version }, Icon: brand,
+		StartedAt:    startedAt,
 		CheckUpdates: func() { updater.Check(cx) },
 		// 最近一次插件失败由各运行器写入宿主信号，诊断导出和关于页据此展示。
 		LastPluginError: func() string {

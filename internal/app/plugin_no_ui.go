@@ -45,6 +45,7 @@ type noUIEntryTask struct {
 
 type noUIEntryHost struct {
 	cx      *core.Scope
+	parent  context.Context
 	log     *slog.Logger
 	open    noUIEntryOpener
 	mount   noUIEntryMounter
@@ -56,8 +57,9 @@ type noUIEntryHost struct {
 }
 
 func newNoUIEntryHost(cx *core.Scope, log *slog.Logger, open noUIEntryOpener, mount noUIEntryMounter) *noUIEntryHost {
+	// 在应用作用域取上下文。选择入口后搜索框会销毁，不能沿用按键事件的作用域。
 	return &noUIEntryHost{
-		cx: cx, log: log, open: open, mount: mount,
+		cx: cx, parent: cx.Context(), log: log, open: open, mount: mount,
 		timeout:      noUIEntryTimeout,
 		tasks:        make(map[*noUIEntryTask]struct{}),
 		taskRevision: core.NewSignal(cx, uint64(0)),
@@ -74,7 +76,7 @@ func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload,
 		return errPluginNoUIBusy
 	}
 
-	ctx, cancel := context.WithTimeout(h.cx.Context(), h.timeout)
+	ctx, cancel := context.WithTimeout(h.parent, h.timeout)
 	task := &noUIEntryTask{record: record.Clone(), payload: payload, ctx: ctx, cancel: cancel}
 	// 显式空名单表示撤销全部权限，nil 则沿用安装声明。启动前固定快照并保留两者区别。
 	permissions.granted = slices.Clone(permissions.granted)

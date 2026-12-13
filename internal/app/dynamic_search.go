@@ -93,10 +93,11 @@ type dynamicRun struct {
 // dynamicSearchHost 协调 mainPush 隐藏会话、查询去抖、过期丢弃与结果发布。
 // 只在图线程调用公开方法；后台只负责会话创建与单次查询等待。
 type dynamicSearchHost struct {
-	cx    *core.Scope
-	log   *slog.Logger
-	open  func(context.Context, string, string) (pluginSession, error)
-	mount func(pluginSession) (*core.Window, error)
+	cx     *core.Scope
+	parent context.Context
+	log    *slog.Logger
+	open   func(context.Context, string, string) (pluginSession, error)
+	mount  func(pluginSession) (*core.Window, error)
 	// records/grants/enter 由图线程读取；nil 时对应能力不可用。
 	records func() []catalog.Record
 	grants  func(string, []string) []string
@@ -113,8 +114,9 @@ type dynamicSearchHost struct {
 
 // newDynamicSearchHost 创建协调器；entries 信号让启动器在异步结果到达时重算。
 func newDynamicSearchHost(cx *core.Scope, options dynamicSearchOptions) *dynamicSearchHost {
+	// 在图线程创建宿主时获取应用上下文，后台查询不再读取当前控件作用域。
 	return &dynamicSearchHost{
-		cx: cx, log: options.Log, open: options.Open, mount: options.Mount,
+		cx: cx, parent: cx.Context(), log: options.Log, open: options.Open, mount: options.Mount,
 		records: options.Records, grants: options.Grants, enter: options.Enter,
 		entries:  core.NewSignalFunc[[]search.Entry](cx, nil, nil),
 		sessions: make(map[string]*dynamicSession),
@@ -137,13 +139,20 @@ func (d *dynamicSearchHost) SetQuery(text string) {
 	if text == "" {
 		return
 	}
-	d.debounce = d.cx.AfterFunc(dynamicSearchDebounce, func() {
+	d.debounce = d.afterFunc(dynamicSearchDebounce, func() {
 		d.debounce = nil
 		if !d.guard.Current(sequence) {
 			return
 		}
 		d.start(sequence, text)
 	})
+}
+
+// 输入框和结果行会随页面切换销毁，去抖和空闲回收计时器由宿主统一管理。
+func (d *dynamicSearchHost) afterFunc(delay time.Duration, callback func()) func() bool {
+	var stop func() bool
+	d.cx.Run(func() { stop = d.cx.AfterFunc(delay, callback) })
+	return stop
 }
 
 // Entries 返回当前查询已经到达的动态结果；读取信号让结果区在异步返回时更新。
@@ -279,7 +288,7 @@ func (d *dynamicSearchHost) dispatch(run *dynamicRun) {
 // queryCandidate 在后台等待单次动态查询，并把结果交回图线程。
 func (d *dynamicSearchHost) queryCandidate(run *dynamicRun, key string, candidate dynamicCandidate, session dynamicQuerySession) {
 	requestID := dynsearch.NewRequestID()
-	ctx, cancel := context.WithTimeout(d.cx.Context(), dynamicSearchTimeout)
+	ctx, cancel := context.WithTimeout(d.parent, dynamicSearchTimeout)
 	items, err := session.QueryDynamicSearch(ctx, dynsearch.Query{
 		Version: dynsearch.Version, RequestID: requestID, Code: candidate.feature.Code,
 		Type: dynamicEntryType(candidate.feature), Query: run.query,
@@ -351,7 +360,7 @@ func (d *dynamicSearchHost) session(record catalog.Record) dynamicQuerySession {
 		granted = d.grants(id, record.Manifest.Capabilities)
 	}
 	// 会话 context 必须活到释放为止；New 读取完成后不能立即取消。
-	ctx, cancel := context.WithCancel(d.cx.Context())
+	ctx, cancel := context.WithCancel(d.parent)
 	ctx = context.WithValue(ctx, grantedCapabilitiesContextKey{}, granted)
 	session := &dynamicSession{
 		id: id, transactionID: record.TransactionID, loading: true, cancel: cancel,
@@ -450,7 +459,7 @@ func (d *dynamicSearchHost) touch(session *dynamicSession) {
 	if session.idleStop != nil {
 		session.idleStop()
 	}
-	session.idleStop = d.cx.AfterFunc(dynamicSessionIdle, func() {
+	session.idleStop = d.afterFunc(dynamicSessionIdle, func() {
 		session.idleStop = nil
 		if d.sessions[session.id] != session {
 			return
@@ -604,8 +613,8 @@ func (h *launcherHost) openDynamicResult(entry search.Entry) error {
 		Item: dynsearch.Item{ID: result.ItemID, Title: result.Title, Subtitle: result.Subtitle},
 	}
 	cx := h.cx
+	ctx, cancel := context.WithTimeout(h.dynamicSearch.parent, dynamicSearchTimeout)
 	go func() {
-		ctx, cancel := context.WithTimeout(cx.Context(), dynamicSearchTimeout)
 		enter, err := session.SelectDynamicSearch(ctx, request)
 		cancel()
 		cx.Post(func() {

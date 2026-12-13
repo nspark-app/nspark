@@ -409,6 +409,8 @@ go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plu
 go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
 ```
 
+`TestPluginPackageSearchAndHiddenEntries` 在隔离目录打包并拖放安装真实 `.nspp`，通过搜索框和 Enter 验证静态匹配不提前执行、隐藏启动器后一次性任务仍可写入、动态选择传参进入正文和空闲回收。该用例检查无头窗口配置，任务栏和焦点仍需实机验证。
+
 `go test` 中的常规 UI 用例使用 `nsgotest` 无头运行。在 Windows 上使用已安装的 NSGo 0.5.0 CLI，顺序运行启动器、应用面板和设置正文测试，可验证原生输入、实时窗口尺寸、工作区边界和关闭行为：
 
 ```powershell

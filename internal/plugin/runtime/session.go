@@ -108,6 +108,8 @@ type Options struct {
 	// PolicyVersion 固定本会话所读取的插件授权策略代次。
 	PolicyVersion     uint64
 	ConfirmCapability ConfirmCapability
+	// CapabilitiesChanged 在首次确认已更新当前会话授权后通知宿主，运行在调用方后台线程。
+	CapabilitiesChanged func()
 	// EntryCode 是本次打开的清单功能入口；为空时保持整包入口与空 Host。
 	EntryCode string
 	// EntryParams 是所选入口声明的静态参数，只读展示给插件。
@@ -344,10 +346,14 @@ func New(
 				return decision, err
 			}
 			s.mu.Lock()
-			if s.state.Phase != PhaseClosing && s.state.Phase != PhaseClosed && !slices.Contains(s.capabilities, name) {
+			changed := s.state.Phase != PhaseClosing && s.state.Phase != PhaseClosed && !slices.Contains(s.capabilities, name)
+			if changed {
 				s.capabilities = append(s.capabilities, name)
 			}
 			s.mu.Unlock()
+			if changed && options.CapabilitiesChanged != nil {
+				options.CapabilitiesChanged()
+			}
 			return decision, nil
 		}
 	}
@@ -470,6 +476,13 @@ func migrationEntry(value manifest.Manifest) (manifest.Entry, bool) {
 
 // Identity 返回宿主身份的值复制，修改返回值不改变会话。
 func (s *Session) Identity() Identity { return s.identity }
+
+// GrantedCapabilities 返回实例实际持有的授权副本，包括本实例首次使用时确认的权限。
+func (session *Session) GrantedCapabilities() []string {
+	session.mu.Lock()
+	defer session.mu.Unlock()
+	return slices.Clone(session.capabilities)
+}
 
 // State 返回内部生命周期与错误的同步快照。
 func (s *Session) State() State {

@@ -31,6 +31,54 @@ func readPluginPermissionSnapshot(cx *core.Scope, id string, declared []string) 
 	}
 }
 
+func (host *launcherHost) capabilitiesChanged() {
+	host.cx.Post(func() {
+		if host.grantRevision != nil {
+			host.grantRevision.Update(func(value uint64) uint64 { return value + 1 })
+		}
+	})
+}
+
+// pluginCapabilityGrants 按能力比较所有存活实例，关闭最后一个旧实例即清除提示。
+// 动态搜索和迁移使用固定的受限 Host，不参与普通实例的授权比较。
+func (host *launcherHost) pluginCapabilityGrants(record catalog.Record) settingsview.PluginPermissions {
+	id, declared := record.Manifest.ID, record.Manifest.Capabilities
+	permissions := settingsview.ReadPluginPermissions(host.cx, id, declared)
+	if host.grantRevision != nil {
+		host.grantRevision.Get()
+	}
+	compare := func(session pluginSession, granted []string) {
+		if running, ok := session.(interface{ GrantedCapabilities() []string }); ok {
+			granted = running.GrantedCapabilities()
+		}
+		for _, name := range declared {
+			if slices.Contains(granted, name) != slices.Contains(permissions.Granted, name) &&
+				!slices.Contains(permissions.RestartRequired, name) {
+				permissions.RestartRequired = append(permissions.RestartRequired, name)
+			}
+		}
+	}
+	for _, instance := range host.live {
+		runner := instance.runner
+		if runner == nil {
+			continue
+		}
+		runner.phase.Get()
+		if runner.RunsPlugin(id) {
+			compare(runner.session, runner.openingGrants)
+		}
+	}
+	if tasks := host.noUIEntries; tasks != nil {
+		tasks.taskRevision.Get()
+		for task := range tasks.tasks {
+			if task.record.Manifest.ID == id {
+				compare(task.session, task.openingGrants)
+			}
+		}
+	}
+	return permissions
+}
+
 // permissionPromptHost 在 NSGo 图线程管理可取消的原生权限确认窗口。
 type permissionPromptHost struct {
 	cx       *core.Scope

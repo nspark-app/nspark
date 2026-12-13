@@ -16,9 +16,11 @@ func pluginGrantsKey(id string) string { return "plugin.grants." + id }
 
 // PluginPermissions 只包含当前清单仍声明的能力。未列出的能力已被拒绝。
 type PluginPermissions struct {
-	Granted       []string
-	Pending       []string
-	PolicyVersion uint64
+	Granted []string
+	Pending []string
+	// RestartRequired 仅由宿主根据存活实例补充，不写入持久化授权。
+	RestartRequired []string
+	PolicyVersion   uint64
 }
 
 type pluginGrantRecord struct {

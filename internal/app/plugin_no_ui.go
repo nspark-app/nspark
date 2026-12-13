@@ -33,13 +33,14 @@ type noUICompletionSession interface {
 }
 
 type noUIEntryTask struct {
-	record  catalog.Record
-	payload pluginEntryPayload
-	ctx     context.Context
-	cancel  context.CancelFunc
-	session pluginSession
-	window  *core.Window
-	stopped bool
+	record        catalog.Record
+	payload       pluginEntryPayload
+	openingGrants []string
+	ctx           context.Context
+	cancel        context.CancelFunc
+	session       pluginSession
+	window        *core.Window
+	stopped       bool
 }
 
 type noUIEntryHost struct {
@@ -49,14 +50,17 @@ type noUIEntryHost struct {
 	mount   noUIEntryMounter
 	timeout time.Duration
 	tasks   map[*noUIEntryTask]struct{}
-	closed  bool
+	// taskRevision 让设置页在任务结束时移除旧授权提示。
+	taskRevision *core.Signal[uint64]
+	closed       bool
 }
 
 func newNoUIEntryHost(cx *core.Scope, log *slog.Logger, open noUIEntryOpener, mount noUIEntryMounter) *noUIEntryHost {
 	return &noUIEntryHost{
 		cx: cx, log: log, open: open, mount: mount,
-		timeout: noUIEntryTimeout,
-		tasks:   make(map[*noUIEntryTask]struct{}),
+		timeout:      noUIEntryTimeout,
+		tasks:        make(map[*noUIEntryTask]struct{}),
+		taskRevision: core.NewSignal(cx, uint64(0)),
 	}
 }
 
@@ -72,10 +76,12 @@ func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload,
 
 	ctx, cancel := context.WithTimeout(h.cx.Context(), h.timeout)
 	task := &noUIEntryTask{record: record.Clone(), payload: payload, ctx: ctx, cancel: cancel}
-	h.tasks[task] = struct{}{}
 	// 显式空名单表示撤销全部权限，nil 则沿用安装声明。启动前固定快照并保留两者区别。
 	permissions.granted = slices.Clone(permissions.granted)
 	permissions.pending = slices.Clone(permissions.pending)
+	task.openingGrants = permissions.granted
+	h.tasks[task] = struct{}{}
+	h.taskRevision.Update(func(value uint64) uint64 { return value + 1 })
 	go func() {
 		session, err := h.open(ctx, task.record.Clone(), task.payload, permissions)
 		if ctx.Err() != nil && session != nil {
@@ -155,7 +161,7 @@ func (h *noUIEntryHost) finish(task *noUIEntryTask, session pluginSession, err e
 	if _, active := h.tasks[task]; !active {
 		return
 	}
-	delete(h.tasks, task)
+	h.removeTask(task)
 	if task.window != nil {
 		task.window.Close()
 		task.window = nil
@@ -175,6 +181,13 @@ func (h *noUIEntryHost) finish(task *noUIEntryTask, session pluginSession, err e
 	}
 }
 
+func (h *noUIEntryHost) removeTask(task *noUIEntryTask) {
+	delete(h.tasks, task)
+	if !h.closed {
+		h.taskRevision.Update(func(value uint64) uint64 { return value + 1 })
+	}
+}
+
 // SyncRecords 关闭已禁用、移除或版本变化的插件任务。
 func (h *noUIEntryHost) SyncRecords(records []catalog.Record) {
 	if h == nil || len(h.tasks) == 0 {
@@ -191,7 +204,7 @@ func (h *noUIEntryHost) SyncRecords(records []catalog.Record) {
 			continue
 		}
 		h.stop(task)
-		delete(h.tasks, task)
+		h.removeTask(task)
 	}
 }
 
@@ -205,7 +218,7 @@ func (h *noUIEntryHost) ClosePlugin(id string) {
 			continue
 		}
 		h.stop(task)
-		delete(h.tasks, task)
+		h.removeTask(task)
 	}
 }
 

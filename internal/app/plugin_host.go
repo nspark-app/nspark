@@ -178,8 +178,8 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					notice.Set("权限设置保存失败，请稍后重试")
 					return
 				}
-				// 授权在下次启动实例时生效；当前会话保持原授权，不提示已即时撤销。
-				notice.Set("权限已更新，重启插件后生效")
+				// 旧实例是否需要重启由授权卡片按实际持有的权限展示。
+				notice.Set("权限设置已保存")
 			},
 		},
 	}

@@ -68,6 +68,8 @@ type launcherHost struct {
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
 	settingsSession   *settingsSession
 	permissionPrompts *permissionPromptHost
+	// 第一次敏感授权写入存储后，实例会在后台完成自己的授权更新。
+	grantRevision *core.Signal[uint64]
 	// migrating 只由图线程读写，阻止迁移窗口期间再次启动目标插件。
 	migrating map[string]struct{}
 }
@@ -202,6 +204,7 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 		PendingCapabilities: pending,
 		PolicyVersion:       policyVersion,
 		ConfirmCapability:   h.confirmCapability,
+		CapabilitiesChanged: h.capabilitiesChanged,
 		Storage:             h.installer,
 		EntryCode:           entryCode,
 		EntryParams:         entryParams,
@@ -544,6 +547,7 @@ func (h *launcherHost) openNoUISession(
 		PendingCapabilities: permissions.pending,
 		PolicyVersion:       permissions.policyVersion,
 		ConfirmCapability:   h.confirmCapability,
+		CapabilitiesChanged: h.capabilitiesChanged,
 		Storage:             h.installer,
 		EntryCode:           payload.code,
 		EntryParams:         payload.params,

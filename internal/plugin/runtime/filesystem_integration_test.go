@@ -112,7 +112,8 @@ Promise.all([
 	options := sessionOptions()
 	options.GrantedCapabilities = []string{}
 	options.PendingCapabilities = []string{capability.FilesystemWrite}
-	var confirmations atomic.Int32
+	var confirmations, changes atomic.Int32
+	options.CapabilitiesChanged = func() { changes.Add(1) }
 	options.ConfirmCapability = func(_ context.Context, identity Identity, name string, version uint64) (CapabilityDecision, error) {
 		confirmations.Add(1)
 		if identity.PluginID != record.Manifest.ID || name != capability.FilesystemWrite || version != 0 {
@@ -147,11 +148,16 @@ Promise.all([
 	if got := confirmations.Load(); got != 1 {
 		t.Fatalf("concurrent permission confirmation called %d times, want one", got)
 	}
-	session.mu.Lock()
-	granted := slices.Clone(session.capabilities)
-	session.mu.Unlock()
+	if got := changes.Load(); got != 1 {
+		t.Fatalf("授权变更通知次数 = %d，期望 1", got)
+	}
+	granted := session.GrantedCapabilities()
 	if !slices.Contains(granted, capability.FilesystemWrite) {
 		t.Fatalf("confirmed capability is absent from the session snapshot: %v", granted)
+	}
+	clear(granted)
+	if !slices.Contains(session.GrantedCapabilities(), capability.FilesystemWrite) {
+		t.Fatal("修改授权副本影响了真实会话")
 	}
 }
 

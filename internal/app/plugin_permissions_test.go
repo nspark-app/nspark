@@ -14,6 +14,88 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
+func TestPluginGrantsTrackOldInstancesUntilLastClose(test *testing.T) {
+	record := pluginSearchRecord(test, runnerTestID, true)
+	record.Manifest.Capabilities = []string{capability.Network, capability.FilesystemRead, capability.Storage}
+	harness := startDetachHarnessWithSettings(test, func(_ *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(id string) (catalog.Record, bool) { return record.Clone(), id == runnerTestID }
+	})
+	_, first := harness.openPlugin(test, core.Text{TestID: "fake-plugin", Content: "旧授权"})
+	harness.detach(test, first)
+	var observed []string
+	harness.app.Post(func() {
+		host := harness.host
+		host.focus()
+		if err := host.openPlugin(runnerTestID); err != nil {
+			test.Error(err)
+		}
+		host.cx.Effect(func() { observed = host.pluginCapabilityGrants(record).RestartRequired })
+	})
+	harness.app.Settle()
+	check := func(want ...string) {
+		test.Helper()
+		harness.app.Settle()
+		if !slices.Equal(observed, want) {
+			test.Fatalf("待重启权限 = %v，期望 %v", observed, want)
+		}
+	}
+	setGrant := func(name string, granted bool) {
+		harness.app.Post(func() {
+			if err := settingsview.SetPluginGrant(harness.host.cx, runnerTestID, record.Manifest.Capabilities, name, granted); err != nil {
+				test.Error(err)
+			}
+		})
+	}
+	check()
+	setGrant(capability.Network, false)
+	check(capability.Network)
+	setGrant(capability.Network, true)
+	check()
+	setGrant(capability.FilesystemRead, true)
+	check(capability.FilesystemRead)
+	first.Key("Escape")
+	check(capability.FilesystemRead)
+	// 第二个实例仍在后台加载，撤销后再打开的实例则应直接采用新授权。
+	harness.sessions <- newFakePluginSession("第二个实例")
+	current := windowSurfaces(harness.app)[0]
+	current.WaitFor("id:fake-plugin", 3*time.Second)
+	check(capability.FilesystemRead)
+	current.Key("Escape")
+	check()
+	harness.openPlugin(test, core.Text{TestID: "fake-plugin", Content: "新授权"})
+	check()
+	setGrant(capability.FilesystemRead, false)
+	check(capability.FilesystemRead)
+}
+
+func TestPluginGrantsTrackNoUITaskCompletion(test *testing.T) {
+	harness := startNoUIEntryHarness(test, nil)
+	harness.record.Manifest.Capabilities = []string{capability.Network}
+	var observed []string
+	harness.app.Post(func() {
+		host := &launcherHost{cx: harness.host.cx, noUIEntries: harness.host}
+		host.cx.Effect(func() { observed = host.pluginCapabilityGrants(harness.record).RestartRequired })
+		permissions := readPluginPermissionSnapshot(host.cx, harness.record.Manifest.ID, harness.record.Manifest.Capabilities)
+		if err := host.noUIEntries.Start(harness.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, permissions); err != nil {
+			test.Error(err)
+		}
+		if err := settingsview.SetPluginGrant(host.cx, harness.record.Manifest.ID, harness.record.Manifest.Capabilities, capability.Network, false); err != nil {
+			test.Error(err)
+		}
+	})
+	harness.app.Settle()
+	session := harness.session(test)
+	harness.waitMountCount(test, 1)
+	if !slices.Equal(observed, []string{capability.Network}) {
+		test.Fatalf("运行中的一次性任务未提示旧授权：%v", observed)
+	}
+	session.complete()
+	harness.waitTaskCount(test, 0)
+	if len(observed) != 0 {
+		test.Fatalf("一次性任务关闭后仍提示旧授权：%v", observed)
+	}
+}
+
 func TestPermissionPromptDecisionsPersistAndRejectStaleIdentity(test *testing.T) {
 	tests := []struct {
 		name         string

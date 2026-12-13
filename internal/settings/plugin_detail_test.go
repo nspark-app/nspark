@@ -597,11 +597,13 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 	record := detailTestRecord(t, true)
 	record.Manifest.Capabilities = append(record.Manifest.Capabilities, "process.launch", "process.query")
 	grants := []string{"clipboard.read"}
+	var oldInstance *core.Signal[bool]
 	requests := make(chan struct {
 		capability string
 		granted    bool
 	}, 1)
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		oldInstance = core.NewSignal(cx, true)
 		openSettingsTestContent(t, cx, Content(cx, Options{
 			Section: core.NewSignal(cx, SectionPlugins),
 			Plugins: InstallViewOptions{
@@ -609,7 +611,11 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 					return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
 				},
 				CapabilityGrants: func(catalog.Record) PluginPermissions {
-					return PluginPermissions{Granted: slices.Clone(grants), Pending: []string{"process.launch"}}
+					permissions := PluginPermissions{Granted: slices.Clone(grants), Pending: []string{"process.launch"}}
+					if oldInstance.Get() && !slices.Contains(grants, "clipboard.read") {
+						permissions.RestartRequired = []string{"clipboard.read"}
+					}
+					return permissions
 				},
 				SetCapabilityGrant: func(_ catalog.Record, capability string, granted bool) {
 					requests <- struct {
@@ -649,9 +655,14 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("能力开关没有提交撤销请求")
 	}
-	surface.WaitUntil(time.Second, func() bool {
-		return surface.Find("id:plugin-capability-status-clipboard.read").Text == "已撤销"
-	})
+	if got := surface.Find("id:plugin-capability-status-clipboard.read").Text; got != "已撤销 · 重启插件后生效" {
+		t.Fatalf("旧实例仍运行时的撤销提示 = %q", got)
+	}
+	app.Post(func() { oldInstance.Set(false) })
+	app.Settle()
+	if got := surface.Find("id:plugin-capability-status-clipboard.read").Text; got != "已撤销" {
+		t.Fatalf("旧实例退出后的撤销提示 = %q", got)
+	}
 	if surface.Find("id:plugin-capability-clipboard.read").Props.Checked {
 		t.Fatal("撤销后开关仍选中")
 	}

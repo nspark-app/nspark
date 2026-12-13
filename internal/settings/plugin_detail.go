@@ -569,6 +569,9 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 			} else if slices.Contains(permissions.Pending, capability) {
 				status = "首次使用时确认"
 			}
+			if slices.Contains(permissions.RestartRequired, capability) {
+				status += " · 重启插件后生效"
+			}
 			rows = append(rows, core.View{
 				TestID: "plugin-capability-row-" + capability,
 				Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},

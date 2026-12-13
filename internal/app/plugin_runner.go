@@ -138,8 +138,10 @@ type pluginRunner struct {
 	// currentEntry 记录本次打开的清单入口 code；入口参数与动态选择经 EntryInput 传递。
 	currentEntry string
 	pendingEntry *pluginEntryPayload
-	session      pluginSession
-	node         core.Node
+	// 加载期间已经固定授权，直到真实会话挂载前用它判断待重启状态。
+	openingGrants []string
+	session       pluginSession
+	node          core.Node
 	// 搜索与插件正文归本次运行的稳定作用域，原地分离只重新放置标题栏。
 	searchOwner     *core.Scope
 	titleSearch     *titlesearch.Search
@@ -427,6 +429,7 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 			r.generation++
 			generation := r.generation
 			r.currentID = id
+			r.openingGrants = permissions.granted
 			r.currentEntry = payload.code
 			r.pendingEntry = nil
 			r.view.Run(func() {
@@ -612,6 +615,7 @@ func (r *pluginRunner) Close() {
 func (r *pluginRunner) invalidate() {
 	r.generation++
 	r.currentID = ""
+	r.openingGrants = nil
 	r.pendingEntry = nil
 	if r.openStop != nil {
 		r.openStop()

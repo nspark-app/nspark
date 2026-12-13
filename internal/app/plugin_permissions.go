@@ -15,6 +15,8 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
+const pluginPermissionPromptHeight core.Points = 312
+
 // pluginPermissionSnapshot 固定一次插件会话启动时的用户授权策略。
 type pluginPermissionSnapshot struct {
 	granted       []string
@@ -161,7 +163,7 @@ func (host *permissionPromptHost) open(request *permissionPromptRequest) {
 	request.pluginName = record.Manifest.Name
 	host.requests[request] = struct{}{}
 	request.window = desktop.OpenWindow(host.cx, core.WindowOptions{
-		Title: "插件权限请求", Width: 460, Height: 260,
+		Title: "插件权限请求", Width: 460, Height: pluginPermissionPromptHeight,
 	}, func(view *core.Scope) core.Node {
 		if window := desktop.CurrentWindow(view); window != nil {
 			window.OnClosing(view, func(*desktop.WindowClosing) {

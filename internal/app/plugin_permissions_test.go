@@ -139,6 +139,15 @@ func TestPermissionPromptDecisionsPersistAndRejectStaleIdentity(test *testing.T)
 				result <- permissionPromptResult{decision: decision, err: err}
 			}()
 			window := waitPermissionPrompt(test, app)
+			promptBounds := window.Find("id:plugin-permission-prompt").Bounds()
+			for _, buttonID := range []string{
+				"plugin-permission-cancel", "plugin-permission-deny", "plugin-permission-allow",
+			} {
+				buttonBounds := window.Find("id:" + buttonID).Bounds()
+				if buttonBounds.Origin.Y < 0 || buttonBounds.Origin.Y+buttonBounds.Size.Height > promptBounds.Size.Height {
+					test.Fatalf("权限操作按钮超出弹窗客户区：%s %+v / %+v", buttonID, buttonBounds, promptBounds)
+				}
+			}
 			if window.Find("id:plugin-permission-plugin").Text != record.Manifest.Name ||
 				window.Find("id:plugin-permission-plugin-id").Text != record.Manifest.ID ||
 				window.Find("id:plugin-permission-capability").Text != "读取文件" {

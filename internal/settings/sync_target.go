@@ -5,12 +5,15 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncflow"
+	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
 
@@ -626,9 +629,9 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 				core.Text{Content: conflict.RecordID + " / " + field,
 					Style: core.Style{Color: colors.text, FontSize: 12, FontWeight: core.FontWeightSemibold}},
 				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
-					syncPreviewColumn("共同基线", conflict.RecordID, field, conflict.Base, colors),
-					syncPreviewColumn("本机", conflict.RecordID, field, conflict.Local, colors),
-					syncPreviewColumn("远端", conflict.RecordID, field, conflict.Remote, colors),
+					syncPreviewColumn("共同基线", conflict.RecordID, conflict.Field, conflict.Base, colors),
+					syncPreviewColumn("本机", conflict.RecordID, conflict.Field, conflict.Local, colors),
+					syncPreviewColumn("远端", conflict.RecordID, conflict.Field, conflict.Remote, colors),
 				}},
 				syncPreviewChoiceSelect(conflict, index, setChoice, colors),
 			}})
@@ -899,6 +902,15 @@ func syncRecoveryObservationText(observation SyncRecoveryObservation) string {
 	}
 }
 
+// NewSyncPreviewValue 在发布设置状态前丢弃敏感值。决议只引用来源，原值由同步计划保管。
+func NewSyncPreviewValue(key syncmerge.ConflictKey, value syncmerge.ValueState) SyncPreviewValue {
+	result := SyncPreviewValue{Present: value.Present, Tombstone: value.Tombstone}
+	if value.Present && !value.Tombstone && !key.Record && !syncPreviewSensitiveField(key.RecordID, key.Field) {
+		result.Value = string(value.Value)
+	}
+	return result
+}
+
 func syncPreviewColumn(title, recordID, field string, value SyncPreviewValue, colors settingsTheme) core.Node {
 	return core.View{Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1}, Children: []core.Node{
 		core.Text{Content: title, Style: core.Style{Color: colors.subtle, FontSize: 11}},
@@ -914,6 +926,9 @@ func syncPreviewValueText(recordID, field string, value SyncPreviewValue) string
 	if value.Tombstone {
 		return "已删除"
 	}
+	if field == "" {
+		return "存在"
+	}
 	if syncPreviewSensitiveField(recordID, field) {
 		return "已隐藏"
 	}
@@ -922,13 +937,23 @@ func syncPreviewValueText(recordID, field string, value SyncPreviewValue) string
 		return "空值"
 	}
 	if len(text) > 512 {
-		return text[:512] + "…"
+		end := 512
+		for end > 0 && !utf8.RuneStart(text[end]) {
+			end--
+		}
+		return text[:end] + "…"
 	}
 	return text
 }
 
 func syncPreviewSensitiveField(recordID, field string) bool {
-	value := strings.ToLower(recordID + "." + field)
+	if strings.HasPrefix(recordID, syncdata.SecretPrefix) {
+		return true
+	}
+	if recordID == syncPreferencesRecordID && field == hotkeyStorageKey {
+		return false
+	}
+	value := strings.ToLower(field)
 	for _, marker := range []string{"secret", "token", "password", "passphrase", "credential", "private", "key"} {
 		if strings.Contains(value, marker) {
 			return true

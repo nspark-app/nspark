@@ -7,11 +7,13 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/syncflow"
+	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 )
 
@@ -199,6 +201,8 @@ func TestSyncPreviewHidesSecretRecordValues(test *testing.T) {
 	}{
 		{name: "secret value", recordID: "secret:github-token", field: "value", want: "已隐藏"},
 		{name: "credential field", recordID: "command:github", field: "credential", want: "已隐藏"},
+		{name: "hotkey", recordID: syncPreferencesRecordID, field: hotkeyStorageKey, want: `"wt.exe"`},
+		{name: "alias ID mentions key", recordID: "alias:keyboard", field: "alias", want: `"wt.exe"`},
 		{name: "ordinary command", recordID: "command:open-terminal", field: "action", want: `"wt.exe"`},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
@@ -209,6 +213,39 @@ func TestSyncPreviewHidesSecretRecordValues(test *testing.T) {
 				test.Fatalf("preview text = %q, want %q", got, testCase.want)
 			}
 		})
+	}
+}
+
+func TestSyncPreviewProjectionDropsSecretsBeforePublishing(test *testing.T) {
+	test.Parallel()
+	key := syncmerge.ConflictKey{RecordID: "secret:one", Field: "value"}
+	value := syncmerge.ValueState{Present: true, Value: []byte(`"private-test-value"`)}
+	got := NewSyncPreviewValue(key, value)
+	if !got.Present || got.Value != "" || syncPreviewValueText(key.RecordID, key.Field, got) != "已隐藏" {
+		test.Fatal("秘密值未在状态发布前移除")
+	}
+	if string(value.Value) != `"private-test-value"` {
+		test.Fatal("脱敏改变了原始冲突决议数据")
+	}
+	key.Record, key.Field = true, ""
+	for _, item := range []struct {
+		state syncmerge.ValueState
+		want  string
+	}{
+		{syncmerge.ValueState{}, "无"},
+		{syncmerge.ValueState{Present: true, Tombstone: true}, "已删除"},
+		{value, "存在"},
+	} {
+		result := NewSyncPreviewValue(key, item.state)
+		if result.Value != "" || syncPreviewValueText(key.RecordID, key.Field, result) != item.want {
+			test.Errorf("记录状态显示错误，期望 %q", item.want)
+		}
+	}
+	key = syncmerge.ConflictKey{RecordID: "command:one", Field: "action"}
+	value.Value = []byte(`"` + strings.Repeat("例", 300) + `"`)
+	text := syncPreviewValueText(key.RecordID, key.Field, NewSyncPreviewValue(key, value))
+	if !strings.HasSuffix(text, "…") || !utf8.ValidString(text) || len(text) > 512+len("…") {
+		test.Fatal("长文本截断破坏了中文字符或超出长度")
 	}
 }
 

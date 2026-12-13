@@ -1655,16 +1655,15 @@ func (job *syncPreviewJob) clearPassphrase() {
 func syncPreviewConflicts(preview syncflow.Preview) []settingsview.SyncPreviewConflict {
 	conflicts := make([]settingsview.SyncPreviewConflict, len(preview.Conflicts))
 	for index, conflict := range preview.Conflicts {
+		project := func(value syncmerge.ValueState) settingsview.SyncPreviewValue {
+			return settingsview.NewSyncPreviewValue(conflict.Key, value)
+		}
 		conflicts[index] = settingsview.SyncPreviewConflict{
 			RecordID: conflict.Key.RecordID, Field: conflict.Key.Field, Record: conflict.Key.Record,
-			Base: syncPreviewValue(conflict.Base), Local: syncPreviewValue(conflict.Local), Remote: syncPreviewValue(conflict.Remote),
+			Base: project(conflict.Base), Local: project(conflict.Local), Remote: project(conflict.Remote),
 		}
 	}
 	return conflicts
-}
-
-func syncPreviewValue(value syncmerge.ValueState) settingsview.SyncPreviewValue {
-	return settingsview.SyncPreviewValue{Present: value.Present, Tombstone: value.Tombstone, Value: string(value.Value)}
 }
 
 func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetState, error) {

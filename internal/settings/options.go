@@ -93,7 +93,7 @@ type TelemetryOptions struct {
 	ResetID func() error
 }
 
-// SyncPreviewValue 是冲突 diff 中一侧的脱离领域快照；Value 只含已校验的 JSON 文本。
+// SyncPreviewValue 是冲突 diff 中一侧的独立快照。敏感字段不携带原始值。
 type SyncPreviewValue struct {
 	Present   bool
 	Tombstone bool

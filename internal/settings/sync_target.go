@@ -334,6 +334,36 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		})
 		clear(secretBytes)
 	}
+	applyRecovery := func() {
+		current := stateFunc()
+		if options.ApplyRecovery == nil || !current.RecoveryRequired ||
+			current.RecoveryObserved != SyncRecoveryRemoteCandidate || current.Busy {
+			return
+		}
+		value := passphrase.GetUntracked()
+		passphrase.Set("")
+		if strings.TrimSpace(value) == "" {
+			failed.Set(true)
+			status.Set("请输入同步口令以恢复已提交配置")
+			return
+		}
+		failed.Set(false)
+		status.Set("正在将已提交配置恢复到本机…")
+		secretBytes := []byte(value)
+		options.ApplyRecovery(pageContext, secretBytes, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set(syncTargetError(err))
+				return
+			}
+			failed.Set(false)
+			status.Set("已提交配置已恢复到本机；恢复基线已确认")
+		})
+		clear(secretBytes)
+	}
 	cancelPreview := func() {
 		if options.CancelPreview != nil {
 			options.CancelPreview()
@@ -393,6 +423,24 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 								return "正在核对…"
 							}
 							return "核对恢复现场"
+						}}},
+					})
+				}
+				if options.ApplyRecovery != nil && current.RecoveryObserved == SyncRecoveryRemoteCandidate {
+					children = append(children, base.Button{
+						TestID: "app-settings-sync-recovery-apply", Label: "恢复已提交配置",
+						Disabled: func() bool {
+							current := stateFunc()
+							return current.Busy || !current.RecoveryRequired ||
+								current.RecoveryObserved != SyncRecoveryRemoteCandidate || strings.TrimSpace(passphrase.Get()) == ""
+						},
+						Style:   pluginSettingsSecondaryButtonStyle(colors),
+						OnPress: func(core.PressEvent) { applyRecovery() },
+						Children: []core.Node{core.Text{ContentFunc: func() string {
+							if stateFunc().Busy {
+								return "正在恢复…"
+							}
+							return "恢复已提交配置"
 						}}},
 					})
 				}
@@ -941,6 +989,8 @@ func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
 
 func syncTargetError(err error) string {
 	switch {
+	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
+		return "恢复现场已变化；未确认恢复基线，请重新核对现场"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
 		return "同步结果需要恢复核对；已停止新的同步操作"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

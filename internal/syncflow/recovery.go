@@ -10,7 +10,11 @@ import (
 	"github.com/nspark-dev/nspark/internal/syncremote"
 )
 
-var ErrNoRecovery = errors.New("syncflow: no pending recovery")
+var (
+	ErrNoRecovery = errors.New("syncflow: no pending recovery")
+	// ErrRecoveryStateChanged 表示恢复核对期间远端候选或本机恢复日志发生变化。
+	ErrRecoveryStateChanged = errors.New("syncflow: recovery state changed during inspection")
+)
 
 type RecoveryRemoteState uint8
 
@@ -140,7 +144,7 @@ func (client *Client) InspectRecovery(
 		return RecoveryReport{}, journalError(err)
 	}
 	if current.Revision != state.Revision {
-		return RecoveryReport{}, syncjournal.ErrConflict
+		return RecoveryReport{}, errors.Join(ErrRecoveryStateChanged, syncjournal.ErrConflict)
 	}
 	if err := ctx.Err(); err != nil {
 		return RecoveryReport{}, err

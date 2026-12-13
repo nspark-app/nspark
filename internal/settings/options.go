@@ -207,6 +207,8 @@ type SyncTargetOptions struct {
 	CommitPreview func(context.Context, []byte, []SyncPreviewChoice, func(error))
 	// InspectRecovery 只读取并核对待恢复现场，不应用配置或清理恢复日志。
 	InspectRecovery func(context.Context, []byte, func(SyncRecoveryObservation, error))
+	// ApplyRecovery 在用户明确确认后，将仍与已提交候选一致的远端配置恢复到本机。
+	ApplyRecovery func(context.Context, []byte, func(error))
 	// CancelPreview 取消进行中的预览或丢弃已生成计划，并释放本地编辑屏障。
 	CancelPreview func()
 }

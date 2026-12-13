@@ -584,3 +584,47 @@ func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
 		test.Fatal("read-only recovery inspection started a sync preview")
 	}
 }
+
+func TestSyncRecoveryApplyRequiresCandidateAndUsesTransientPassphrase(test *testing.T) {
+	t := test
+	stateValue := SyncTargetState{
+		Target:     syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"},
+		Configured: true, CredentialReady: true, RecoveryRequired: true,
+		RecoveryObserved: SyncRecoveryRemoteCandidate,
+	}
+	var state *core.Signal[SyncTargetState]
+	var received []byte
+	applications := 0
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		state = core.NewSignal(scope, stateValue)
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{
+				State: state.Get,
+				ApplyRecovery: func(_ context.Context, passphrase []byte, done func(error)) {
+					applications++
+					received = bytes.Clone(passphrase)
+					current := state.GetUntracked()
+					current.RecoveryRequired = false
+					state.Set(current)
+					done(nil)
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	surface.ScrollIntoView("id:app-settings-sync-passphrase")
+	surface.Type("id:app-settings-sync-passphrase", "sync-test-passphrase")
+	if surface.Find("id:app-settings-sync-recovery-apply").Props.Disabled {
+		t.Fatal("confirmed recovery candidate should be actionable")
+	}
+	surface.Press("id:app-settings-sync-recovery-apply")
+	defer clear(received)
+	if applications != 1 || string(received) != "sync-test-passphrase" ||
+		surface.Find("id:app-settings-sync-passphrase").Text != "" {
+		t.Fatal("recovery did not use and clear the transient passphrase")
+	}
+	if surface.Find("id:app-settings-sync-status").Text != "已提交配置已恢复到本机；恢复基线已确认" {
+		t.Fatal("successful recovery did not report completion")
+	}
+}

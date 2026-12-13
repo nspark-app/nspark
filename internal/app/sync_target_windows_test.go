@@ -6,6 +6,8 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -18,9 +20,12 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/githubaccount"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncdata"
+	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncjournal"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
@@ -582,6 +587,206 @@ func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
 	customID := customDataCredentialID(host.profile.ID())
 	if bytes.Equal(vault.values[customID], vault.values[host.profile.ID()]) || len(vault.values[customID]) != 32 {
 		test.Fatal("custom data key was not stored under an independent credential")
+	}
+}
+
+func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
+	t := test
+	var remoteMu sync.Mutex
+	var remoteData []byte
+	remoteVersion := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		remoteMu.Lock()
+		defer remoteMu.Unlock()
+		if request.URL.Path != "/sync.enc" {
+			http.NotFound(response, request)
+			return
+		}
+		switch request.Method {
+		case http.MethodGet:
+			if len(remoteData) == 0 {
+				response.WriteHeader(http.StatusNotFound)
+				return
+			}
+			response.Header().Set("ETag", `"sync-1"`)
+			_, _ = response.Write(remoteData)
+		case http.MethodPut:
+			if len(remoteData) == 0 && request.Header.Get("If-None-Match") != "*" ||
+				len(remoteData) > 0 && request.Header.Get("If-Match") != `"sync-1"` {
+				response.WriteHeader(http.StatusPreconditionFailed)
+				return
+			}
+			data, err := io.ReadAll(request.Body)
+			if err != nil {
+				http.Error(response, "read failed", http.StatusInternalServerError)
+				return
+			}
+			remoteData = data
+			remoteVersion++
+			response.Header().Set("ETag", `"sync-1"`)
+			response.WriteHeader(http.StatusCreated)
+		default:
+			response.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+
+	vault := &syncTestVault{}
+	passphrase := []byte("recovery-passphrase")
+	customData := syncdata.Records{Secrets: []syncdata.Secret{{ID: "api-token", Kind: "token", Value: "recovery-secret-value"}}}
+	var installer *installflow.Installer
+	preferencesApplied := make(chan map[string]string, 1)
+	app, host := startSyncTargetHost(test, vault, func(owner *core.Scope) {
+		if err := settingsview.BindLocalPreferences(owner); err != nil {
+			t.Fatal(err)
+		}
+		directory, err := syncprofile.EnsureDirectory(owner.Context(), owner.DataDir(), "sync")
+		if err != nil {
+			t.Fatal(err)
+		}
+		target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: server.URL + "/sync.enc"}
+		profile, err := syncprofile.Create(owner.Context(), directory, target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Set(profile.ID(), []byte("recovery-access-secret")); err != nil {
+			t.Fatal(err)
+		}
+		codec, err := settingsview.NewSyncConfigurationCodec()
+		if err != nil {
+			t.Fatal(err)
+		}
+		connection, err := profile.Connect(owner.Context(), syncprofile.ConnectOptions{
+			Enabled: true, Credentials: vault, Codec: codec, HTTPClient: server.Client(),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		applied, err := connection.ReadApplied(owner.Context(), passphrase)
+		if err != nil {
+			t.Fatal(err)
+		}
+		preferenceCodec, err := settingsview.NewSyncPreferencesCodec()
+		if err != nil {
+			t.Fatal(err)
+		}
+		preferences, err := preferenceCodec.Snapshot(map[string]string{"appearance": "dark"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		candidate, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, nil, &customData, nil, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := connection.Prepare(owner.Context(), passphrase, syncflow.RecordedRequest{
+			Enabled: true, Local: candidate, AppliedRevision: applied.JournalRevision,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := plan.Commit(owner.Context(), passphrase, nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := profile.Close(); err != nil {
+			t.Fatal(err)
+		}
+		key, err := syncdata.NewKey()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := vault.Set(customDataCredentialID(profile.ID()), key); err != nil {
+			clear(key)
+			t.Fatal(err)
+		}
+		store, err := syncdata.OpenStore(owner.Context(), directory, key)
+		clear(key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Replace(owner.Context(), "", customData); err != nil {
+			t.Fatal(err)
+		}
+		if err := store.Close(); err != nil {
+			t.Fatal(err)
+		}
+		installer = installflow.New(owner.Context(), owner.DataDir(), installflow.Options{
+			Policy: installflow.DefaultPolicy(), OpenStore: installflow.OpenLocalStore,
+		}, nil)
+		owner.Cleanup(func() { _ = installer.Close() })
+		if err := installer.Refresh(); err != nil {
+			t.Fatal(err)
+		}
+	})
+	defer clear(passphrase)
+	app.Post(func() {
+		host.installer = installer
+		host.httpClient = server.Client()
+		host.applyPreferences = func(_ context.Context, change settingsview.PreferenceChange, done func(error)) {
+			preferencesApplied <- cloneSyncValues(change.Values)
+			done(nil)
+		}
+	})
+	waitSyncTargetIdle(app, host)
+	app.WaitUntil(5*time.Second, func() bool {
+		state := installer.Snapshot()
+		return !state.Busy() && (state.Phase == installflow.Idle || state.Phase == installflow.Complete)
+	})
+	if state := syncHostState(app, host); !state.RecoveryRequired {
+		t.Fatal("pending remote commit was not detected")
+	}
+
+	inspected := make(chan error, 1)
+	app.Post(func() {
+		host.inspectRecovery(test.Context(), passphrase, func(_ settingsview.SyncRecoveryObservation, err error) {
+			inspected <- err
+		})
+	})
+	var inspectErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case inspectErr = <-inspected:
+			return true
+		default:
+			return false
+		}
+	})
+	if inspectErr != nil || syncHostState(app, host).RecoveryObserved != settingsview.SyncRecoveryRemoteCandidate {
+		t.Fatalf("recovery inspection = %v", inspectErr)
+	}
+
+	recovered := make(chan error, 1)
+	app.Post(func() { host.applyRecovery(test.Context(), passphrase, func(err error) { recovered <- err }) })
+	var recoveryErr error
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case recoveryErr = <-recovered:
+			return true
+		default:
+			return false
+		}
+	})
+	if recoveryErr != nil || syncHostState(app, host).RecoveryRequired {
+		t.Fatalf("recovery apply = %v", recoveryErr)
+	}
+	if values := <-preferencesApplied; values["appearance"] != "dark" {
+		t.Fatalf("recovered preferences = %v", values)
+	}
+	var stored syncdata.StoreState
+	app.Post(func() {
+		var err error
+		stored, err = host.customDataStore.Snapshot()
+		if err != nil {
+			t.Errorf("custom data snapshot: %v", err)
+		}
+	})
+	app.Settle()
+	if len(stored.Records.Secrets) != 1 || stored.Records.Secrets[0] != customData.Secrets[0] {
+		t.Fatal("recovery did not preserve the committed local secret")
+	}
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	if remoteVersion != 1 {
+		t.Fatalf("recovery unexpectedly rewrote remote data %d times", remoteVersion)
 	}
 }
 

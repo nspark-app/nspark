@@ -168,6 +168,9 @@ func TestRecoveryErrorsDoNotReturnPartialReports(test *testing.T) {
 			if !errors.Is(err, want) || !reflect.DeepEqual(report, syncflow.RecoveryReport{}) {
 				test.Fatalf("report = %+v, error = %v; want %v", report, err, want)
 			}
+			if name == "concurrent revision" && !errors.Is(err, syncflow.ErrRecoveryStateChanged) {
+				test.Fatal("concurrent recovery change was not identified")
+			}
 		})
 	}
 }

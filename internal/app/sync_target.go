@@ -810,7 +810,12 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	if applied.Baseline != nil {
 		baseline = applied.Baseline.Snapshot
 	}
-	local, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, records, &customData, baseline, checkpoint)
+	// 从未写入的 Store 不能为已有基线生成删除墓碑。首次同步仍可接收远端新增记录。
+	data := &customData
+	if customRevision == "" {
+		data = nil
+	}
+	local, err := settingsview.BuildSyncConfigurationSnapshotWithData(preferences, records, data, baseline, checkpoint)
 	var plan *syncprofile.Plan
 	if err == nil {
 		plan, err = connection.Prepare(ctx, passphrase, syncflow.RecordedRequest{
@@ -820,19 +825,6 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	var preview syncflow.Preview
 	if err == nil {
 		preview, err = plan.Preview()
-	}
-	if err == nil && customRevision == "" {
-		codec, codecErr := settingsview.NewSyncConfigurationCodec()
-		err = codecErr
-		if err == nil {
-			var hasCustomData bool
-			hasCustomData, err = codec.HasCustomData(preview.AutoMerged)
-			if err == nil && hasCustomData {
-				// 空 Store 只表示本机还没有完成过自定义数据初始化，不能
-				// 把新设备的首次同步解释成用户删除远端数据。
-				err = syncdata.ErrDataUnavailable
-			}
-		}
 	}
 	if err == nil {
 		job.mu.Lock()

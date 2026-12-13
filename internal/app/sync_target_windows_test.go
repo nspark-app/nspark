@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"errors"
 	"io"
 	"log/slog"
@@ -30,6 +31,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncjournal"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
+	"github.com/nspark-dev/nspark/internal/syncproto"
 )
 
 type syncTestGitHubClient struct {
@@ -796,6 +798,180 @@ func TestAliasIndexFollowsLocalEditsAndPluginSnapshots(test *testing.T) {
 	})
 	waitCustomDataIdle(app, host)
 	check("屏幕", "")
+}
+
+func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
+	ctx := test.Context()
+	codec, err := settingsview.NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	preferences, err := settingsview.NewSyncPreferencesCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	defaults, err := preferences.Snapshot(map[string]string{})
+	if err != nil {
+		test.Fatal(err)
+	}
+	want := syncdata.Records{
+		Aliases: []syncdata.Alias{{ID: "remote", Alias: "夜间模式", Target: appAppearanceID, Enabled: true}},
+		Secrets: []syncdata.Secret{{ID: "remote-credential", Kind: "token", Value: "remote-test-value"}},
+	}
+	snapshot, err := settingsview.BuildSyncConfigurationSnapshotWithData(defaults, nil, &want, nil, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	plain, err := codec.Encode(snapshot)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer clear(plain)
+	cipher, err := syncproto.NewCipher(codec.Version())
+	if err != nil {
+		test.Fatal(err)
+	}
+	passphrase := []byte("local-test-passphrase")
+	defer clear(passphrase)
+	remote, err := cipher.Seal(ctx, passphrase, syncproto.Plaintext{Generation: rand.Text(), Data: plain})
+	if err != nil {
+		test.Fatal(err)
+	}
+	var remoteMu sync.Mutex
+	var writes int
+	server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
+		remoteMu.Lock()
+		defer remoteMu.Unlock()
+		response.Header().Set("ETag", `"existing"`)
+		switch request.Method {
+		case http.MethodGet:
+			_, _ = response.Write(remote)
+		case http.MethodPut:
+			body, readErr := io.ReadAll(request.Body)
+			if readErr != nil || request.Header.Get("If-Match") != `"existing"` ||
+				bytes.Contains(body, []byte(want.Secrets[0].Value)) {
+				test.Error("提交未保留远端条件或泄露明文")
+				response.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			remote = body
+			writes++
+			response.WriteHeader(http.StatusNoContent)
+		default:
+			response.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	defer server.Close()
+	vault := &syncTestVault{}
+	var installer *installflow.Installer
+	app, host := startSyncTargetHost(test, vault, func(owner *core.Scope) {
+		if err := settingsview.BindLocalPreferences(owner); err != nil {
+			test.Fatal(err)
+		}
+		installer = installflow.New(owner.Context(), owner.DataDir(), installflow.Options{
+			Policy: installflow.DefaultPolicy(), OpenStore: installflow.OpenLocalStore,
+		}, nil)
+		owner.Cleanup(func() { _ = installer.Close() })
+		if err := installer.Refresh(); err != nil {
+			test.Fatal(err)
+		}
+	})
+	waitSyncTargetIdle(app, host)
+	app.WaitUntil(5*time.Second, func() bool { return !installer.Snapshot().Busy() })
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: server.URL + "/sync.enc"}
+	if err := saveSyncTarget(app, host, ctx, target, []byte("local-test-access")); err != nil {
+		test.Fatal(err)
+	}
+	var index func() *search.Index
+	app.Post(func() {
+		host.installer = installer
+		host.httpClient = server.Client()
+		host.applyPreferences = func(operation context.Context, change settingsview.PreferenceChange, done func(error)) {
+			update, updateErr := settingsview.BeginPreferenceUpdate(operation, host.owner, change)
+			if updateErr == nil {
+				_, updateErr = update.Commit(operation)
+			}
+			done(updateErr)
+		}
+		base := search.NewIndex(New(nil, noApplications, nil, nil, nil).settings)
+		index = host.indexWithAliases(func() *search.Index { return base })
+	})
+	perform := func(action func(func(error))) error {
+		test.Helper()
+		result := make(chan error, 1)
+		app.Post(func() { action(func(err error) { result <- err }) })
+		var operationErr error
+		app.WaitUntil(15*time.Second, func() bool {
+			select {
+			case operationErr = <-result:
+				return true
+			default:
+				return false
+			}
+		})
+		return operationErr
+	}
+	preview := func(done func(error)) { host.preview(ctx, passphrase, done) }
+	if err := perform(preview); err != nil {
+		test.Fatalf("新设备预览失败: %v", err)
+	}
+	remoteMu.Lock()
+	previewWrites := writes
+	remoteMu.Unlock()
+	if previewWrites != 0 || waitCustomDataIdle(app, host).View.Revision != "" {
+		test.Fatal("预览提前提交了数据")
+	}
+	if err := perform(func(done func(error)) { host.commitPreview(ctx, passphrase, nil, done) }); err != nil {
+		test.Fatalf("新设备提交失败: %v", err)
+	}
+	state := waitCustomDataIdle(app, host)
+	if !state.Ready || state.View.Revision == "" || len(state.View.Aliases) != 1 || len(state.View.Secrets) != 1 {
+		test.Fatal("未发布已确认的本机快照")
+	}
+	app.Post(func() {
+		if got := index().Match("夜间模式"); len(got) != 1 || got[0].ID != appAppearanceID {
+			test.Error("提交后搜索索引未更新")
+		}
+	})
+	app.Settle()
+	stored, err := host.customDataStore.Snapshot()
+	if err != nil || !syncdata.Equal(stored.Records, want) {
+		test.Fatal("远端记录未完整落盘")
+	}
+	if err := perform(preview); err != nil {
+		test.Fatalf("第二轮预览失败: %v", err)
+	}
+	if state := syncHostState(app, host); !state.PreviewReady || state.PreviewConflicts == nil || len(state.PreviewConflicts.Items) != 0 {
+		test.Fatal("第二轮预览未正确复用基线")
+	}
+	app.Post(host.cancelPreview)
+	app.Settle()
+
+	// 保留已认证的检查点，换用空目录模拟本机数据文件丢失。
+	key, err := syncdata.NewKey()
+	if err != nil {
+		test.Fatal(err)
+	}
+	empty, err := syncdata.OpenStore(ctx, test.TempDir(), key)
+	clear(key)
+	if err != nil {
+		test.Fatal(err)
+	}
+	app.Post(func() {
+		if err := host.customDataStore.Close(); err != nil {
+			test.Error(err)
+		}
+		host.customDataStore = empty
+		host.customDataRepo = syncdata.NewRepository(empty)
+	})
+	if err := perform(preview); !errors.Is(err, syncdata.ErrDataUnavailable) {
+		test.Fatalf("本机文件丢失时预览应失败，实际为 %v", err)
+	}
+	remoteMu.Lock()
+	defer remoteMu.Unlock()
+	if writes != 1 {
+		test.Fatalf("上传次数 = %d", writes)
+	}
 }
 
 func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {

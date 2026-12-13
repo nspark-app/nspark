@@ -282,7 +282,7 @@ func (codec *SyncConfigurationCodec) CustomData(snapshot syncmerge.Snapshot) (sy
 	return syncdata.List(configurationCustomData(snapshot))
 }
 
-// HasCustomData 只判断候选是否含有当前设置页尚未接入的自定义记录，不读取字段值。
+// HasCustomData 判断候选是否含有未删除的自定义记录。
 func (codec *SyncConfigurationCodec) HasCustomData(snapshot syncmerge.Snapshot) (bool, error) {
 	data, err := codec.Encode(snapshot)
 	clear(data)

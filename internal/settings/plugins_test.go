@@ -172,6 +172,71 @@ func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	}
 }
 
+func TestPluginPreviewUpdateRisk(test *testing.T) {
+	preview := install.Preview{
+		Manifest: manifest.Manifest{
+			ID: "dev.example.update", Name: "示例插件", Version: "2.0.0",
+			Capabilities:      []string{capability.Storage, capability.FilesystemWrite},
+			DataSchemaVersion: 2, DataMigrationEntry: "migrate",
+		},
+		Source:        catalog.Source{Kind: catalog.SourceThirdParty, Name: "community/example"},
+		SourceChanged: true,
+		Current: &catalog.Record{
+			Manifest: manifest.Manifest{ID: "dev.example.update", Version: "1.0.0", DataSchemaVersion: 1,
+				Capabilities: []string{capability.Storage}},
+			Source: catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"},
+		},
+	}
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionPlugins),
+			Plugins: InstallViewOptions{State: func() installflow.State {
+				return installflow.State{Phase: installflow.Previewing, Preview: &preview}
+			}},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	surface.Press("id:plugin-risk-open")
+	surface.WaitFor("id:plugin-risk-dialog", time.Second)
+	summary := surface.Find("id:plugin-risk-summary").Text
+	for _, want := range []string{"1.0.0 → 2.0.0", "来源已变更", "官方目录 · nspark-app/plugins", "第三方 · 未验证 · community/example",
+		"新增能力：写入文件", "保持禁用", "运行新版插件的迁移入口", "发布者身份未经验证"} {
+		if !strings.Contains(summary, want) {
+			test.Errorf("确认摘要缺少 %q：%s", want, summary)
+		}
+	}
+	if strings.Contains(summary, "默认启用") || strings.Contains(summary, "本地插件包") || strings.Contains(summary, "持久化存储") {
+		test.Fatalf("错误标注更新来源、状态或新增能力：%s", summary)
+	}
+}
+
+func TestPluginPreviewMigrationGate(test *testing.T) {
+	for _, scenario := range []struct {
+		name    string
+		schema  uint32
+		blocked bool
+		want    string
+	}{
+		{"数据版本倒退", 0, true, "低于当前版本"},
+		{"无需迁移", 1, false, "保持启用"},
+		{"缺少迁移入口", 2, true, "未声明可用的迁移入口"},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			preview := install.Preview{
+				Manifest: manifest.Manifest{Version: "2.0.0", DataSchemaVersion: scenario.schema},
+				Current:  &catalog.Record{Enabled: true, Manifest: manifest.Manifest{Version: "1.0.0", DataSchemaVersion: 1}},
+			}
+			app := nsgotest.Start(test, func(scope *core.Scope) core.Node {
+				return pluginPreviewBody(scope, InstallViewOptions{}, settingsColorsFor(false), preview, core.NewSignal(scope, false))
+			}, testDesktopEnvironment())
+			if app.Enabled("id:plugin-risk-open") == scenario.blocked ||
+				!strings.Contains(app.Find("id:plugin-preview-effect").Text, scenario.want) {
+				test.Fatalf("迁移预览与提交条件不符：%v", app.Texts())
+			}
+		})
+	}
+}
+
 // TestPluginPreviewSourceLabel 确认来源只显示安全标识，不暴露路径或 URL。
 func TestPluginPreviewSourceLabel(t *testing.T) {
 	cases := []struct {
@@ -360,6 +425,11 @@ func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
 	// 安装按钮只打开风险弹层，不提交。
 	surface.Press("id:plugin-risk-open")
 	surface.WaitFor("id:plugin-risk-dialog", time.Second)
+	summary := surface.Find("id:plugin-risk-summary")
+	if summary.Bounds().Size.Height == 0 || !strings.Contains(summary.Text, "本地文件 · example.nspp") ||
+		!strings.Contains(summary.Text, "默认启用") || !strings.Contains(summary.Text, "声明能力：clipboard.read") {
+		t.Fatalf("新装确认缺少来源、能力或启用说明：%s", summary.Text)
+	}
 	if confirmed != 0 {
 		t.Fatalf("打开风险弹层即确认了 %d 次", confirmed)
 	}
@@ -416,8 +486,9 @@ func TestPluginSettingsStatusText(t *testing.T) {
 		{name: "消息优先", state: installflow.State{Phase: installflow.Preparing, Message: "正在校验"}, want: "正在校验"},
 		{name: "准备阶段", state: installflow.State{Phase: installflow.Preparing}, want: "正在准备插件包…"},
 		{name: "恢复优先", state: installflow.State{Phase: installflow.Previewing, RecoveryRequired: true}, want: "安装状态需要恢复，已停止继续安装"},
-		{name: "空闲无记录", state: installflow.State{Phase: installflow.Idle}, want: "尚未安装本地插件"},
-		{name: "空闲有记录", state: installflow.State{Phase: installflow.Idle, Records: make([]catalog.Record, 2)}, want: "已安装 2 个本地插件"},
+		{name: "空闲无记录", state: installflow.State{Phase: installflow.Idle}, want: "尚未安装插件"},
+		{name: "空闲有记录", state: installflow.State{Phase: installflow.Idle, Records: make([]catalog.Record, 2)}, want: "已安装 2 个插件"},
+		{name: "预览", state: installflow.State{Phase: installflow.Previewing}, want: "请确认插件包信息"},
 	}
 
 	for _, tc := range cases {

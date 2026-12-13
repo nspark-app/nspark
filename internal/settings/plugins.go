@@ -15,6 +15,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
@@ -322,15 +323,15 @@ func pluginSettingsStatusText(state installflow.State) string {
 	case installflow.Unavailable:
 		return "本地插件安装不可用"
 	case installflow.Previewing:
-		return "请确认本地插件包信息"
+		return "请确认插件包信息"
 	case installflow.Closed:
 		return "安装会话已关闭"
 	case installflow.Idle:
 		// 空闲态也给出稳定状态，供列表页确认当前真实记录数量。
 		if len(state.Records) == 0 {
-			return "尚未安装本地插件"
+			return "尚未安装插件"
 		}
-		return "已安装 " + strconv.Itoa(len(state.Records)) + " 个本地插件"
+		return "已安装 " + strconv.Itoa(len(state.Records)) + " 个插件"
 	default:
 		return ""
 	}
@@ -903,11 +904,11 @@ func pluginSettingsRecoveryView(colors settingsTheme) core.Node {
 	}
 }
 
-// pluginPreviewBody 绘制本地插件预览、安装入口和风险确认弹层。
+// pluginPreviewBody 绘制插件预览、安装入口和风险确认弹层。
 func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors settingsTheme,
 	preview install.Preview, riskOpen *core.Signal[bool],
 ) core.Node {
-	sameVersion := pluginPreviewSameVersion(preview)
+	action, effect, blocked := pluginPreviewAction(preview)
 
 	children := []core.Node{
 		pluginPreviewHeader(colors, preview),
@@ -920,17 +921,17 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 			Style:   core.Style{Color: colors.subtle, FontSize: 12},
 		})
 	}
-	if sameVersion {
-		children = append(children, core.Text{
-			TestID:  "plugin-preview-same-version",
-			Content: "已安装相同版本，无法重复安装。",
-			Style:   core.Style{Color: colors.danger, FontSize: 12},
-		})
+	effectText := core.Text{
+		TestID: "plugin-preview-effect", Content: effect,
+		Style: core.Style{Color: colors.subtle, FontSize: 12},
 	}
-	children = append(children, core.Text{
-		Content: "新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件；声明能力在确认安装后默认授予，可在插件详情中撤销。",
-		Style:   core.Style{Color: colors.subtle, FontSize: 12},
-	})
+	if blocked {
+		effectText.Style.Color = colors.danger
+		if pluginPreviewSameVersion(preview) {
+			effectText.TestID = "plugin-preview-same-version"
+		}
+	}
+	children = append(children, effectText)
 
 	installStyle := pluginSettingsPrimaryButtonStyle(colors)
 	installStyle.FlexGrow = 1
@@ -950,19 +951,21 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 		base.Button{
 			TestID:   "plugin-risk-open",
 			Style:    installStyle,
-			Disabled: func() bool { return sameVersion },
+			Disabled: func() bool { return blocked },
 			OnPress: func(core.PressEvent) {
 				// 只打开风险确认，不在这里调用 Confirm。
 				riskOpen.Set(true)
 			},
-			Children: []core.Node{core.Text{Content: "安装"}},
+			Children: []core.Node{core.Text{Content: action}},
 		},
 	}
 	children = append(children, core.View{
 		Style:    core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12},
 		Children: actions,
 	})
-	children = append(children, pluginRiskDialog(colors, plugins, preview, riskOpen))
+	if !blocked {
+		children = append(children, pluginRiskDialog(colors, plugins, preview, action, effect, riskOpen))
+	}
 
 	return core.View{
 		TestID:    "plugin-preview",
@@ -1054,7 +1057,7 @@ func pluginPreviewIcon(colors settingsTheme, preview install.Preview) core.Node 
 	}
 }
 
-// pluginPreviewInfoCard 展示 ID、当前/待装版本、实际本地来源与声明能力。
+// pluginPreviewInfoCard 展示 ID、当前/待装版本、实际来源与声明能力。
 func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.Node {
 	currentVersion := "未安装"
 	if preview.Current != nil {
@@ -1078,7 +1081,7 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 	rows = append(rows,
 		pluginPreviewInfoRow(colors, "能力", pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"),
 		core.Text{
-			Content: "声明能力在确认安装后默认授予，可在插件详情中撤销。",
+			Content: "请核对声明的能力。可在插件详情中查看和撤销授权。",
 			Style:   core.Style{Color: colors.subtle, FontSize: 12},
 		},
 	)
@@ -1123,16 +1126,59 @@ func pluginPreviewInfoRow(colors settingsTheme, label, value, testID string) cor
 	}
 }
 
-// pluginRiskDialog 是覆盖右内容区的本地安装风险确认。
+// pluginPreviewAction 与提交阶段使用同一份迁移规则，预览本身不运行迁移入口。
+func pluginPreviewAction(preview install.Preview) (action, effect string, blocked bool) {
+	if preview.Current == nil {
+		return "安装", "安装后默认启用，可在启动器中搜索。", false
+	}
+	if pluginPreviewSameVersion(preview) {
+		return "更新", "已安装相同版本，无法重复安装。", true
+	}
+	plan, err := manifest.PlanMigration(preview.Current.Manifest, preview.Manifest)
+	if err == manifest.ErrMigrationDowngrade {
+		return "更新", "插件数据版本低于当前版本，无法更新。", true
+	}
+	if err != nil {
+		return "更新", installflow.MessageMigrationRequired, true
+	}
+	effect = "更新后保持启用。"
+	if !preview.Current.Enabled {
+		effect = "更新后保持禁用。"
+	}
+	if plan.Required {
+		effect += "确认后将关闭该插件的运行实例，并在数据副本上运行新版插件的迁移入口。"
+	}
+	return "更新", effect, false
+}
+
+// pluginRiskSummary 同时提供给弹层和辅助功能，来源只取宿主记录。
+func pluginRiskSummary(preview install.Preview, effect string) string {
+	source := "来源：" + pluginPreviewSourceLabel(preview.Source)
+	version := "版本：" + preview.Manifest.Version
+	permissions := "声明能力：" + pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities)
+	if current := preview.Current; current != nil {
+		version = "版本：" + current.Manifest.Version + " → " + preview.Manifest.Version
+		if preview.SourceChanged {
+			source = "来源已变更：" + pluginPreviewSourceLabel(current.Source) + " → " + pluginPreviewSourceLabel(preview.Source)
+		}
+		permissions = "未新增声明能力"
+		if added := pluginAddedCapabilities(current.Manifest.Capabilities, preview.Manifest.Capabilities); len(added) > 0 {
+			permissions = "新增能力：" + pluginPreviewCapabilitiesLabel(added)
+		}
+	}
+	return strings.Join([]string{version, source, permissions, effect,
+		"发布者身份未经验证。仅在信任该插件及其来源时继续。"}, "\n")
+}
+
+// pluginRiskDialog 是覆盖右内容区的安装风险确认。
 //
 // 不设置 OnConfirm：Return 不会默认安装。只有右侧真实确认按钮才关闭弹层
 // 并调用 Confirm；取消、遮罩和 Esc 只关闭本弹层，预览仍然保留。
 func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
-	preview install.Preview, riskOpen *core.Signal[bool],
+	preview install.Preview, action, effect string, riskOpen *core.Signal[bool],
 ) core.Node {
-	warning := "仅当你信任这个本地插件包时才继续。来源未认证：不能根据文件名或清单确认发布者身份。" +
-		"本次安装不会运行插件；确认后声明能力默认授予，可在插件详情中撤销；安装后默认启用并可在搜索中使用。"
-	title := "确认安装「" + pluginPreviewDisplayName(preview) + "」"
+	warning := pluginRiskSummary(preview, effect)
+	title := "确认" + action + "「" + pluginPreviewDisplayName(preview) + "」"
 
 	return base.Dialog{
 		Open: riskOpen.Get,
@@ -1144,7 +1190,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 		TestID:                   "plugin-risk-dialog",
 		BackdropTestID:           "plugin-risk-backdrop",
 		Role:                     core.RoleAlertDialog,
-		Label:                    "确认安装本地插件",
+		Label:                    title,
 		AccessibilityDescription: warning,
 		BackdropStyle:            core.Style{Background: core.RGBA(0x000000, 0.32)},
 		// 右侧内容从 200 points 处开始；左侧同宽占位让弹层在右侧视口居中。
@@ -1156,6 +1202,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 			Direction:    core.Column,
 			Width:        core.Pct(100),
 			MaxWidth:     core.Pt(pluginSettingsDialogWidth),
+			MaxHeight:    core.Pct(95),
 			Padding:      core.All(20),
 			Gap:          14,
 			Background:   colors.card,
@@ -1166,20 +1213,16 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 		PopupStyleFunc: colors.popupStyle,
 		Children: []core.Node{
 			core.Text{
-				Content: title,
-				Style:   core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold},
+				Content:  title,
+				MaxLines: 2,
+				Style:    core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold},
 			},
-			core.Text{
-				Content: "仅当你信任这个本地插件包时才继续。",
-				Style:   core.Style{Color: colors.subtle, FontSize: 13},
-			},
-			core.Text{
-				Content: "来源未认证：不能根据文件名、清单或图标确认发布者身份。",
-				Style:   core.Style{Color: colors.subtle, FontSize: 13},
-			},
-			core.Text{
-				Content: "本次安装不会运行插件；确认后声明能力默认授予，可在插件详情中撤销；安装后默认启用并可在搜索中使用。",
-				Style:   core.Style{Color: colors.subtle, FontSize: 13},
+			core.Scroll{
+				Style: core.Style{Width: core.Pct(100), MaxHeight: core.Pt(240), MinHeight: core.Pt(0), FlexShrink: core.Shrink(1)},
+				Children: []core.Node{core.Text{
+					TestID: "plugin-risk-summary", Content: warning,
+					Style: core.Style{Color: colors.subtle, FontSize: 13},
+				}},
 			},
 			core.View{
 				Style: core.Style{
@@ -1210,7 +1253,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 								plugins.Confirm()
 							}
 						},
-						Children: []core.Node{core.Text{Content: "已知风险，继续安装"}},
+						Children: []core.Node{core.Text{Content: "已知风险，继续" + action}},
 					},
 				},
 			},

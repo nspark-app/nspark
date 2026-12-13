@@ -7,8 +7,35 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"strconv"
+	"strings"
 	"testing"
 )
+
+func TestStoreLargeValidPayloadSurvivesReopen(test *testing.T) {
+	requireStorePlatform(test)
+	directory := test.TempDir()
+	key := testStoreKey(test)
+	store := openTestStore(test, directory, key)
+	var records Records
+	for index := range 10 {
+		records.Secrets = append(records.Secrets, Secret{
+			ID: "item-" + strconv.Itoa(index), Kind: "token", Value: strings.Repeat("a", maxSecretValueBytes),
+		})
+	}
+	committed, err := store.Replace(test.Context(), "", records)
+	if err != nil {
+		test.Fatalf("大载荷加密后保存失败: %v", err)
+	}
+	if err := store.Close(); err != nil {
+		test.Fatal(err)
+	}
+	reopened := openTestStore(test, directory, key)
+	state, err := reopened.Snapshot()
+	if err != nil || state.Revision != committed.Revision || !Equal(state.Records, records) {
+		test.Fatal("重新打开后未能还原完整载荷")
+	}
+}
 
 func TestStoreLifecycleSurvivesReopen(t *testing.T) {
 	requireStorePlatform(t)

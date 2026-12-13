@@ -28,8 +28,13 @@ const (
 	storeVersion    = 1
 	storeKeyBytes   = 32
 	storeNonceBytes = 12
-	maxStoreFile    = syncpayload.MaxBytes + (16 << 10)
+	storeTagBytes   = 16
 )
+
+// 文件包含 GCM 认证标签、Base64 密文和 JSON 元数据，明文仍受同步载荷上限约束。
+func maxStoreFileBytes() int {
+	return base64.StdEncoding.EncodedLen(syncpayload.MaxBytes+storeTagBytes) + (16 << 10)
+}
 
 var (
 	ErrStore          = errors.New("syncdata: store unavailable")
@@ -247,7 +252,7 @@ var resolveStoreEnvelopeSchema = sync.OnceValues(func() (*jsonschema.Resolved, e
 			"version":    {Const: jsonschema.Ptr(any(float64(storeVersion)))},
 			"revision":   {Type: "string", MinLength: jsonschema.Ptr(26), MaxLength: jsonschema.Ptr(64), Pattern: `^[A-Z2-7]+$`},
 			"nonce":      {Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(base64.StdEncoding.EncodedLen(storeNonceBytes))},
-			"ciphertext": {Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(base64.StdEncoding.EncodedLen(syncpayload.MaxBytes + 16))},
+			"ciphertext": {Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(base64.StdEncoding.EncodedLen(syncpayload.MaxBytes + storeTagBytes))},
 		},
 		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
 	}).Resolve(nil)
@@ -265,7 +270,7 @@ func (store *Store) read(ctx context.Context) (StoreState, error) {
 	if errors.Is(err, fs.ErrNotExist) {
 		return StoreState{Records: Records{}}, ctx.Err()
 	}
-	if err != nil || unsafeStoreInfo(info) || !info.Mode().IsRegular() || info.Size() > maxStoreFile {
+	if err != nil || unsafeStoreInfo(info) || !info.Mode().IsRegular() || info.Size() > int64(maxStoreFileBytes()) {
 		return StoreState{}, ErrStore
 	}
 	file, err := store.root.Open(storeFilename)
@@ -277,8 +282,8 @@ func (store *Store) read(ctx context.Context) (StoreState, error) {
 	if err != nil || !os.SameFile(info, openedInfo) {
 		return StoreState{}, ErrStore
 	}
-	data, err := io.ReadAll(io.LimitReader(file, maxStoreFile+1))
-	if err != nil || len(data) == 0 || len(data) > maxStoreFile {
+	data, err := io.ReadAll(io.LimitReader(file, int64(maxStoreFileBytes())+1))
+	if err != nil || len(data) == 0 || len(data) > maxStoreFileBytes() {
 		return StoreState{}, ErrStore
 	}
 	var raw any
@@ -298,7 +303,7 @@ func (store *Store) read(ctx context.Context) (StoreState, error) {
 		return StoreState{}, ErrStoreFormat
 	}
 	ciphertext, err := base64.StdEncoding.Strict().DecodeString(envelope.Ciphertext)
-	if err != nil || len(ciphertext) < 16 || len(ciphertext) > syncpayload.MaxBytes+16 {
+	if err != nil || len(ciphertext) < storeTagBytes || len(ciphertext) > syncpayload.MaxBytes+storeTagBytes {
 		return StoreState{}, ErrStoreFormat
 	}
 	block, err := aes.NewCipher(store.key)
@@ -351,7 +356,7 @@ func (store *Store) encode(state StoreState) ([]byte, error) {
 		Nonce: base64.StdEncoding.EncodeToString(nonce)}
 	envelope.Ciphertext = base64.StdEncoding.EncodeToString(aead.Seal(nil, nonce, plain, store.aad(envelope)))
 	data, err := json.Marshal(envelope)
-	if err != nil || len(data) > maxStoreFile {
+	if err != nil || len(data) > maxStoreFileBytes() {
 		return nil, ErrStoreFormat
 	}
 	return data, nil

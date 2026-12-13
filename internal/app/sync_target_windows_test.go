@@ -30,6 +30,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncjournal"
+	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 	"github.com/nspark-dev/nspark/internal/syncproto"
 )
@@ -798,6 +799,65 @@ func TestAliasIndexFollowsLocalEditsAndPluginSnapshots(test *testing.T) {
 	})
 	waitCustomDataIdle(app, host)
 	check("屏幕", "")
+}
+
+func TestSyncPreviewExpiryReleasesEditingAndRejectsCommit(test *testing.T) {
+	app, host := startSyncTargetHost(test, &syncTestVault{}, func(owner *core.Scope) {
+		if err := settingsview.BindLocalPreferences(owner); err != nil {
+			test.Fatal(err)
+		}
+	})
+	waitSyncTargetIdle(app, host)
+	for _, commitImmediately := range []bool{false, true} {
+		app.Post(func() {
+			lifetime, cancel := context.WithCancel(host.ctx)
+			guard, err := settingsview.BeginPreferenceGuard(lifetime, host.owner)
+			if err != nil {
+				cancel()
+				test.Error(err)
+				return
+			}
+			preparation, stop := context.WithTimeout(lifetime, syncPreviewTimeout)
+			job := &syncPreviewJob{ctx: lifetime, cancel: cancel, guard: guard, operation: preparation, operationCancel: stop}
+			host.previewJob = job
+			host.busy = true
+			host.applyPreferences = func(context.Context, settingsview.PreferenceChange, func(error)) {
+				test.Error("过期预览仍应用了偏好")
+			}
+			host.finishPreview(job, nil, syncflow.Preview{Generation: "expired", Conflicts: []syncmerge.Conflict{{}}})
+		})
+		app.WaitUntil(5*time.Second, func() bool { return syncHostState(app, host).PreviewReady })
+		app.Post(func() {
+			job := host.previewJob
+			initial := job.operation
+			host.setPreviewChoice(0, settingsview.SyncPreviewChoiceLocal)
+			if initial.Err() == nil || job.operation.Err() != nil || job.ctx.Err() != nil {
+				test.Error("冲突选择未更新独立闲置期限")
+			}
+			if _, err := settingsview.ReadPreferenceState(host.owner); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+				test.Error("预览期间偏好编辑未锁定")
+			}
+			job.operationCancel()
+			if commitImmediately {
+				host.commitPreview(test.Context(), nil, nil, func(err error) {
+					if !errors.Is(err, context.Canceled) {
+						test.Errorf("旧预览提交返回 %v", err)
+					}
+				})
+			}
+		})
+		app.WaitUntil(5*time.Second, func() bool { return !syncHostState(app, host).PreviewReady })
+		app.Post(func() {
+			state := host.state.GetUntracked()
+			if host.previewJob != nil || state.PreviewConflicts != nil || state.PreviewGeneration != "" || state.Problem == "" {
+				test.Error("过期预览未清理或没有失效提示")
+			}
+			if _, err := settingsview.ReadPreferenceState(host.owner); err != nil {
+				test.Errorf("偏好编辑未恢复: %v", err)
+			}
+		})
+		app.Settle()
+	}
 }
 
 func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {

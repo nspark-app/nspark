@@ -655,6 +655,7 @@ type syncPreviewJob struct {
 	running              sync.WaitGroup
 	operationCancel      context.CancelFunc
 	operation            context.Context
+	stopExpiry           func() bool
 }
 
 type syncRecoveryCandidate struct {
@@ -690,8 +691,12 @@ func (host *syncTargetHost) preview(ctx context.Context, passphrase []byte, done
 		host.releasePreviewResources(oldJob)
 		host.previewJob = nil
 	}
-	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
-	job := &syncPreviewJob{ctx: operation, cancel: cancel, passphrase: bytes.Clone(passphrase), done: done}
+	lifetime, cancel := context.WithCancel(ctx)
+	operation, stopPreparation := context.WithTimeout(lifetime, syncPreviewTimeout)
+	job := &syncPreviewJob{
+		ctx: lifetime, cancel: cancel, passphrase: bytes.Clone(passphrase), done: done,
+		operation: operation, operationCancel: stopPreparation,
+	}
 	host.previewJob = job
 	host.busy = true
 	state.Busy, state.PreviewBusy, state.PreviewReady = true, true, false
@@ -708,7 +713,7 @@ func (host *syncTargetHost) preview(ctx context.Context, passphrase []byte, done
 
 func (host *syncTargetHost) previewReadRemote(job *syncPreviewJob) {
 	job.mu.Lock()
-	ctx, passphrase := job.ctx, job.passphrase
+	ctx, passphrase := job.operation, job.passphrase
 	job.mu.Unlock()
 	codec, err := settingsview.NewSyncConfigurationCodec()
 	if err == nil {
@@ -746,8 +751,12 @@ func (host *syncTargetHost) previewReadRemote(job *syncPreviewJob) {
 }
 
 func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
-	if host.closed || host.previewJob != job || job.ctx.Err() != nil {
+	if host.closed || host.previewJob != job {
 		host.finishPreview(job, context.Canceled)
+		return
+	}
+	if err := job.operation.Err(); err != nil {
+		host.finishPreview(job, err)
 		return
 	}
 	guard, err := settingsview.BeginPreferenceGuard(job.ctx, host.owner)
@@ -789,8 +798,8 @@ func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
 		host.finishPreview(job, err)
 		return
 	}
-	if job.ctx.Err() != nil {
-		host.finishPreview(job, job.ctx.Err())
+	if err := job.operation.Err(); err != nil {
+		host.finishPreview(job, err)
 		return
 	}
 	job.running.Add(1)
@@ -802,7 +811,7 @@ func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
 
 func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	job.mu.Lock()
-	ctx, passphrase := job.ctx, job.passphrase
+	ctx, passphrase := job.operation, job.passphrase
 	connection, applied, checkpoint := job.connection, job.applied, job.checkpoint
 	preferences, customData, customRevision, records := job.preferences, job.customData, job.customRevision, job.records
 	job.mu.Unlock()
@@ -836,10 +845,34 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	}
 	job.clearPassphrase()
 	if err == nil {
-		host.owner.Post(func() { host.finishPreview(job, nil, preview) })
+		host.finishPreview(job, nil, preview)
 	} else {
 		host.finishPreview(job, err)
 	}
+}
+
+// 每次选择都重新计算闲置期限。图线程核对操作身份，避免迟到的取消清理新预览或提交。
+func (host *syncTargetHost) awaitPreviewChoice(job *syncPreviewJob) {
+	if job.stopExpiry != nil {
+		job.stopExpiry()
+	}
+	job.operationCancel()
+	idle, cancel := context.WithTimeout(job.ctx, syncPreviewTimeout)
+	job.operation, job.operationCancel = idle, cancel
+	job.stopExpiry = context.AfterFunc(idle, func() {
+		host.owner.Post(func() {
+			if !host.closed && host.previewJob == job && !host.busy && job.operation == idle {
+				host.expirePreview()
+			}
+		})
+	})
+}
+
+func (host *syncTargetHost) expirePreview() {
+	host.cancelPreview()
+	state := host.state.GetUntracked()
+	state.Problem = "同步预览已失效，已恢复本机编辑。请重新生成预览。"
+	host.state.Set(state)
 }
 
 func (host *syncTargetHost) cancelPreview() {
@@ -875,6 +908,11 @@ func (host *syncTargetHost) setPreviewChoice(index int, choice settingsview.Sync
 	if !state.PreviewReady || state.PreviewConflicts == nil || index < 0 || index >= len(state.PreviewConflicts.Items) {
 		return
 	}
+	if host.previewJob.operation.Err() != nil {
+		host.expirePreview()
+		return
+	}
+	host.awaitPreviewChoice(host.previewJob)
 	items := make([]settingsview.SyncPreviewConflict, len(state.PreviewConflicts.Items))
 	copy(items, state.PreviewConflicts.Items)
 	items[index].Choice = choice
@@ -903,6 +941,11 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 		return
 	}
 	job := host.previewJob
+	if err := job.operation.Err(); err != nil {
+		host.expirePreview()
+		done(err)
+		return
+	}
 	codec, err := settingsview.NewSyncConfigurationCodec()
 	if err != nil {
 		done(err)
@@ -928,10 +971,17 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 		}
 		previewChoices[syncmerge.ConflictKey{RecordID: conflict.RecordID, Field: conflict.Field, Record: conflict.Record}] = resolution
 	}
+	job.stopExpiry()
+	job.stopExpiry = nil
+	job.operationCancel()
 	value := bytes.Clone(passphrase)
 	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
+	stop := context.AfterFunc(job.ctx, cancel)
 	job.mu.Lock()
-	job.operationCancel = cancel
+	job.operationCancel = func() {
+		stop()
+		cancel()
+	}
 	job.operation = operation
 	job.mu.Unlock()
 	host.busy = true
@@ -1571,7 +1621,8 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 			host.releasePreviewResources(job)
 			return
 		}
-		if err == nil && len(previews) > 0 && job.ctx.Err() == nil {
+		if err == nil && len(previews) > 0 && job.operation.Err() == nil {
+			host.awaitPreviewChoice(job)
 			current := host.state.GetUntracked()
 			current.Busy, current.PreviewBusy, current.PreviewReady = false, false, true
 			current.PreviewConflicts = &settingsview.SyncPreviewConflicts{Items: syncPreviewConflicts(previews[0])}
@@ -1584,7 +1635,7 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 			return
 		}
 		if err == nil {
-			err = job.ctx.Err()
+			err = job.operation.Err()
 		}
 		host.releasePreviewResources(job)
 		host.previewJob = nil
@@ -1606,6 +1657,10 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 func (host *syncTargetHost) releasePreviewResources(job *syncPreviewJob) {
 	if job == nil {
 		return
+	}
+	if job.stopExpiry != nil {
+		job.stopExpiry()
+		job.stopExpiry = nil
 	}
 	job.cancel()
 	job.mu.Lock()

@@ -304,7 +304,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return
 			}
 			failed.Set(false)
-			status.Set("同步预览已生成；尚未应用本地配置或写入远端")
+			status.Set("")
 		})
 		clear(secretBytes)
 	}
@@ -471,7 +471,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
 						Masked: true, MaxLength: 1024, Value: passphrase.Get, OnChange: passphrase.Set,
 						Disabled: func() bool { return stateFunc().PreviewBusy || stateFunc().Unavailable || !stateFunc().Configured }, Style: inputStyle},
-					core.Text{Content: "预览只读取远端；恢复核对只检查现场，不应用配置或清理恢复记录。",
+					core.Text{Content: "预览和恢复核对只读取数据。预览闲置 30 秒后失效，选择冲突项会重新计时。",
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
 			}},

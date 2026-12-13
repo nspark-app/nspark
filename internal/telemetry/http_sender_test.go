@@ -17,6 +17,40 @@ func (fn roundTripFunc) RoundTrip(request *http.Request) (*http.Response, error)
 	return fn(request)
 }
 
+func windowsReport() Report {
+	return Report{
+		InstallID: "ins_ABCDEFGHIJKLMNOPQRSTUVWXYZ", OS: "windows", OSVersion: "11", Architecture: "amd64",
+		Type: EventUse, PluginID: "dev.example.tool", PluginVersion: "1.2.3", OccurredAt: time.Now(),
+	}
+}
+
+func TestHTTPSenderRejectsInvalidFieldsBeforeTransport(test *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		test.Fatal("无效字段不应到达传输层")
+		return nil, nil
+	})}
+	sender, err := NewHTTPSender("https://telemetry.example/v1/events", "test-token", client)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, change := range []func(*Report){
+		func(report *Report) { report.InstallID = "invalid" },
+		func(report *Report) { report.OS = "Windows 11" },
+		func(report *Report) { report.OSVersion = "11.0.26000" },
+		func(report *Report) { report.Architecture = report.InstallID },
+		func(report *Report) { report.Type = "diagnostic" },
+		func(report *Report) { report.PluginID = "dev.example tool" },
+		func(report *Report) { report.PluginVersion = "1.0" },
+		func(report *Report) { report.PluginVersion = "1.0.0+" + strings.Repeat("a", 59) },
+	} {
+		report := windowsReport()
+		change(&report)
+		if err := sender.Send(test.Context(), report); err != ErrInvalidEvent {
+			test.Fatal("无效报告应只返回固定错误")
+		}
+	}
+}
+
 func TestHTTPSenderAcceptsEmptyResponseBody(test *testing.T) {
 	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
 		return &http.Response{StatusCode: http.StatusNoContent, Header: make(http.Header)}, nil
@@ -25,7 +59,10 @@ func TestHTTPSenderAcceptsEmptyResponseBody(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if err := sender.Send(test.Context(), Report{}); err != nil {
+	report := windowsReport()
+	report.OSVersion = "unknown"
+	report.PluginVersion = "0.1.0-rc.1+build.5"
+	if err := sender.Send(test.Context(), report); err != nil {
 		test.Fatalf("Send() with empty response body = %v", err)
 	}
 }
@@ -57,10 +94,7 @@ func TestHTTPSenderSendsOnlyWorkerFields(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	err = sender.Send(test.Context(), Report{
-		InstallID: "ins_ABCDEFGHIJKLMNOPQRSTUVWXYZ", OS: "windows", OSVersion: "11", Architecture: "amd64",
-		Type: EventUse, PluginID: "dev.example.tool", PluginVersion: "1.2.3", OccurredAt: time.Now(),
-	})
+	err = sender.Send(test.Context(), windowsReport())
 	if err != nil {
 		test.Fatal(err)
 	}
@@ -105,7 +139,7 @@ func TestHTTPSenderPropagatesCancellationAndRejectsStatus(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
-	if err := sender.Send(test.Context(), Report{}); !errors.Is(err, ErrSenderResponse) {
+	if err := sender.Send(test.Context(), windowsReport()); !errors.Is(err, ErrSenderResponse) {
 		test.Fatalf("rejected Send() = %v", err)
 	}
 }

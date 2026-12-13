@@ -9,7 +9,10 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/google/jsonschema-go/jsonschema"
 )
 
 const (
@@ -35,15 +38,30 @@ type HTTPSender struct {
 	client   *http.Client
 }
 
-type senderPayload struct {
-	InstallID     string    `json:"install_id"`
-	OS            string    `json:"os"`
-	OSVersion     string    `json:"os_version"`
-	Architecture  string    `json:"architecture"`
-	Type          EventType `json:"type"`
-	PluginID      string    `json:"plugin_id"`
-	PluginVersion string    `json:"plugin_version"`
-}
+// 校验最终发送的字段，禁止把本地诊断、系统构建号或任意文本当作聚合维度。
+var resolveReportSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
+	return (&jsonschema.Schema{
+		Type:                 "object",
+		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+		Required:             []string{"install_id", "os", "os_version", "architecture", "type", "plugin_id", "plugin_version"},
+		Properties: map[string]*jsonschema.Schema{
+			"install_id":   {Type: "string", Pattern: `^ins_[A-Z2-7]{26}$`},
+			"os":           {Type: "string", Enum: []any{"windows"}},
+			"os_version":   {Type: "string", Pattern: `^([1-9][0-9]{0,2}|unknown)$`},
+			"architecture": {Type: "string", Enum: []any{"amd64", "arm64", "386", "arm"}},
+			"type":         {Type: "string", Enum: []any{string(EventInstall), string(EventUpdate), string(EventUse)}},
+			"plugin_id": {
+				Type: "string", MaxLength: jsonschema.Ptr(maxPluginIDRunes),
+				Pattern: `^[a-z]([a-z0-9_-]*[a-z0-9_])?(\.[a-z]([a-z0-9_-]*[a-z0-9_])?)+$`,
+			},
+			"plugin_version": {
+				Type: "string", MaxLength: jsonschema.Ptr(maxPluginVerRunes),
+				Pattern: `^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)` +
+					`(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?(\+[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$`,
+			},
+		},
+	}).Resolve(nil)
+})
 
 // NewHTTPSender 创建生产环境的 HTTPS 统计适配器。
 func NewHTTPSender(endpoint, token string, client *http.Client) (*HTTPSender, error) {
@@ -76,11 +94,19 @@ func (sender *HTTPSender) Send(ctx context.Context, report Report) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	payload, err := json.Marshal(senderPayload{
-		InstallID: report.InstallID, OS: report.OS, OSVersion: report.OSVersion,
-		Architecture: report.Architecture, Type: report.Type,
-		PluginID: report.PluginID, PluginVersion: report.PluginVersion,
-	})
+	if report.OSVersion == "" {
+		report.OSVersion = "unknown"
+	}
+	fields := map[string]any{
+		"install_id": report.InstallID, "os": report.OS, "os_version": report.OSVersion,
+		"architecture": report.Architecture, "type": string(report.Type),
+		"plugin_id": report.PluginID, "plugin_version": report.PluginVersion,
+	}
+	schema, err := resolveReportSchema()
+	if err != nil || schema.Validate(fields) != nil {
+		return ErrInvalidEvent
+	}
+	payload, err := json.Marshal(fields)
 	if err != nil {
 		return err
 	}

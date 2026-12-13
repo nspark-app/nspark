@@ -395,6 +395,19 @@ Windows 原生集成用例只创建事先确认不存在的随机测试条目，
 
 Windows 原生应用测试已使用隔离的假凭据存储验证新增 WebDAV 目标、取消新增、切回原目标、目标启用状态和清空输入。存储层测试覆盖切换至 GitHub 目标、重启重开、锁冲突、待恢复目标保护和选择记录损坏。当前用户主动发起手动同步；同步开关已持久化接入，但不启动后台调度。自定义指令执行、插件自动安装/卸载策略、恢复现场的自动回滚、口令轮换、后台同步调度，以及真实 WebDAV/GitHub 账户和强杀/断电验收仍待完成。
 
+## Windows 内存采样
+
+在 PowerShell 7.2+ 中用 `scripts/Measure-NSparkMemory.ps1` 采集已启动的宿主及其直接子进程。冷启动空闲使用 `cold-idle`，代表性插件稳定运行时使用 `plugin`。按同一机器和构建分别重复采样，每轮在 `Conditions` 中记录硬件、电源、显示器和缩放、初始化与静置步骤、插件组合及轮次。下面假设 `$hostProcessId`、`$build` 和 `$conditions` 已填写为本轮核对过的宿主 PID、构建提交和模式、测试条件。
+
+```powershell
+./scripts/Measure-NSparkMemory.ps1 -HostProcessId $hostProcessId -Scenario cold-idle -Build $build -Conditions $conditions -Samples 60 -IntervalMs 1000 -WarmupSamples 10
+Invoke-Pester -Script ./scripts/Measure-NSparkMemory.Tests.ps1
+```
+
+脚本按 Windows `Win32_Process.PrivatePageCount` 记录字节数。通过 `-HostChildId` 登记宿主自有子进程 PID 数组，通过 `-PluginHelper @{$helperPid = $pluginId}` 登记待单列的辅助程序。只登记首个样本时已运行且归属已核实的进程。后续以 PID、创建时间和映像路径匹配，未知进程单列为 `Unknown`。JSON 包含时间序列、全程和去掉预热样本后的最小值、最近秩 P50/P95 及峰值。`AccountedHostBytes` 只汇总宿主和已登记的自有子进程。原始文件含本机路径，应在本地保存，分享前脱敏。
+
+`AllDirectChildrenIdentified` 为假时存在归属未核实的进程。脚本不自动识别重挂接进程、孙进程和两次采样间退出的短任务。两个场景的目标均为 100 MB Private Bytes，示例采样参数仅供开发测量，正式验收仍需核对进程登记并确定基准机、工况、采样参数和判定方法。
+
 ## 测试
 
 ```powershell

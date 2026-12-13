@@ -14,6 +14,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/platform/windows"
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/telemetry"
 )
 
 func main() {
@@ -35,6 +36,7 @@ func main() {
 	)
 	a.EnablePreferencePersistence()
 	a.EnableSyncTargetSettings()
+	configureTelemetry(a)
 	if clientID := os.Getenv("NSPARK_GITHUB_OAUTH_CLIENT_ID"); clientID != "" {
 		client, err := githubaccount.New(githubaccount.Config{ClientID: clientID})
 		if err != nil {
@@ -48,4 +50,18 @@ func main() {
 	if err := a.Run(ctx); err != nil && !errors.Is(err, context.Canceled) {
 		slog.Error("NSpark 停止运行", "error", err)
 	}
+}
+
+func configureTelemetry(application *app.Application) {
+	endpoint := os.Getenv("NSPARK_TELEMETRY_ENDPOINT")
+	if endpoint == "" {
+		return
+	}
+	token := os.Getenv("NSPARK_TELEMETRY_INGEST_TOKEN")
+	sender, err := telemetry.NewHTTPSender(endpoint, token, nil)
+	if err != nil {
+		slog.Error("匿名统计端点配置不可用；统计保持离线")
+		return
+	}
+	application.SetTelemetrySender(sender)
 }

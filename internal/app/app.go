@@ -69,6 +69,7 @@ type Application struct {
 	syncTargets     bool
 	syncCredentials credentialVault
 	githubClient    *githubaccount.Client
+	telemetrySender telemetry.Sender
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
@@ -115,6 +116,11 @@ func (a *Application) EnableSyncTargetSettings() {
 // EnableGitHubAccount 启用 GitHub Device Flow；client 不持有用户令牌。
 func (a *Application) EnableGitHubAccount(client *githubaccount.Client) {
 	a.githubClient = client
+}
+
+// SetTelemetrySender 注入可选的匿名统计传输适配器；未注入时统计事件不联网。
+func (a *Application) SetTelemetrySender(sender telemetry.Sender) {
+	a.telemetrySender = sender
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -199,7 +205,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host := &launcherHost{
 		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
 	}
-	telemetryManager, telemetryErr := telemetry.New(ctx, cx.Storage(), nil, telemetry.Options{
+	telemetryManager, telemetryErr := telemetry.New(ctx, cx.Storage(), a.telemetrySender, telemetry.Options{
 		Disabled: !settingsview.ReadSavedTelemetry(cx),
 	})
 	if telemetryErr != nil {

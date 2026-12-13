@@ -38,6 +38,8 @@ const (
 	SectionGeneral = "general"
 	// SectionSync 标识同步目标设置分组。
 	SectionSync = "sync"
+	// SectionCustomData 标识自定义指令、别名和秘密管理分组。
+	SectionCustomData = "custom-data"
 	// SectionAppearance 标识外观设置分组。
 	SectionAppearance = "appearance"
 	// SectionPlugins 标识已安装插件分组。
@@ -496,6 +498,10 @@ func settingsView(view, cx, window *core.Scope, settings Options,
 		content = core.Func(func(scope *core.Scope) core.Node {
 			return syncTargetPage(scope, settings.SyncTarget, colors)
 		})
+	case SectionCustomData:
+		content = core.Func(func(scope *core.Scope) core.Node {
+			return customDataPage(scope, settings.CustomData, colors)
+		})
 	case SectionPlugins:
 		content = core.Func(func(page *core.Scope) core.Node {
 			colors.view = page
@@ -560,6 +566,9 @@ func settingsSidebar(colors settingsTheme, section *core.Signal[string], setting
 			settingsNavButton(colors, section, settings, SectionGeneral, "通用设置", "app-settings-nav-general"),
 			core.Show{When: func() bool { return settings.SyncTarget.State != nil }, Then: func(*core.Scope) core.Node {
 				return settingsNavButton(colors, section, settings, SectionSync, "同步", "app-settings-nav-sync")
+			}},
+			core.Show{When: func() bool { return settings.CustomData.State != nil }, Then: func(*core.Scope) core.Node {
+				return settingsNavButton(colors, section, settings, SectionCustomData, "自定义数据", "app-settings-nav-custom-data")
 			}},
 			settingsNavButton(colors, section, settings, SectionAppearance, "外观", "app-settings-nav-appearance"),
 			settingsNavButton(colors, section, settings, SectionPlugins, "已安装插件", "app-settings-nav-plugins"),
@@ -637,6 +646,8 @@ func settingsNavigationIcon(section string) *core.SVG {
 		return lucide.ShoppingBag()
 	case SectionAbout:
 		return lucide.Info()
+	case SectionCustomData:
+		return lucide.Settings()
 	case SectionAppearance:
 		return lucide.Palette()
 	default:

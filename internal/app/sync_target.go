@@ -147,16 +147,20 @@ func (host *syncTargetHost) customDataOptions() settingsview.CustomDataOptions {
 			}, done)
 		},
 		CreateSecret: func(ctx context.Context, revision string, secret syncdata.Secret, done func(error)) {
+			record := secret
+			secret.Value = ""
 			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
-				_, err := repository.CreateSecret(operation, revision, secret)
+				_, err := repository.CreateSecret(operation, revision, record)
 				return err
-			}, done)
+			}, done, func() { record.Value = "" })
 		},
 		UpdateSecret: func(ctx context.Context, revision string, secret syncdata.Secret, done func(error)) {
+			record := secret
+			secret.Value = ""
 			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
-				_, err := repository.UpdateSecret(operation, revision, secret)
+				_, err := repository.UpdateSecret(operation, revision, record)
 				return err
-			}, done)
+			}, done, func() { record.Value = "" })
 		},
 		DeleteSecret: func(ctx context.Context, revision, id string, done func(error)) {
 			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
@@ -182,19 +186,36 @@ func (host *syncTargetHost) runCustomData(
 	ctx context.Context,
 	work func(context.Context, *syncdata.Repository) error,
 	done func(error),
+	cleanup ...func(),
 ) {
-	if done == nil || host == nil || host.closed {
+	clearInputs := func() {
+		for _, clearInput := range cleanup {
+			if clearInput != nil {
+				clearInput()
+			}
+		}
+	}
+	if done == nil {
+		clearInputs()
+		return
+	}
+	if host == nil || host.closed {
+		clearInputs()
+		done(syncdata.ErrStore)
 		return
 	}
 	if ctx == nil {
+		clearInputs()
 		done(syncdata.ErrInvalidContext)
 		return
 	}
 	if err := ctx.Err(); err != nil {
+		clearInputs()
 		done(err)
 		return
 	}
 	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		clearInputs()
 		done(settingsview.ErrPreferenceBusy)
 		return
 	}
@@ -210,6 +231,7 @@ func (host *syncTargetHost) runCustomData(
 	host.workers.Go(func() {
 		defer cancel()
 		defer stop()
+		defer clearInputs()
 		err := host.ensureCustomDataStore(operation)
 		if err == nil {
 			err = work(operation, host.customDataRepo)

@@ -519,6 +519,8 @@ func TestLauncherOpensHostSettings(t *testing.T) {
 func TestLauncherOpensHostSettingsSections(t *testing.T) {
 	const query = "id:launcher-query"
 	host := New(nil, noApplications, nil, func(search.Entry) error { return nil }, nil)
+	host.EnableSyncTargetSettings()
+	host.syncCredentials = &syncTestVault{}
 	a := nsgotest.StartApp(t, func(cx *core.Scope) {
 		host.start(t.Context(), cx)
 	}, testDesktopEnvironment())
@@ -531,6 +533,7 @@ func TestLauncherOpensHostSettingsSections(t *testing.T) {
 		{term: "外观设置", result: `role:option "外观设置"`, want: "id:app-settings-theme"},
 		{term: "插件管理", result: `role:option "插件管理"`, want: "id:plugin-unavailable"},
 		{term: "插件市场", result: `role:option "插件市场"`, want: "id:plugin-market"},
+		{term: "别名", result: `role:option "自定义数据"`, want: "id:app-settings-custom-data"},
 		{term: "关于 NSpark", result: `role:option "关于 NSpark"`, want: "id:app-settings-about"},
 	} {
 		panel.Clear(query)

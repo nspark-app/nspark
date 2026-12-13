@@ -36,6 +36,7 @@ const (
 	appPluginsID    = "nspark:plugins"
 	appMarketID     = "nspark:market"
 	appAboutID      = "nspark:about"
+	appCustomDataID = "nspark:settings-custom-data"
 
 	panelModeLauncher = "launcher"
 	panelModeSettings = "settings"
@@ -110,6 +111,9 @@ func (a *Application) EnableSyncTargetSettings() {
 	a.settings = mergeEntries(a.settings, []search.Entry{{
 		ID: appSyncID, Title: "同步设置", Kind: search.HostSetting,
 		Keywords: []string{"WebDAV", "GitHub", "同步目标"},
+	}, {
+		ID: appCustomDataID, Title: "自定义数据", Kind: search.HostSetting,
+		Keywords: []string{"指令", "别名", "密钥", "令牌", "秘密"},
 	}})
 }
 
@@ -277,6 +281,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	if syncHost != nil {
 		syncHost.applyPreferences = settings.ApplyPreferences
 		settings.SyncTarget = syncHost.options()
+		settings.CustomData = syncHost.customDataOptions()
 	}
 	settings.LaunchAtLogin = login.options()
 	// 恢复期由设置页保存；信号让运行器在之后每次隐藏时读取最新值。
@@ -475,7 +480,7 @@ func (a *Application) launcherContent(
 							return errors.New("app: settings panel is unavailable")
 						}
 						openSettings()
-					case appGeneralID, appSyncID, appAppearanceID, appPluginsID, appMarketID, appAboutID:
+					case appGeneralID, appSyncID, appAppearanceID, appPluginsID, appMarketID, appAboutID, appCustomDataID:
 						if a.openSettingsSection == nil {
 							return errors.New("app: settings sections are unavailable")
 						}
@@ -486,6 +491,7 @@ func (a *Application) launcherContent(
 							appPluginsID:    settingsview.SectionPlugins,
 							appMarketID:     settingsview.SectionMarket,
 							appAboutID:      settingsview.SectionAbout,
+							appCustomDataID: settingsview.SectionCustomData,
 						}
 						a.openSettingsSection(sections[entry.ID])
 					default:

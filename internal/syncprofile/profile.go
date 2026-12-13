@@ -29,6 +29,9 @@ type Profile struct {
 	root      *os.Root
 	journal   *syncjournal.Store
 	document  document
+	home      string
+	lifetime  context.Context
+	switchMu  sync.Mutex
 }
 
 // Create 在宿主指定的已存在独占绝对目录内创建不可变 profile，不创建父目录。
@@ -277,6 +280,13 @@ func (profile *Profile) begin(ctx context.Context) (context.Context, func(), err
 	if err == nil && current != profile.document {
 		err = ErrChanged
 	}
+	if err == nil && profile.home != "" {
+		var selected document
+		selected, err = readSelection(operation, profile.home)
+		if err == nil && selected != profile.document {
+			err = ErrChanged
+		}
+	}
 	if err == nil {
 		err = profile.ctx.Err()
 	}
@@ -326,21 +336,27 @@ func openRoot(ctx context.Context, directory string) (*os.Root, error) {
 }
 
 func readProfile(ctx context.Context, root *os.Root) (document, error) {
+	return readDocument(ctx, root, profileFilename)
+}
+
+func readDocument(ctx context.Context, root *os.Root, name string) (document, error) {
 	if err := ctx.Err(); err != nil {
 		return document{}, err
 	}
-	info, err := root.Lstat(profileFilename)
+	info, err := root.Lstat(name)
 	if errors.Is(err, fs.ErrNotExist) {
 		// 已有固定日志却缺少目标身份属于损坏，不是可重新配置的空目录。
-		if _, stateErr := root.Lstat("state.json"); !errors.Is(stateErr, fs.ErrNotExist) {
-			return document{}, ErrInvalidProfile
+		if name == profileFilename {
+			if _, stateErr := root.Lstat("state.json"); !errors.Is(stateErr, fs.ErrNotExist) {
+				return document{}, ErrInvalidProfile
+			}
 		}
 		return document{}, ErrNotConfigured
 	}
 	if err != nil || unsafeInfo(info) || !info.Mode().IsRegular() || info.Size() > maxProfileBytes {
 		return document{}, ErrInvalidProfile
 	}
-	file, err := root.Open(profileFilename)
+	file, err := root.Open(name)
 	if err != nil {
 		return document{}, ErrIO
 	}

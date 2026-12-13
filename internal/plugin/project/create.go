@@ -132,8 +132,8 @@ mainPush: true 时参与动态搜索：
 处理程序打开 http、https 和 mailto 链接；filesystem.read 与 filesystem.write
 分别允许按绝对路径读取或原子写入普通文件。文件 API 单次最多 32 MiB，每个会话
 最多 4 项并发操作；window.create/manage 允许宿主创建并管理插件子窗口；process.launch
-允许宿主启动清单登记的包内辅助程序；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
-当前只支持上述七项，其它名称在安装时拒绝。安装预览会展示声明并要求确认；用户
+与 process.query 允许宿主启动清单登记的包内辅助程序或执行受限查询；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
+安装预览会展示能力声明并要求确认。文件读写、辅助程序启动与查询首次调用时分别确认。用户
 可在设置中查看、撤销或重新授权，重启插件后生效。未声明或已撤销时运行时拒绝
 对应调用，但这不构成操作系统级隔离。
 
@@ -178,6 +178,17 @@ pack 自动收集。
 getItem 返回 { version, found, value }；键不存在时 found 为 false。setItem、removeItem
 和 clear 返回 { version }；keys 返回按 UTF-8 字节序排序的 { version, keys }。
 clear 只清空该插件的 KV，不影响其他插件或该插件的其他持久化数据。写入成功返回时已提交到本地存储。
+
+## 辅助程序查询（process.query）
+
+将可信的 Windows 辅助程序登记到清单 processes，并用 pack -resource 显式打包。
+只需要调用并读取结果时，单独声明 process.query 即可。用清单中的 id 调用，例如
+
+    const result = await host.call("process.query", { version: 1, processId: "helper", args: ["--version"] })
+
+返回 { version, stdout, exitCode }，非零退出码需由插件处理。stdout 必须为 UTF-8，
+上限 16 MiB，stderr 不返回。单次查询限时 20 秒，包含首次授权等待。辅助程序以当前用户
+权限运行。nspark/process 仅提供类型声明，使用 import type 引入。
 
 ## 标题栏搜索（宿主 v1 UI 桥）
 
@@ -260,7 +271,7 @@ releaseAsset 一致，可在工作流中改名后再上传。
 
 ## 当前边界
 
-- 本模板不申请任何能力，也不包含敏感 API 示例。
+- 默认入口不申请任何能力。本文的调用示例须按需声明并取得授权。
 - run 直接加载本地目录并支持热更新；-entry 只支持普通文本界面入口。
   开发窗口会明确标记开发模式，不授予文件、网络、存储、子窗口或辅助程序能力。
   入口 ID 或静态参数发生变化后需重启开发窗口。

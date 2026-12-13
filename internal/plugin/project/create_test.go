@@ -76,6 +76,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符",
 		"filesystem.read", "filesystem.write", "32 MiB", "逐路径 ACL",
 		"titleSearch.configure", "process.launch", "辅助程序", "nspark/title-search",
+		`host.call("process.query"`, "stdout, exitCode", "nspark/process", "首次调用时分别确认",
 		"plugin.storage.getItem", "plugin.storage.setItem", "同一插件的多个实例共享", "nspark-dev run",
 		"NSGo 自带的 Storage 在插件运行时禁用", "按 UTF-8 字节序排序",
 		"```nspark-plugin\n", "releaseAsset", "CI 发布",

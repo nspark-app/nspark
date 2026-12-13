@@ -233,7 +233,7 @@ export interface WindowRequests {
 
 // ProcessDeclarations 描述宿主受控辅助程序启动 raw Host DTO。
 const ProcessDeclarations = `// NSpark 宿主受控辅助程序 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
-export type ProcessMethod = "process.launch" | "process.wait";
+export type ProcessMethod = "process.launch" | "process.wait" | "process.query";
 export interface ProcessLaunchRequest {
   version: 1;
   /** manifest.json 中登记的辅助程序 id。 */
@@ -253,9 +253,18 @@ export interface ProcessWaitRequest {
   timeoutMs?: number;
 }
 export interface ProcessWaitResponse { version: 1; processId: string; exited: boolean; exitCode: number }
+/** 仅需 process.query，使用清单登记的程序 id，参数限制与启动请求相同。 */
+export type ProcessQueryRequest = ProcessLaunchRequest;
+export interface ProcessQueryResponse {
+  version: 1;
+  /** 最多 16 MiB 的 UTF-8 标准输出，宿主丢弃标准错误。 */
+  stdout: string;
+  exitCode: number;
+}
 export interface ProcessRequests {
   "process.launch": ProcessLaunchRequest;
   "process.wait": ProcessWaitRequest;
+  "process.query": ProcessQueryRequest;
 }
 // 请求 processId 按方法区分清单 ID 与宿主不透明句柄；不暴露进程对象或 OS 句柄。
 `

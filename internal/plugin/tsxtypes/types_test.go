@@ -218,6 +218,8 @@ func TestSyncWritesProcessDTO(t *testing.T) {
 	for _, want := range []string{
 		`"process.launch"`, `"process.wait"`, "processId: string", "args?: string[]",
 		"pid: number", "timeoutMs?: number", "exitCode: number", "宿主不透明句柄",
+		`"process.query": ProcessQueryRequest`, "ProcessQueryRequest = ProcessLaunchRequest",
+		"ProcessQueryResponse", "stdout: string", "16 MiB",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("declarations missing %q", want)

@@ -28,7 +28,9 @@ const (
 	// ProcessLaunchMethod 请求启动清单登记的包内辅助程序。
 	ProcessLaunchMethod = "process.launch"
 	// ProcessWaitMethod 等待已启动辅助程序退出并取得退出结果。
-	ProcessWaitMethod  = "process.wait"
+	ProcessWaitMethod = "process.wait"
+	// ProcessQueryMethod 执行受限辅助程序调用，并返回有界标准输出。
+	ProcessQueryMethod = "process.query"
 	processMaxActive   = 16
 	processMaxResults  = 64
 	processMaxWaiters  = 64
@@ -83,23 +85,25 @@ type managedProcess struct {
 	result processWaitResponse
 }
 
-// processBridge 只管理当前插件实例启动的辅助程序，不把进程对象或句柄交给插件。
-// 所有启动目标均来自已经通过安装校验的 manifest.Process。
+// processBridge 只管理当前插件实例访问的辅助程序，不把进程对象或句柄交给插件。
+// 所有目标均来自已经通过安装校验的 manifest.Process。
 type processBridge struct {
-	mu        sync.Mutex
-	closed    bool
-	active    int
-	waiters   int
-	life      context.Context
-	cancel    context.CancelFunc
-	starts    sync.WaitGroup
-	waits     sync.WaitGroup
-	closeDone chan struct{}
-	root      string
-	allowed   map[string]manifest.Process
-	hosts     map[*core.Host]struct{}
-	processes map[string]*managedProcess
-	completed []string
+	mu           sync.Mutex
+	closed       bool
+	active       int
+	waiters      int
+	life         context.Context
+	cancel       context.CancelFunc
+	starts       sync.WaitGroup
+	waits        sync.WaitGroup
+	closeDone    chan struct{}
+	root         string
+	allowed      map[string]manifest.Process
+	hosts        map[*core.Host]struct{}
+	processes    map[string]*managedProcess
+	completed    []string
+	queryEnabled bool
+	queryOnly    bool
 }
 
 func newProcessBridge(life context.Context, root string, processes []manifest.Process) *processBridge {
@@ -121,7 +125,14 @@ func (b *processBridge) methods() []string {
 	if b == nil {
 		return nil
 	}
-	return []string{ProcessLaunchMethod, ProcessWaitMethod}
+	if b.queryOnly {
+		return []string{ProcessQueryMethod}
+	}
+	methods := []string{ProcessLaunchMethod, ProcessWaitMethod}
+	if b.queryEnabled {
+		methods = append(methods, ProcessQueryMethod)
+	}
+	return methods
 }
 
 func (b *processBridge) attach(host *core.Host) {
@@ -138,8 +149,13 @@ func (b *processBridge) attach(host *core.Host) {
 		return
 	}
 	b.hosts[host] = struct{}{}
-	host.Handle(ProcessLaunchMethod, b.handleLaunch)
-	host.Handle(ProcessWaitMethod, b.handleWait)
+	if !b.queryOnly {
+		host.Handle(ProcessLaunchMethod, b.handleLaunch)
+		host.Handle(ProcessWaitMethod, b.handleWait)
+	}
+	if b.queryEnabled {
+		host.Handle(ProcessQueryMethod, b.handleQuery)
+	}
 	b.mu.Unlock()
 }
 
@@ -155,6 +171,7 @@ func (b *processBridge) detach(host *core.Host) {
 	delete(b.hosts, host)
 	host.RemoveHandler(ProcessLaunchMethod)
 	host.RemoveHandler(ProcessWaitMethod)
+	host.RemoveHandler(ProcessQueryMethod)
 	b.mu.Unlock()
 }
 
@@ -385,6 +402,7 @@ func (b *processBridge) close() {
 	for _, host := range hosts {
 		host.RemoveHandler(ProcessLaunchMethod)
 		host.RemoveHandler(ProcessWaitMethod)
+		host.RemoveHandler(ProcessQueryMethod)
 	}
 	b.mu.Unlock()
 	for _, process := range processes {

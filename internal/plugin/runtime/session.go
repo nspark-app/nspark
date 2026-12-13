@@ -331,8 +331,12 @@ func New(
 	if !options.DynamicSearch && slices.Contains(granted, capability.WindowCreateManage) {
 		s.windows = newWindowBridge(s.identity.InstanceID, s)
 	}
-	if !options.DynamicSearch && slices.Contains(granted, capability.ProcessLaunch) {
+	queryEnabled := !options.DynamicSearch && slices.Contains(granted, capability.ProcessQuery)
+	launchEnabled := !options.DynamicSearch && slices.Contains(granted, capability.ProcessLaunch)
+	if launchEnabled || queryEnabled {
 		s.processes = newProcessBridge(life, bundle.Root, bundle.Record.Manifest.Processes)
+		s.processes.queryEnabled = queryEnabled
+		s.processes.queryOnly = !launchEnabled
 	}
 	if options.DynamicSearch {
 		s.dynamicSearch = newDynamicSearchBridge()
@@ -591,10 +595,14 @@ func (s *Session) sandbox() tsx.Sandbox {
 		if slices.Contains(granted, capability.OpenURL) {
 			services.OpenURL = &pkg.OpenURL{Schemes: slices.Clone(openURLSchemes)}
 		}
+		if slices.Contains(granted, capability.FilesystemRead) {
+			services.FS = &pkg.FS{Read: filesystemReadRoots()}
+		}
 	}
 	sandbox := tsx.Sandbox{
 		Capabilities: &services, Grant: &services,
-		Host: nil, Storage: "", DisableStorage: true,
+		Modules: []string{"nspark/native"},
+		Host:    nil, Storage: "", DisableStorage: true,
 		Limits: &tsx.Limits{
 			Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,
@@ -637,6 +645,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		capabilities, grant := *sandbox.Capabilities, *sandbox.Capabilities
 		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
+		capabilities.FS, grant.FS = services.FS, services.FS
 		if s.storage != nil {
 			methods := s.storage.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
@@ -652,15 +661,30 @@ func (s *Session) sandbox() tsx.Sandbox {
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
-		if s.processes != nil {
-			s.processes.attach(sandbox.Host)
-			methods := s.processes.methods()
-			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
-			grant.Host = append(slices.Clone(grant.Host), methods...)
+		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
+	}
+	if s.processes != nil {
+		if sandbox.Host == nil {
+			sandbox.Host = core.NewHost()
 		}
+		s.processes.attach(sandbox.Host)
+		capabilities, grant := *sandbox.Capabilities, *sandbox.Grant
+		methods := s.processes.methods()
+		capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+		grant.Host = append(slices.Clone(grant.Host), methods...)
 		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
 	}
 	return sandbox
+}
+
+// filesystemReadRoots 返回 Windows 首发阶段交给 NSGo 媒体资源读取的根目录。
+// 通用文件 Host API 仍由 filesystemBridge 提供，二者权限和用途不同。
+func filesystemReadRoots() []string {
+	roots := make([]string, 0, 26)
+	for drive := 'A'; drive <= 'Z'; drive++ {
+		roots = append(roots, string(drive)+`:\`)
+	}
+	return roots
 }
 
 // publishRuntime 在入口执行前登记句柄，补上取消先于句柄发布的交错。

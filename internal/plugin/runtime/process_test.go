@@ -96,6 +96,52 @@ func TestProcessBridgeCapabilityMethods(t *testing.T) {
 	}
 }
 
+func TestProcessQueryCapabilitySnapshot(t *testing.T) {
+	for _, test := range []struct {
+		name     string
+		declared bool
+		granted  bool
+		dynamic  bool
+	}{
+		{name: "declared and granted", declared: true, granted: true},
+		{name: "undeclared", granted: true},
+		{name: "revoked", declared: true},
+		{name: "dynamic search", declared: true, granted: true, dynamic: true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			store, record, _ := sessionFixture(t, "throw new Error('test bundle must not execute');", func(record *catalog.Record) {
+				if test.declared {
+					record.Manifest.Capabilities = []string{capability.ProcessQuery}
+				}
+			})
+			options := sessionOptions()
+			options.GrantedCapabilities = []string{}
+			if test.granted {
+				options.GrantedCapabilities = []string{capability.ProcessQuery}
+			}
+			options.DynamicSearch = test.dynamic
+			session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(session.Close)
+			wantQuery := test.declared && test.granted && !test.dynamic
+			if got := session.processes != nil; got != wantQuery {
+				t.Fatalf("process bridge enabled = %v, want %v", got, wantQuery)
+			}
+			methods := session.sandbox().Capabilities.Host
+			if got := slices.Contains(methods, ProcessQueryMethod); got != wantQuery {
+				t.Fatalf("process.query enabled = %v, want %v", got, wantQuery)
+			}
+			for _, method := range []string{ProcessLaunchMethod, ProcessWaitMethod} {
+				if got := slices.Contains(methods, method); got {
+					t.Errorf("query-only capability unexpectedly enables %s", method)
+				}
+			}
+		})
+	}
+}
+
 func TestProcessBridgeSessionCapabilitySnapshot(t *testing.T) {
 	for _, test := range []struct {
 		name     string

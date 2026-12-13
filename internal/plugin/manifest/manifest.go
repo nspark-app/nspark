@@ -117,7 +117,7 @@ type Manifest struct {
 	Processes []Process `json:"processes,omitempty"`
 }
 
-// Process 描述一个可由 process.launch 请求启动的包内辅助程序。
+// Process 描述一个可由 process.launch 或 process.query 请求的包内辅助程序。
 //
 // Path 和 WorkingDirectory 都是包内规范相对路径；WorkingDirectory 为空时
 // 使用当前插件版本目录。参数由运行时请求传入，不写入清单。
@@ -144,8 +144,8 @@ type Entry struct {
 	// MainPush 表示该入口参与动态搜索：静态列表不直接展示，宿主预加载隐藏
 	// 会话并按输入查询结果。声明它不授予能力，运行仍受 enabled/授权约束。
 	MainPush bool `json:"mainPush,omitempty"`
-	// Extensions/FileType/MinLength/MaxLength 只用于 files 类型入口，
-	// 语义与 ZTools 一致：扩展名不带点，目录跳过扩展名过滤。
+	// Extensions/FileType/MinLength/MaxLength 用于 files 入口；MaxLength 也用于
+	// over 入口限制输入文本长度。files 扩展名不带点，目录跳过扩展名过滤。
 	Extensions []string `json:"extensions,omitempty"`
 	// Exclude 只用于 over（任意文本）入口：匹配该正则的文本不进入结果。
 	Exclude string `json:"exclude,omitempty"`
@@ -522,7 +522,7 @@ func validateEntries(entries []Entry) error {
 			return &ParseError{Field: field + ".type", Err: fmt.Errorf("%w: unsupported entry type %q", ErrInvalidManifest, entry.Type)}
 		}
 		if entry.Type != "files" {
-			if len(entry.Extensions) > 0 || entry.FileType != "" || entry.MinLength != 0 || entry.MaxLength != 0 {
+			if len(entry.Extensions) > 0 || entry.FileType != "" || entry.MinLength != 0 || entry.MaxLength != 0 && entry.Type != "over" {
 				return &ParseError{Field: field, Err: fmt.Errorf("%w: file rules require type files", ErrInvalidManifest)}
 			}
 		} else if err := validateFileRules(entry); err != nil {
@@ -731,6 +731,9 @@ func (e Entry) MatchesFiles(files []FileInfo) bool {
 // exclude 是可选的排除正则；无效表达式按不匹配处理，失败关闭。
 func (e Entry) MatchesText(text string) bool {
 	if e.Type != "over" || e.MainPush || strings.TrimSpace(text) == "" {
+		return false
+	}
+	if e.MaxLength > 0 && utf8.RuneCountInString(text) > e.MaxLength {
 		return false
 	}
 	if e.Exclude == "" {

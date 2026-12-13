@@ -22,6 +22,8 @@ const (
 	WindowCreateManage = "window.create/manage"
 	// ProcessLaunch 允许插件请求宿主启动清单登记的包内辅助程序。
 	ProcessLaunch = "process.launch"
+	// ProcessQuery 允许插件通过固定进程登记项发起有界辅助程序调用并读取退出结果。
+	ProcessQuery = "process.query"
 )
 
 // Supported 返回当前宿主实现并可在安装时接受声明的能力集合。
@@ -29,5 +31,5 @@ const (
 // 它不表示用户已授权：安装预览仍需展示声明并要求确认，运行时只在能力被
 // 声明且对应模块启用时放行。
 func Supported() []string {
-	return []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch}
+	return []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch, ProcessQuery}
 }

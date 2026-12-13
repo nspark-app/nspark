@@ -184,6 +184,26 @@ func TestDynamicSearchCandidates(t *testing.T) {
 	}
 }
 
+func TestDynamicSearchContentCandidatesPreserveTextCase(t *testing.T) {
+	record := dynamicRecord(t)
+	record.Manifest.Entries = []manifest.Entry{
+		{Code: "over", Title: "文本匹配", Type: "over", MainPush: true, MaxLength: 40, Exclude: "/FOO/"},
+		{Code: "regex", Title: "HTTP 匹配", Type: "regex", MainPush: true, Regex: "/^HTTP/"},
+	}
+	host := &dynamicSearchHost{records: func() []catalog.Record { return []catalog.Record{record} }}
+
+	candidates := host.candidates("HTTP://example.com")
+	if len(candidates) != 2 || candidates[0].feature.Code != "over" || candidates[1].feature.Code != "regex" {
+		t.Fatalf("大小写敏感 regex 候选 = %+v", candidates)
+	}
+	if candidates := host.candidates("FOO"); len(candidates) != 0 {
+		t.Fatalf("大小写敏感 exclude 未排除文本：%+v", candidates)
+	}
+	if candidates := host.candidates(strings.Repeat("a", 41)); len(candidates) != 0 {
+		t.Fatalf("超过 over maxLength 的文本仍产生候选：%+v", candidates)
+	}
+}
+
 // TestDynamicSearchCandidateLimit 验证单次查询的候选数量上限。
 func TestDynamicSearchCandidateLimit(t *testing.T) {
 	record := dynamicRecord(t)

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -499,8 +500,8 @@ func (d *dynamicSearchHost) candidates(query string) []dynamicCandidate {
 	if d == nil || d.records == nil {
 		return nil
 	}
-	lower := strings.ToLower(strings.TrimSpace(query))
-	if lower == "" {
+	query = strings.TrimSpace(query)
+	if query == "" {
 		return nil
 	}
 	candidates := make([]dynamicCandidate, 0, dynamicMaxCandidates)
@@ -510,7 +511,7 @@ func (d *dynamicSearchHost) candidates(query string) []dynamicCandidate {
 		}
 		for _, feature := range record.Manifest.Entries {
 			if record.Manifest.IsDataMigrationEntry(feature.Code) ||
-				!feature.MainPush || !dynamicCommandMatches(feature, lower) {
+				!feature.MainPush || !dynamicCommandMatches(feature, query) {
 				continue
 			}
 			candidates = append(candidates, dynamicCandidate{record: record.Clone(), feature: feature})
@@ -525,12 +526,22 @@ func (d *dynamicSearchHost) candidates(query string) []dynamicCandidate {
 
 // dynamicCommandMatches 用入口标题或关键词判断 mainPush 命令是否被查询命中。
 func dynamicCommandMatches(feature manifest.Entry, query string) bool {
+	query = strings.TrimSpace(query)
+	if feature.Type == "over" {
+		feature.MainPush = false
+		return (feature.MaxLength == 0 || utf8.RuneCountInString(query) <= feature.MaxLength) && feature.MatchesText(query)
+	}
+	if feature.Type == "regex" {
+		feature.MainPush = false
+		return feature.MatchesRegex(query)
+	}
+	lowerQuery := strings.ToLower(query)
 	terms := make([]string, 0, len(feature.Keywords)+1)
 	terms = append(terms, feature.Title)
 	terms = append(terms, feature.Keywords...)
 	for _, term := range terms {
 		term = strings.ToLower(strings.TrimSpace(term))
-		if term != "" && strings.Contains(query, term) {
+		if term != "" && strings.Contains(lowerQuery, term) {
 			return true
 		}
 	}

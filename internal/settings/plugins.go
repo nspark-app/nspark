@@ -1333,7 +1333,9 @@ func pluginCapabilityLabel(name string) string {
 	case capability.WindowCreateManage:
 		return "创建和管理子窗口"
 	case capability.ProcessLaunch:
-		return "启动插件辅助程序"
+		return "启动辅助程序"
+	case capability.ProcessQuery:
+		return "查询辅助程序（含主搜索联想）"
 	default:
 		return name
 	}

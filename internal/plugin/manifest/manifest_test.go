@@ -824,14 +824,15 @@ func TestParseRegexAndOverEntries(t *testing.T) {
 	data := strings.Replace(minimalManifestJSON, `"format": "nspark-plugin",`,
 		`"format": "nspark-plugin", "entries": [
 			{"code":"url","title":"打开网址","type":"regex","regex":"/^https?:\\/\\//i"},
-			{"code":"text","title":"处理文本","type":"over","exclude":"/password/i"}
+			{"code":"text","title":"处理文本","type":"over","maxLength":40,"exclude":"/password/i"}
 		],`, 1)
 	parsed, err := Parse([]byte(data))
 	if err != nil {
 		t.Fatalf("Parse(regex/over) error = %v", err)
 	}
 	if len(parsed.Entries) != 2 || parsed.Entries[0].Type != "regex" ||
-		parsed.Entries[0].Regex != `/^https?:\/\//i` || parsed.Entries[1].Exclude != "/password/i" {
+		parsed.Entries[0].Regex != `/^https?:\/\//i` || parsed.Entries[1].Exclude != "/password/i" ||
+		parsed.Entries[1].MaxLength != 40 {
 		t.Fatalf("entries = %+v", parsed.Entries)
 	}
 
@@ -840,6 +841,7 @@ func TestParseRegexAndOverEntries(t *testing.T) {
 		`{"code":"bad","title":"x","type":"regex","regex":"  "}`,
 		`{"code":"bad","title":"x","type":"regex","regex":"("}`,
 		`{"code":"bad","title":"x","type":"regex","regex":"/abc/q"}`,
+		`{"code":"bad","title":"x","type":"regex","regex":".+","maxLength":40}`,
 		`{"code":"bad","title":"x","type":"text","regex":".+"}`,
 		`{"code":"bad","title":"x","type":"over","exclude":"("}`,
 		`{"code":"bad","title":"x","type":"text","exclude":"x"}`,

@@ -7,7 +7,7 @@ import (
 
 func TestSupportedIncludesImplementedCapabilities(t *testing.T) {
 	t.Parallel()
-	want := []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch}
+	want := []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch, ProcessQuery}
 	got := Supported()
 	if !slices.Equal(got, want) {
 		t.Fatalf("Supported() = %v, want %v", got, want)

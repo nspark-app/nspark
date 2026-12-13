@@ -249,6 +249,11 @@ func (b *windowBridge) handleManage(ctx *windowContext, call *core.HostCall) {
 		return
 	}
 	ctx.owner.Post(func() {
+		if request.WindowID == "self" && request.Operation == "hide" && ctx.parent != nil {
+			ctx.parent.Hide()
+			call.Resolve(windowManageResponse{Version: WindowVersion, WindowID: "self"})
+			return
+		}
 		record, lookupErr := b.registry.Lookup(b.ownerID, request.WindowID)
 		if lookupErr != nil {
 			call.Reject(windowHostError(WindowNotFoundCode, "window was not found"))
@@ -450,6 +455,9 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	if slices.Contains(granted, capability.OpenURL) {
 		services.OpenURL = &pkg.OpenURL{Schemes: slices.Clone(openURLSchemes)}
 	}
+	if slices.Contains(granted, capability.FilesystemRead) {
+		services.FS = &pkg.FS{Read: filesystemReadRoots()}
+	}
 	methods := make([]string, 0, 4)
 	if storage != nil {
 		storage.attach(host)
@@ -469,10 +477,11 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	if entry != nil && entry.addHost(host) == nil {
 		methods = append(methods, entry.methods()...)
 	}
-	capabilities := &pkg.Capabilities{Host: methods, Network: services.Network, OpenURL: services.OpenURL}
-	grant := &pkg.Capabilities{Host: slices.Clone(methods), Network: services.Network, OpenURL: services.OpenURL}
+	capabilities := &pkg.Capabilities{Host: methods, Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
+	grant := &pkg.Capabilities{Host: slices.Clone(methods), Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
 	return tsx.Sandbox{
 		Capabilities: capabilities, Grant: grant, Host: host,
+		Modules: []string{"nspark/native"},
 		Storage: "", DisableStorage: true,
 		Limits: &tsx.Limits{Load: 10 * time.Second, Call: 2 * time.Second, Harden: true,
 			Nodes: 200_000, Timers: 10_000, Requests: 32, Sounds: 256,

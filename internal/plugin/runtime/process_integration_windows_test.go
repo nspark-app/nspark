@@ -25,6 +25,8 @@ const processChildMarker = "--nspark-process-child"
 
 const processShellArgument = "shell; & | characters remain one argument"
 
+const processQueryChildMarker = "--nspark-process-query-child"
+
 // TestProcessChildHelper 仅由下方集成测试启动的自制副本调用。
 func TestProcessChildHelper(*testing.T) {
 	marker := slices.Index(os.Args, processChildMarker)
@@ -48,6 +50,14 @@ func TestProcessCloseChildHelper(*testing.T) {
 	}
 }
 
+// TestProcessQueryChildHelper 仅由 process.query 集成测试启动的自制副本调用。
+func TestProcessQueryChildHelper(*testing.T) {
+	if slices.Contains(os.Args, processQueryChildMarker) {
+		_, _ = os.Stdout.Write([]byte(`{"ok":true}`))
+		os.Exit(23)
+	}
+}
+
 func processPluginSource(arguments []string) string {
 	encoded, _ := json.Marshal(arguments)
 	return fmt.Sprintf(`import { mount, signal, Text, host } from "nsgo";
@@ -65,10 +75,29 @@ mount(() => <Text testID="process-result">{output()}</Text>);
 })();`, encoded)
 }
 
+func processQueryPluginSource(arguments []string) string {
+	encoded, _ := json.Marshal(arguments)
+	return fmt.Sprintf(`import { mount, signal, Text, host } from "nsgo";
+const output = signal("waiting");
+mount(() => <Text testID="process-query-result">{output()}</Text>);
+(async () => {
+  try {
+    const result = await host.call("process.query", {version: 1, processId: "helper", args: %s});
+    output.set(JSON.stringify(result));
+  } catch (error) {
+    output.set(JSON.stringify({code: error.code, message: error.message}));
+  }
+})();`, encoded)
+}
+
 func processSessionFixture(t *testing.T, source string) (*install.Store, catalog.Record, string) {
+	return processSessionFixtureWithCapability(t, source, capability.ProcessLaunch)
+}
+
+func processSessionFixtureWithCapability(t *testing.T, source, capabilityName string) (*install.Store, catalog.Record, string) {
 	t.Helper()
 	store, record, root := sessionFixture(t, compileSessionSource(t, source), func(record *catalog.Record) {
-		record.Manifest.Capabilities = []string{capability.ProcessLaunch}
+		record.Manifest.Capabilities = []string{capabilityName}
 		record.Manifest.Processes = []manifest.Process{{ID: "helper", Path: "tools/helper.exe", WorkingDirectory: "data"}}
 	})
 	helperPath := filepath.Join(root, filepath.FromSlash(record.Directory), "tools", "helper.exe")
@@ -90,6 +119,33 @@ func processSessionFixture(t *testing.T, source string) (*install.Store, catalog
 		t.Fatal(err)
 	}
 	return store, record, root
+}
+
+func TestProcessHostQueriesRegisteredHelper(t *testing.T) {
+	arguments := []string{"-test.run=^TestProcessQueryChildHelper$", "--", processQueryChildMarker}
+	store, record, _ := processSessionFixtureWithCapability(t, processQueryPluginSource(arguments), capability.ProcessQuery)
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(15*time.Second, func() bool {
+		return strings.Contains(app.Find("id:process-query-result").Text, `"stdout"`)
+	})
+	var result processQueryResponse
+	if err := json.Unmarshal([]byte(app.Find("id:process-query-result").Text), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Version != ProcessVersion || result.Stdout != `{"ok":true}` || result.ExitCode != 23 {
+		t.Fatalf("process.query result = %+v", result)
+	}
+	methods := session.sandbox().Capabilities.Host
+	if !slices.Contains(methods, ProcessQueryMethod) || slices.Contains(methods, ProcessLaunchMethod) || slices.Contains(methods, ProcessWaitMethod) {
+		t.Fatalf("query-only host methods = %v", methods)
+	}
 }
 
 func TestProcessHostLaunchesAndWaitsWithoutShell(t *testing.T) {

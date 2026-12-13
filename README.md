@@ -422,7 +422,7 @@ go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plu
 go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
 ```
 
-`TestPluginPackageSearchAndHiddenEntries` 在隔离目录打包并拖放安装真实 `.nspp`，通过搜索框和 Enter 验证静态匹配不提前执行、隐藏启动器后一次性任务仍可写入、动态选择传参进入正文和空闲回收。该用例检查无头窗口配置，任务栏和焦点仍需实机验证。
+`TestPluginPackageSearchAndHiddenEntries` 在隔离目录打包真实 `.nspp`，通过搜索框和 Enter 验证静态匹配不提前执行、隐藏启动器后一次性任务仍可写入、动态选择传参进入正文和空闲回收。无头模式模拟拖放安装和托盘唤起。Windows 原生模式通过安装器预装同一包，再从设置入口唤回面板，并在动态结果发布后读取隐藏窗口的可见性和焦点。测试时钟显式推进，任务栏观感、物理拖放和完整焦点切换过程仍需实机核对。
 
 `go test` 中的常规 UI 用例使用 `nsgotest` 无头运行。在 Windows 上使用已安装的 NSGo 0.5.0 CLI，顺序运行启动器、应用面板和设置正文测试，可验证原生输入、实时窗口尺寸、工作区边界和关闭行为：
 
@@ -440,7 +440,7 @@ nsgo test -target windows ./internal/settings
 $previousGoFlags = $env:GOFLAGS
 try {
     $env:GOFLAGS = "$previousGoFlags -mod=readonly -tags=integration".Trim()
-    nsgo test -target windows -run 'TestPluginRunnerRunsInstalledUIBundle|TestPluginRunnerUIStateSurvivesNativeHideRestore' ./internal/app
+    nsgo test -target windows -run 'TestPluginRunnerRunsInstalledUIBundle|TestPluginRunnerUIStateSurvivesNativeHideRestore|TestPluginPackageSearchAndHiddenEntries' ./internal/app
     nsgo test -target windows -run '^TestNativeDiagnosticsPreviewInteraction$' ./internal/settings
 } finally {
     $env:GOFLAGS = $previousGoFlags

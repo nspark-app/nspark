@@ -19,6 +19,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
 // 同一个真实包既能按用户选择执行一次性任务，也能响应 mainPush 并进入正文。
@@ -49,9 +50,10 @@ host.call("plugin.entry").then(async entry => {
 }, () => {});`
 
 func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
-	if nsgotest.Target() != "" {
-		test.Skip("托盘模拟和文件拖放使用无头宿主")
+	if target := nsgotest.Target(); target != "" && target != "windows" {
+		test.Skip("安装存储需要 Windows")
 	}
+	native := nsgotest.Target() == "windows"
 	projectDir := test.TempDir()
 	value := pluginSearchRecord(test, "dev.fixture.entries", true).Manifest
 	value.Capabilities = []string{capability.Storage}
@@ -76,6 +78,17 @@ func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
 		test.Fatal(err)
 	}
 	root := test.TempDir()
+	if native {
+		// NSGo 只在无头模式支持模拟拖放。原生窗口从已确认安装的同一包启动。
+		store, err := install.OpenStore(test.Context(), root)
+		if err != nil {
+			test.Fatal(err)
+		}
+		commitMigrationFixture(test, store, policy, archive)
+		if err := store.Close(); err != nil {
+			test.Fatal(err)
+		}
+	}
 	opened := make(chan *install.Store, 1)
 	application := New(nil, noApplications, nil, nil, nil, installflow.Options{
 		Policy: policy,
@@ -89,19 +102,23 @@ func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
 	})
 	app := nsgotest.StartApp(test, func(scope *core.Scope) { application.start(test.Context(), scope) }, testDesktopEnvironment())
 	panel := launcherPanel(test, app)
-	panel.Press("id:launcher-brand")
-	panel.Press("id:app-settings-nav-plugins")
-	panel.WaitFor("id:plugin-list-empty", 5*time.Second)
-	uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(archive)}).String()
-	panel.DropFiles("id:plugin-list-empty", uri)
-	panel.WaitFor("id:plugin-preview", 5*time.Second)
-	panel.Press("id:plugin-risk-open")
-	panel.Press("id:plugin-risk-confirm")
-	panel.WaitFor("id:plugin-install-complete", 5*time.Second)
-	panel.Press("id:plugin-install-done")
-	panel.WaitFor("id:plugin-list", time.Second)
-	panel.Key("Escape")
-	panel.WaitFor("id:launcher-query", time.Second)
+	panel.WaitFor("id:launcher-query", 3*time.Second)
+	if !native {
+		panel.Press("id:launcher-brand")
+		panel.Press("id:app-settings-nav-plugins")
+		panel.WaitFor("id:plugin-list-empty", 5*time.Second)
+		uri := (&url.URL{Scheme: "file", Path: "/" + filepath.ToSlash(archive)}).String()
+		panel.DropFiles("id:plugin-list-empty", uri)
+		panel.WaitFor("id:plugin-preview", 5*time.Second)
+		panel.Press("id:plugin-risk-open")
+		panel.Press("id:plugin-risk-confirm")
+		panel.WaitFor("id:plugin-install-complete", 5*time.Second)
+		panel.Press("id:plugin-install-done")
+		panel.WaitFor("id:plugin-list", time.Second)
+		panel.Key("Escape")
+		panel.WaitFor("id:launcher-query", time.Second)
+	}
+	app.WaitUntil(5*time.Second, func() bool { return len(opened) != 0 })
 	storage, err := (<-opened).PluginStorage(value.ID)
 	if err != nil {
 		test.Fatal(err)
@@ -117,18 +134,35 @@ func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
 		result, found, err := storage.GetItem(test.Context(), "result")
 		return err == nil && found && result == "quick/compact" && len(windowSurfaces(app)) == 1
 	})
-	app.ClickTrayTitle("NSpark", core.MouseButtonLeft)
+	if native {
+		// 原生目标不提供托盘模拟，通过已注册的设置入口唤回同一个启动器。
+		panel.WaitUntil(time.Second, func() bool { return !panel.WindowState().Visible })
+		app.Post(func() { application.openSettingsSection(settingsview.SectionPlugins) })
+		panel.WaitFor("id:plugin-list", 3*time.Second)
+		panel.Key("Escape")
+	} else {
+		app.ClickTrayTitle("NSpark", core.MouseButtonLeft)
+	}
 	panel.WaitFor("id:launcher-query", time.Second)
 	panel.Type("id:launcher-query", "联想123")
-	app.Advance(dynamicSearchDebounce + time.Second)
+	settleLauncherSearch(app)
+	app.Advance(dynamicSearchDebounce + 50*time.Millisecond)
 	panel.WaitFor("role:option 联想结果联想123", 5*time.Second)
 	windows := windowSurfaces(app)
 	if len(windows) != 2 {
 		test.Fatalf("动态查询时的窗口数 = %d，期望 2", len(windows))
 	}
 	for _, window := range windows {
-		if window.Config().ID != panel.Config().ID && (!window.Config().Hidden || !window.Config().SkipTaskbar) {
+		if window.Config().ID == panel.Config().ID {
+			continue
+		}
+		if !window.Config().Hidden || !window.Config().SkipTaskbar {
 			test.Fatal("动态查询窗口未隐藏或未标记跳过任务栏")
+		}
+		if native {
+			if state := window.WindowState(); state.Visible || state.Focused {
+				test.Fatalf("隐藏会话显示或获取了焦点：%+v", state)
+			}
 		}
 	}
 	panel.Key("Enter")

@@ -72,6 +72,7 @@ func (h *marketTestHarness) publish(t *testing.T, state MarketState) {
 func marketTestEntry() market.Entry {
 	return market.Entry{
 		ID:          "dev.example.nspark-playground",
+		Source:      market.SourceOfficial,
 		Name:        "NSpark 插件测试台",
 		Description: "用于验证市场列表",
 		Category:    "效率工具",
@@ -178,6 +179,25 @@ func TestPluginMarketListDistinguishesThirdPartySource(t *testing.T) {
 	if got := h.surface.Find("id:plugin-market-source-latest-" + entry.ID).Text; !strings.Contains(got, "第三方") || !strings.Contains(got, "未验证") {
 		t.Fatalf("third-party source label = %q", got)
 	}
+}
+
+func TestPluginMarketUnknownSourceIsUnverified(test *testing.T) {
+	harness := startMarketTest(test)
+	harness.openMarket(test)
+	entry := marketTestEntry()
+	entry.Source = ""
+	harness.publish(test, MarketState{Entries: []market.Entry{entry}})
+	check := func() {
+		test.Helper()
+		visible := strings.Join(harness.surface.Texts(), "\n")
+		if strings.Contains(visible, "官方") || !strings.Contains(visible, "第三方 · 未验证") {
+			test.Fatalf("缺少来源的条目未标记为未验证：%q", visible)
+		}
+	}
+	check()
+	harness.surface.Press("id:plugin-market-banner")
+	harness.surface.WaitFor("id:plugin-market-detail", time.Second)
+	check()
 }
 
 func TestPluginMarketListAndInstall(t *testing.T) {

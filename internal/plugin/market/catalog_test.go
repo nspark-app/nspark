@@ -78,6 +78,7 @@ func TestParseCatalogRejectsInvalid(t *testing.T) {
 		{name: "未知格式版本", data: mutateCatalog(t, `"formatVersion": 1`, `"formatVersion": 2`)},
 		{name: "顶层未知字段", data: mutateCatalog(t, `"plugins"`, `"extra": true, "plugins"`)},
 		{name: "条目未知字段", data: mutateCatalog(t, `"version": "1.2.3"`, `"version": "1.2.3", "unknown": 1`)},
+		{name: "条目自报来源", data: mutateCatalog(t, `"version": "1.2.3"`, `"version": "1.2.3", "source": "official"`)},
 		{name: "重复插件 ID", data: []byte(`{"formatVersion":1,"plugins":[` +
 			`{"id":"dev.nspark.example","name":"A","repository":"nspark-dev/a","release":{"tag":"v1.0.0","asset":"a.nspp"},"version":"1.0.0","updatedAt":"2026-12-09T00:00:00Z"},` +
 			`{"id":"dev.nspark.example","name":"B","repository":"nspark-dev/b","release":{"tag":"v1.0.0","asset":"b.nspp"},"version":"1.0.0","updatedAt":"2026-12-09T00:00:00Z"}]}`)},

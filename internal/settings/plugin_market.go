@@ -318,6 +318,14 @@ func pluginMarketGrid(settings Options, state installflow.State, colors settings
 		StyleFunc: func() core.Style { return pluginMarketGridStyle(settings) }, Children: cards}
 }
 
+// 只有明确来自官方目录的条目才展示官方标签，与安装器的来源判定保持一致。
+func marketSourceLabel(entry market.Entry) string {
+	if entry.Source == market.SourceOfficial {
+		return "官方目录"
+	}
+	return "第三方 · 未验证"
+}
+
 // 紧凑横向卡片与参考截图保持同样的信息层级：图标、名称/简介、右侧动作。
 // 版本与权限留在可访问说明中，不把每张卡片堆成多层表单。
 func pluginMarketCard(settings Options, state installflow.State, colors settingsTheme,
@@ -325,10 +333,7 @@ func pluginMarketCard(settings Options, state installflow.State, colors settings
 ) core.Node {
 	label, enabled := pluginMarketInstallLabel(settings, state, snapshot, entry)
 	style := pluginMarketCategoryStyle(pluginMarketCategory(entry))
-	sourceLabel := "官方"
-	if entry.Source == market.SourceThirdParty {
-		sourceLabel = "第三方 · 未验证"
-	}
+	sourceLabel := marketSourceLabel(entry)
 	return core.View{TestID: "plugin-market-entry-" + section + "-" + entry.ID,
 		Role:  core.RoleButton,
 		Label: "查看插件详情：" + entry.Name,

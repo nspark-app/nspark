@@ -37,10 +37,7 @@ func pluginMarketBanner(snapshot MarketState, page *marketPageState, colors sett
 // pluginMarketBannerCard 展示当前推荐；手动轮换按钮位于卡片外，避免嵌套 pressable。
 func pluginMarketBannerCard(entries []market.Entry, page *marketPageState, colors settingsTheme) core.Node {
 	entry := entries[page.banner.Get()%uint64(len(entries))]
-	source := "官方目录"
-	if entry.Source == market.SourceThirdParty {
-		source = "第三方 · 未验证"
-	}
+	source := marketSourceLabel(entry)
 	return core.View{TestID: "plugin-market-banner-row", Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 8}, Children: []core.Node{
 		base.Button{
 			TestID: "plugin-market-banner", Label: "插件推荐：" + entry.Name,

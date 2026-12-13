@@ -24,10 +24,7 @@ func marketEntryByID(entries []market.Entry, id string) (market.Entry, bool) {
 func pluginMarketDetailView(settings Options, pluginState installflow.State, colors settingsTheme, snapshot MarketState, entry market.Entry, page *marketPageState) core.Node {
 	cx := colors.view
 	cx.OnBackPress(func() bool { page.closeDetail(); return true })
-	source := "官方目录"
-	if entry.Source == market.SourceThirdParty {
-		source = "第三方 · 未验证"
-	}
+	source := marketSourceLabel(entry)
 	asset := entry.Release.Asset
 	if asset == "" {
 		asset = "NSpark Release 资产"

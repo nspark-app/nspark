@@ -30,7 +30,7 @@ func TestCacheRoundTrip(t *testing.T) {
 	}
 	if loaded.Source != snapshot.Source || loaded.FetchedAt != snapshot.FetchedAt ||
 		len(loaded.Plugins) != 1 || loaded.Plugins[0].ID != snapshot.Plugins[0].ID ||
-		loaded.Plugins[0].Release.Asset != snapshot.Plugins[0].Release.Asset {
+		loaded.Plugins[0].Release.Asset != snapshot.Plugins[0].Release.Asset || loaded.Plugins[0].Source != SourceOfficial {
 		t.Fatalf("Load() = %+v, want %+v", loaded, snapshot)
 	}
 }
@@ -95,6 +95,21 @@ func TestCacheMissing(t *testing.T) {
 	}
 }
 
+func TestCacheRejectsOtherCatalogSource(test *testing.T) {
+	cache := Cache{Path: filepath.Join(test.TempDir(), "catalog.json"), ExpectedSource: SourceOfficial}
+	snapshot := testSnapshot(test)
+	if err := cache.Save(snapshot); err != nil {
+		test.Fatal(err)
+	}
+	cache.ExpectedSource = SourceThirdParty
+	if _, err := cache.Load(); !errors.Is(err, ErrInvalidCache) {
+		test.Fatalf("Load() error = %v, want ErrInvalidCache", err)
+	}
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
+		test.Fatalf("Save() error = %v, want ErrInvalidCache", err)
+	}
+}
+
 func TestCacheRejectsInvalidContent(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -125,6 +140,11 @@ func TestCacheSaveRejectsInvalidSnapshot(t *testing.T) {
 	snapshot.Source = "unknown-source"
 	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
 		t.Fatalf("Save() error = %v, want ErrInvalidCache", err)
+	}
+	snapshot = testSnapshot(t)
+	snapshot.Plugins[0].Source = SourceThirdParty
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Save(mixed sources) error = %v, want ErrInvalidCache", err)
 	}
 	snapshot = testSnapshot(t)
 	snapshot.FetchedAt = "not-a-time"

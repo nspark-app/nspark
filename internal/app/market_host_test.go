@@ -63,6 +63,7 @@ func startMarketSessionTest(t *testing.T, catalog, asset []byte,
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		notice = core.NewSignal(cx, "")
 		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", server.URL, prepare, notice)
+		session.client.ThirdPartySearchURL = server.URL + "/search/repositories"
 	}, testDesktopEnvironment())
 
 	return app, session, notice
@@ -146,6 +147,27 @@ func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
 	}
 }
 
+func TestMarketSessionPassesOfficialRepositoryToInstaller(test *testing.T) {
+	prepared := make(chan catalog.Source, 1)
+	app, session, _ := startMarketSessionTest(test, []byte(marketTestCatalog), []byte("package"), nil)
+	app.Post(func() {
+		session.prepareSource = func(_, _, _ string, source catalog.Source) error {
+			prepared <- source
+			return nil
+		}
+		session.refresh()
+	})
+	app.WaitUntil(3*time.Second, func() bool {
+		return marketSessionState(test, app, session).entries == 1
+	})
+	app.Post(func() { session.install(session.options().State().Entries[0]) })
+	app.WaitUntil(3*time.Second, func() bool { return len(prepared) != 0 })
+	want := catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"}
+	if got := <-prepared; got != want {
+		test.Fatalf("安装预览来源 = %+v，期望 %+v", got, want)
+	}
+}
+
 func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	app, session, _ := startMarketSessionTest(t, []byte(marketTestCatalog), []byte("payload"),
 		func(string, string, string) error { return nil })
@@ -209,6 +231,7 @@ func TestMarketStartupRefreshHonorsSetting(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		session = newMarketSession(context.Background(), cx, server.URL+"/catalog.json", "",
 			func(string, string, string) error { return nil }, core.NewSignal(cx, ""))
+		session.client.ThirdPartySearchURL = server.URL + "/search/repositories"
 	}, testDesktopEnvironment())
 
 	app.Post(func() { session.startupRefresh(func() bool { return false }) })
@@ -360,6 +383,7 @@ func TestMarketRefreshDiscoversThirdPartyWhenOfficialCatalogFails(t *testing.T) 
 		t.Fatalf("两路目录请求没有独立执行：official=%d third-party=%d", catalogRequests.Load(), discoveryRequests.Load())
 	}
 	if state.Error != marketMessageOfflineCached || state.ThirdPartyError != "" ||
+		state.Entries[0].Source != market.SourceOfficial || state.Entries[1].Source != market.SourceThirdParty ||
 		state.Entries[0].ID != "dev.example.nspark-playground" || state.Entries[1].ID != "dev.community.example" {
 		t.Fatalf("官方目录失败后社区结果状态错误：%+v", state)
 	}

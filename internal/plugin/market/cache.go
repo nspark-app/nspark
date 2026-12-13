@@ -26,6 +26,8 @@ type cacheWire struct {
 // 创建根目录以外的内容，也不缓存 Release 资产或安装包。
 type Cache struct {
 	Path string
+	// ExpectedSource 由宿主绑定缓存用途，防止两个目录的缓存混用。
+	ExpectedSource string
 }
 
 // Save 原子写入一份目录快照。
@@ -35,7 +37,7 @@ func (cache Cache) Save(snapshot Snapshot) error {
 	if cache.Path == "" {
 		return fmt.Errorf("%w: cache path is empty", ErrInvalidCache)
 	}
-	if snapshot.Source != SourceOfficial && snapshot.Source != SourceThirdParty {
+	if !cache.acceptsSource(snapshot.Source) {
 		return fmt.Errorf("%w: source %q", ErrInvalidCache, snapshot.Source)
 	}
 	if _, err := parseTimestamp(snapshot.FetchedAt); err != nil {
@@ -43,6 +45,12 @@ func (cache Cache) Save(snapshot Snapshot) error {
 	}
 	if err := validateCatalog(snapshot.Catalog); err != nil {
 		return fmt.Errorf("%w: %w", ErrInvalidCache, err)
+	}
+	// 缓存只保存一份来源，混合结果写回后会丢失各条目的来源。
+	for _, entry := range snapshot.Plugins {
+		if entry.Source != snapshot.Source {
+			return fmt.Errorf("%w: inconsistent entry source", ErrInvalidCache)
+		}
 	}
 	catalog, err := json.Marshal(snapshot.Catalog)
 	if err != nil {
@@ -115,21 +123,21 @@ func (cache Cache) Load() (Snapshot, error) {
 	if wire.FormatVersion != CatalogFormatVersion {
 		return Snapshot{}, fmt.Errorf("%w: format version %d", ErrInvalidCache, wire.FormatVersion)
 	}
-	if wire.Source != SourceOfficial && wire.Source != SourceThirdParty {
+	if !cache.acceptsSource(wire.Source) {
 		return Snapshot{}, fmt.Errorf("%w: source %q", ErrInvalidCache, wire.Source)
 	}
 	if _, err := parseTimestamp(wire.FetchedAt); err != nil {
 		return Snapshot{}, fmt.Errorf("%w: fetchedAt %q: %w", ErrInvalidCache, wire.FetchedAt, err)
 	}
-	catalog, err := ParseCatalog(wire.Catalog)
+	catalog, err := parseCatalog(wire.Catalog, wire.Source)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: %w", ErrInvalidCache, err)
 	}
 
-	if wire.Source == SourceThirdParty {
-		for index := range catalog.Plugins {
-			catalog.Plugins[index].Source = SourceThirdParty
-		}
-	}
 	return Snapshot{Catalog: catalog, Source: wire.Source, FetchedAt: wire.FetchedAt}, nil
+}
+
+func (cache Cache) acceptsSource(source string) bool {
+	return (source == SourceOfficial || source == SourceThirdParty) &&
+		(cache.ExpectedSource == "" || cache.ExpectedSource == source)
 }

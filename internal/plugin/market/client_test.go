@@ -53,11 +53,12 @@ func TestRefreshFetchesAndCaches(t *testing.T) {
 		t.Fatalf("Refresh() error = %v", err)
 	}
 	if snapshot.Source != SourceOfficial || snapshot.FetchedAt != "2026-12-09T12:00:00Z" ||
-		len(snapshot.Plugins) != 1 {
+		len(snapshot.Plugins) != 1 || snapshot.Plugins[0].Source != SourceOfficial {
 		t.Fatalf("Refresh() = %+v", snapshot)
 	}
 	cached, ok, err := client.LastCache()
-	if err != nil || !ok || cached.FetchedAt != snapshot.FetchedAt {
+	if err != nil || !ok || cached.FetchedAt != snapshot.FetchedAt ||
+		len(cached.Plugins) != 1 || cached.Plugins[0].Source != SourceOfficial {
 		t.Fatalf("LastCache() = %+v, %v, %v", cached, ok, err)
 	}
 }

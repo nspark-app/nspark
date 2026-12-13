@@ -88,8 +88,8 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 	var thirdPartyCache *market.Cache
 	if dir := cx.CacheDir(); dir != "" {
 		marketDir := filepath.Join(dir, "market")
-		cache = &market.Cache{Path: filepath.Join(marketDir, "catalog.json")}
-		thirdPartyCache = &market.Cache{Path: filepath.Join(marketDir, "third-party.json")}
+		cache = &market.Cache{Path: filepath.Join(marketDir, "catalog.json"), ExpectedSource: market.SourceOfficial}
+		thirdPartyCache = &market.Cache{Path: filepath.Join(marketDir, "third-party.json"), ExpectedSource: market.SourceThirdParty}
 	}
 	session.thirdPartyCache = thirdPartyCache
 	session.client = &market.Client{CatalogURL: catalogURL, ReleaseBaseURL: releaseBaseURL, Cache: cache, ThirdPartyCache: thirdPartyCache}

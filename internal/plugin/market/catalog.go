@@ -18,6 +18,11 @@ type catalogWire struct {
 // 精确的字段名和非法 UTF-8。随后检查格式版本、插件 ID 唯一性及每个条目的
 // 字段边界；任何一处失败都会拒绝整份目录，不返回部分结果。
 func ParseCatalog(data []byte) (Catalog, error) {
+	return parseCatalog(data, SourceOfficial)
+}
+
+// 条目来源由目录请求或缓存外层指定，不能由插件元数据自行声明。
+func parseCatalog(data []byte, source string) (Catalog, error) {
 	var wire catalogWire
 	if err := json.Unmarshal(data, &wire, json.RejectUnknownMembers(true)); err != nil {
 		return Catalog{}, fmt.Errorf("%w: %w", ErrInvalidCatalog, err)
@@ -27,6 +32,7 @@ func ParseCatalog(data []byte) (Catalog, error) {
 		Plugins:       make([]Entry, len(wire.Plugins)),
 	}
 	for index, entry := range wire.Plugins {
+		entry.Source = source
 		catalog.Plugins[index] = entry.Clone()
 	}
 	if err := validateCatalog(catalog); err != nil {

@@ -190,6 +190,28 @@ func TestSyncTargetWebDAVFormMapsAndClearsSecret(test *testing.T) {
 	}
 }
 
+func TestSyncPreviewHidesSecretRecordValues(test *testing.T) {
+	for _, testCase := range []struct {
+		name     string
+		recordID string
+		field    string
+		want     string
+	}{
+		{name: "secret value", recordID: "secret:github-token", field: "value", want: "已隐藏"},
+		{name: "credential field", recordID: "command:github", field: "credential", want: "已隐藏"},
+		{name: "ordinary command", recordID: "command:open-terminal", field: "action", want: `"wt.exe"`},
+	} {
+		test.Run(testCase.name, func(test *testing.T) {
+			got := syncPreviewValueText(testCase.recordID, testCase.field, SyncPreviewValue{
+				Present: true, Value: `"wt.exe"`,
+			})
+			if got != testCase.want {
+				test.Fatalf("preview text = %q, want %q", got, testCase.want)
+			}
+		})
+	}
+}
+
 func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
 	harness := startSyncTargetPage(test, SyncTargetState{})
 	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/unused.enc")

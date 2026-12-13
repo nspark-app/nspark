@@ -17,6 +17,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/synccredential"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
@@ -506,6 +507,17 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	var preview syncflow.Preview
 	if err == nil {
 		preview, err = plan.Preview()
+	}
+	if err == nil {
+		codec, codecErr := settingsview.NewSyncConfigurationCodec()
+		err = codecErr
+		if err == nil {
+			var hasCustomData bool
+			hasCustomData, err = codec.HasCustomData(preview.AutoMerged)
+			if err == nil && hasCustomData {
+				err = syncdata.ErrDataUnavailable
+			}
+		}
 	}
 	if err == nil {
 		job.mu.Lock()
@@ -1257,6 +1269,8 @@ func syncTargetProblem(err error) string {
 		return "目标已变化，不能复用旧身份；请重启后核对"
 	case errors.Is(err, syncprofile.ErrUnsupportedPlatform):
 		return "当前平台暂不支持同步目标"
+	case errors.Is(err, syncdata.ErrDataUnavailable):
+		return "同步包含尚未接入本机的数据类型；未修改本机或远端"
 	default:
 		return "同步目标不可用，已停止修改；请重启后核对"
 	}

@@ -2,12 +2,16 @@ package settings
 
 import (
 	"bytes"
+	"encoding/json/jsontext"
 	"errors"
 	"maps"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncpayload"
@@ -28,7 +32,7 @@ func TestSyncConfigurationCapturesPreferencesAndPortableInventory(test *testing.
 		test.Fatal(err)
 	}
 	encoded, err := codec.Encode(snapshot)
-	if err != nil || codec.Version() != 2 || bytes.Contains(encoded, []byte("private-value")) {
+	if err != nil || codec.Version() != 3 || bytes.Contains(encoded, []byte("private-value")) {
 		test.Fatalf("Encode: %v", err)
 	}
 	decoded, err := codec.Decode(encoded)
@@ -75,7 +79,11 @@ func TestSyncConfigurationRejectsAuthorityAndVersionMismatches(test *testing.T) 
 		test.Fatal(err)
 	}
 	if decoded, err := codec.Decode(old); decoded != nil || !errors.Is(err, syncpayload.ErrInvalidPayload) {
-		test.Fatalf("v1 was silently reinterpreted as v2: %v", err)
+		test.Fatalf("v1 was silently reinterpreted as v3: %v", err)
+	}
+	oldV2 := []byte(`{"format":"nspark.sync.payload","version":2,"records":{"preferences":{"tombstone":false,"fields":{}}}}`)
+	if decoded, err := codec.Decode(oldV2); decoded != nil || !errors.Is(err, syncpayload.ErrInvalidPayload) {
+		test.Fatalf("v2 was silently reinterpreted as v3: %v", err)
 	}
 	inventory, err := syncinventory.Capture([]catalog.Record{configurationTestRecord(test)}, nil)
 	if err != nil {
@@ -105,6 +113,80 @@ func TestSyncConfigurationRejectsAuthorityAndVersionMismatches(test *testing.T) 
 				subtest.Fatalf("Encode: %v", err)
 			}
 		})
+	}
+}
+
+func TestSyncConfigurationCapturesExplicitCustomDataAndProtectsUnknownSource(test *testing.T) {
+	preferences, err := NewSyncPreferencesCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	preferenceSnapshot, err := preferences.Snapshot(map[string]string{appearanceStorageKey: "dark"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	customData := syncdata.Records{
+		Commands: []syncdata.Command{{ID: "open-terminal", Name: "打开终端", Trigger: "term", Action: "wt.exe", Enabled: true}},
+		Aliases:  []syncdata.Alias{{ID: "settings", Alias: "设置", Target: "app-settings", Enabled: true}},
+		Secrets:  []syncdata.Secret{{ID: "api-token", Kind: "token", Value: "secret-value"}},
+	}
+	snapshot, err := BuildSyncConfigurationSnapshotWithData(preferenceSnapshot, nil, &customData, nil, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	codec, err := NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	encoded, err := codec.Encode(snapshot)
+	if err != nil || !bytes.Contains(encoded, []byte("secret-value")) {
+		test.Fatalf("secret missing at the encryption boundary: %v", err)
+	}
+	decoded, err := codec.Decode(encoded)
+	if err != nil {
+		test.Fatal(err)
+	}
+	checkpoint, err := codec.InventoryCheckpoint(snapshot, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	got, err := codec.CustomData(decoded)
+	if err != nil || !reflect.DeepEqual(got, customData) {
+		test.Fatalf("CustomData() = %+v, %v", got, err)
+	}
+	hasCustomData, err := codec.HasCustomData(decoded)
+	if err != nil || !hasCustomData {
+		test.Fatalf("HasCustomData() = %v, %v", hasCustomData, err)
+	}
+	if _, err := BuildSyncConfigurationSnapshot(preferenceSnapshot, nil, snapshot, checkpoint); !errors.Is(err, syncdata.ErrDataUnavailable) {
+		test.Fatalf("missing data source should not delete remote records: %v", err)
+	}
+	empty := syncdata.Records{}
+	deleted, err := BuildSyncConfigurationSnapshotWithData(preferenceSnapshot, nil, &empty, snapshot, checkpoint)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for key, record := range deleted {
+		if strings.HasPrefix(key, syncdata.CommandPrefix) || strings.HasPrefix(key, syncdata.AliasPrefix) || strings.HasPrefix(key, syncdata.SecretPrefix) {
+			if !record.Tombstone {
+				test.Fatalf("explicit empty local data did not tombstone %s", key)
+			}
+		}
+	}
+	mutated := snapshot.Clone()
+	mutated[syncdata.SecretPrefix+"api-token"].Fields["kind"] = []byte(`"unsupported"`)
+	if data, err := codec.Encode(mutated); data != nil || !errors.Is(err, syncpayload.ErrInvalidPayload) {
+		test.Fatalf("unsupported secret kind accepted: %v", err)
+	}
+	tombstones := snapshot.Clone()
+	for key := range tombstones {
+		if strings.HasPrefix(key, syncdata.CommandPrefix) || strings.HasPrefix(key, syncdata.AliasPrefix) || strings.HasPrefix(key, syncdata.SecretPrefix) {
+			tombstones[key] = syncmerge.Record{ID: key, Fields: map[string]jsontext.Value{}, Tombstone: true}
+		}
+	}
+	hasCustomData, err = codec.HasCustomData(tombstones)
+	if err != nil || hasCustomData {
+		test.Fatalf("tombstone-only custom data reported as live: %v, %v", hasCustomData, err)
 	}
 }
 

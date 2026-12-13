@@ -8,13 +8,14 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncpayload"
 )
 
-// SyncConfigurationCodec 是偏好与可移植插件清单的候选 schema v2。
-// v1 仅偏好的实验载荷不静默升级；本类型不包含自动安装、授权或本地提交动作。
+// SyncConfigurationCodec 是偏好、插件安装意图和自定义数据的同步 schema v3。
+// 旧版载荷不静默升级；本类型不包含自动安装、授权或本地提交动作。
 type SyncConfigurationCodec struct {
 	payload *syncpayload.Codec
 }
@@ -22,7 +23,10 @@ type SyncConfigurationCodec struct {
 var resolveSyncConfigurationCodec = sync.OnceValues(func() (*syncpayload.Codec, error) {
 	schema := syncPreferencesSchema()
 	schema.PatternProperties = map[string]*jsonschema.Schema{syncinventory.RecordPattern: syncinventory.RecordSchema()}
-	return syncpayload.New(2, schema)
+	for pattern, recordSchema := range syncdata.Schema().PatternProperties {
+		schema.PatternProperties[pattern] = recordSchema
+	}
+	return syncpayload.New(3, schema)
 })
 
 func NewSyncConfigurationCodec() (*SyncConfigurationCodec, error) {
@@ -86,6 +90,23 @@ func CaptureSyncConfiguration(
 	return BuildSyncConfigurationSnapshot(preferences, captured, baseline, checkpoint)
 }
 
+// CaptureSyncConfigurationWithData 在调用方已取得完整的自定义指令、别名和秘密
+// 快照时构建配置。data 为 nil 表示本机数据源不可用，会保护远端存活记录；传入
+// 非 nil 的空 Records 才表示用户确认本机没有这些数据。
+func CaptureSyncConfigurationWithData(
+	scope *core.Scope,
+	records []catalog.Record,
+	data *syncdata.Records,
+	baseline syncmerge.Snapshot,
+	checkpoint *syncinventory.Checkpoint,
+) (syncmerge.Snapshot, error) {
+	preferences, captured, err := CaptureSyncConfigurationInput(scope, records, nil)
+	if err != nil {
+		return nil, err
+	}
+	return BuildSyncConfigurationSnapshotWithData(preferences, captured, data, baseline, checkpoint)
+}
+
 // CaptureSyncConfigurationInput 在图线程捕获偏好和已安装记录的独立副本。
 // 宿主可先读取远端已应用基线，再把这些副本交给后台构建完整同步快照。
 func CaptureSyncConfigurationInput(
@@ -112,6 +133,18 @@ func BuildSyncConfigurationSnapshot(
 	baseline syncmerge.Snapshot,
 	checkpoint *syncinventory.Checkpoint,
 ) (syncmerge.Snapshot, error) {
+	return BuildSyncConfigurationSnapshotWithData(preferences, records, nil, baseline, checkpoint)
+}
+
+// BuildSyncConfigurationSnapshotWithData 在后台组合图线程已捕获的本地输入和
+// 自定义数据。自定义数据源缺失时拒绝把远端记录误判为本地删除。
+func BuildSyncConfigurationSnapshotWithData(
+	preferences syncmerge.Snapshot,
+	records []catalog.Record,
+	data *syncdata.Records,
+	baseline syncmerge.Snapshot,
+	checkpoint *syncinventory.Checkpoint,
+) (syncmerge.Snapshot, error) {
 	codec, err := NewSyncConfigurationCodec()
 	if err != nil {
 		return nil, err
@@ -127,10 +160,13 @@ func BuildSyncConfigurationSnapshot(
 		return nil, err
 	}
 	if baseline != nil {
-		data, err := codec.Encode(baseline)
-		clear(data)
+		encoded, err := codec.Encode(baseline)
+		clear(encoded)
 		if err != nil {
 			return nil, err
+		}
+		if data == nil && syncdata.HasLiveRecords(configurationCustomData(baseline)) {
+			return nil, syncdata.ErrDataUnavailable
 		}
 	}
 	var inventory syncmerge.Snapshot
@@ -145,9 +181,22 @@ func BuildSyncConfigurationSnapshot(
 	if err != nil {
 		return nil, err
 	}
+	customBaseline := configurationCustomData(baseline)
+	var custom syncmerge.Snapshot
+	if data == nil {
+		custom = customBaseline
+	} else {
+		custom, err = syncdata.Capture(*data, customBaseline)
+		if err != nil {
+			return nil, err
+		}
+	}
+	for key, record := range custom {
+		inventory[key] = record
+	}
 	inventory[syncPreferencesRecordID] = preferences[syncPreferencesRecordID].Clone()
-	data, err := codec.Encode(inventory)
-	clear(data)
+	encoded, err := codec.Encode(inventory)
+	clear(encoded)
 	if err != nil {
 		return nil, err
 	}
@@ -200,11 +249,35 @@ func (codec *SyncConfigurationCodec) Plugins(snapshot syncmerge.Snapshot) ([]syn
 	return syncinventory.List(configurationInventory(snapshot))
 }
 
+// CustomData 提取验证后的自定义同步数据。秘密值仅应在上层已完成认证解密
+// 且即将交给本地秘密存储的路径读取，调用方负责清理自身持有的字符串。
+func (codec *SyncConfigurationCodec) CustomData(snapshot syncmerge.Snapshot) (syncdata.Records, error) {
+	data, err := codec.Encode(snapshot)
+	clear(data)
+	if err != nil {
+		return syncdata.Records{}, err
+	}
+	return syncdata.List(configurationCustomData(snapshot))
+}
+
+// HasCustomData 只判断候选是否含有当前设置页尚未接入的自定义记录，不读取字段值。
+func (codec *SyncConfigurationCodec) HasCustomData(snapshot syncmerge.Snapshot) (bool, error) {
+	data, err := codec.Encode(snapshot)
+	clear(data)
+	if err != nil {
+		return false, err
+	}
+	return syncdata.HasLiveRecords(configurationCustomData(snapshot)), nil
+}
+
 func validateConfiguration(snapshot syncmerge.Snapshot) error {
 	if _, err := syncPreferenceValues(snapshot); err != nil {
 		return err
 	}
 	if err := syncinventory.Validate(configurationInventory(snapshot)); err != nil {
+		return syncpayload.ErrInvalidPayload
+	}
+	if err := syncdata.Validate(configurationCustomData(snapshot)); err != nil {
 		return syncpayload.ErrInvalidPayload
 	}
 	return nil
@@ -218,4 +291,14 @@ func configurationInventory(snapshot syncmerge.Snapshot) syncmerge.Snapshot {
 		}
 	}
 	return inventory
+}
+
+func configurationCustomData(snapshot syncmerge.Snapshot) syncmerge.Snapshot {
+	data := make(syncmerge.Snapshot)
+	for key, record := range snapshot {
+		if strings.HasPrefix(key, syncdata.CommandPrefix) || strings.HasPrefix(key, syncdata.AliasPrefix) || strings.HasPrefix(key, syncdata.SecretPrefix) {
+			data[key] = record.Clone()
+		}
+	}
+	return data
 }

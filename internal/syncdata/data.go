@@ -47,6 +47,8 @@ var (
 	ErrDuplicateID = errors.New("syncdata: duplicate id")
 	// ErrInvalidSecret 表示秘密记录类型或值不符合约束。
 	ErrInvalidSecret = errors.New("syncdata: invalid secret")
+	// ErrDataUnavailable 表示接收方没有对应的完整本地数据源，拒绝隐式删除远端记录。
+	ErrDataUnavailable = errors.New("syncdata: local data is unavailable")
 )
 
 // Command 是用户创建的可同步指令定义。Action 由上层命令执行器解释，
@@ -81,6 +83,19 @@ type Records struct {
 	Commands []Command
 	Aliases  []Alias
 	Secrets  []Secret
+}
+
+// HasLiveRecords 判断快照是否包含存活的自定义数据记录。
+func HasLiveRecords(snapshot syncmerge.Snapshot) bool {
+	for key, record := range snapshot {
+		if record.Tombstone {
+			continue
+		}
+		if strings.HasPrefix(key, CommandPrefix) || strings.HasPrefix(key, AliasPrefix) || strings.HasPrefix(key, SecretPrefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // Schema 返回自定义数据记录的根 schema，供主配置载荷组合使用。

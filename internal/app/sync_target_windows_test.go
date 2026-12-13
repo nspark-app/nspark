@@ -22,6 +22,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/synccredential"
 	"github.com/nspark-dev/nspark/internal/syncdata"
@@ -642,6 +643,9 @@ func TestCustomDataManagementWorksWithoutSyncProfile(test *testing.T) {
 	vault := &syncTestVault{}
 	app, host := startSyncTargetHost(test, vault, nil)
 	waitSyncTargetIdle(app, host)
+	if state := waitCustomDataIdle(app, host); !state.Ready || vault.reads != 0 || vault.writes != 0 {
+		t.Fatal("新设备启动时不应创建空数据密钥或要求手动刷新")
+	}
 	options := host.customDataOptions()
 	loaded := make(chan error, 1)
 	app.Post(func() { options.Load(test.Context(), func(err error) { loaded <- err }) })
@@ -687,6 +691,111 @@ func TestCustomDataManagementWorksWithoutSyncProfile(test *testing.T) {
 	}
 	app.Post(host.Close)
 	app.Settle()
+}
+
+func TestLauncherRestoresAliasesFromLocalStore(test *testing.T) {
+	vault := &syncTestVault{}
+	application := New(nil, noApplications, nil, nil, nil)
+	application.EnableSyncTargetSettings()
+	application.syncCredentials = vault
+	app := nsgotest.StartApp(test, func(owner *core.Scope) {
+		directory, err := syncprofile.EnsureDirectory(owner.Context(), owner.DataDir(), "sync")
+		if err != nil {
+			test.Fatal(err)
+		}
+		key, err := syncdata.NewKey()
+		if err != nil {
+			test.Fatal(err)
+		}
+		defer clear(key)
+		if err := vault.Set(customDataCredentialID(), key); err != nil {
+			test.Fatal(err)
+		}
+		store, err := syncdata.OpenStore(owner.Context(), directory, key)
+		if err != nil {
+			test.Fatal(err)
+		}
+		_, err = store.Replace(owner.Context(), "", syncdata.Records{Aliases: []syncdata.Alias{
+			{ID: "theme", Alias: "夜间模式", Target: appAppearanceID, Enabled: true},
+		}})
+		if err := errors.Join(err, store.Close()); err != nil {
+			test.Fatal(err)
+		}
+		application.start(test.Context(), owner)
+	}, testDesktopEnvironment())
+	panel := launcherPanel(test, app)
+	panel.Type("id:launcher-query", "yejianmoshi")
+	settleLauncherSearch(app)
+	panel.WaitFor(`role:option "外观设置"`, 5*time.Second)
+	panel.Key("Enter")
+	panel.Find("id:app-settings-theme")
+}
+
+func TestAliasIndexFollowsLocalEditsAndPluginSnapshots(test *testing.T) {
+	app, host := startSyncTargetHost(test, &syncTestVault{}, nil)
+	waitSyncTargetIdle(app, host)
+	const pluginID = "plugin:dev.test.tools#clock"
+	entries := []search.Entry{
+		{ID: "setting:screen", Title: "Screen", Kind: search.Setting},
+		{ID: "app:local", Title: "Local", Kind: search.Application},
+		{ID: pluginID, Title: "Clock", Kind: search.Plugin},
+	}
+	var base *core.Signal[*search.Index]
+	var index func() *search.Index
+	app.Post(func() {
+		base = core.NewSignal(host.owner, search.NewIndex(entries[:2]))
+		index = host.indexWithAliases(base.Get)
+	})
+	app.Settle()
+	check := func(query, want string) {
+		test.Helper()
+		var got []search.Entry
+		app.Post(func() { got = index().Match(query) })
+		app.Settle()
+		if want == "" && len(got) != 0 || want != "" && (len(got) != 1 || got[0].ID != want) {
+			test.Fatalf("查询 %q 得到 %+v，期望 ID %q", query, got, want)
+		}
+	}
+	options := host.customDataOptions()
+	edit := func(alias syncdata.Alias, action func(context.Context, string, syncdata.Alias, func(error))) {
+		test.Helper()
+		result := make(chan error, 1)
+		app.Post(func() {
+			action(test.Context(), options.State().View.Revision, alias, func(err error) { result <- err })
+		})
+		waitCustomDataIdle(app, host)
+		if err := <-result; err != nil {
+			test.Fatal(err)
+		}
+	}
+	alias := syncdata.Alias{ID: "clock", Alias: "闹钟", Target: pluginID, Enabled: true}
+	edit(alias, options.CreateAlias)
+	check("闹钟", "")
+	app.Post(func() { base.Set(search.NewIndex(entries)) })
+	check("闹钟", pluginID)
+	app.Post(func() { base.Set(search.NewIndex(entries[:2])) })
+	check("闹钟", "")
+	alias.Alias, alias.Target = "屏幕", entries[0].ID
+	edit(alias, options.UpdateAlias)
+	check("pingmu", entries[0].ID)
+	alias.Enabled = false
+	edit(alias, options.UpdateAlias)
+	check("屏幕", "")
+	alias.Enabled, alias.Target = true, entries[1].ID
+	edit(alias, options.UpdateAlias)
+	check("屏幕", "")
+	alias.Target = entries[0].ID
+	edit(alias, options.UpdateAlias)
+	check("屏幕", entries[0].ID)
+	app.Post(func() {
+		options.DeleteAlias(test.Context(), options.State().View.Revision, alias.ID, func(err error) {
+			if err != nil {
+				test.Error(err)
+			}
+		})
+	})
+	waitCustomDataIdle(app, host)
+	check("屏幕", "")
 }
 
 func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {

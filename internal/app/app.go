@@ -22,6 +22,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/search"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/telemetry"
 )
 
@@ -202,12 +203,12 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	// 应用和插件分别持有最后一次合法快照，合并 memo 保证任一来源更新时另一方不被覆盖。
 	applicationIndex := core.NewSignal(cx, search.NewIndex(a.settings))
 	pluginIndex := core.NewSignal(cx, search.NewIndex(nil))
-	index := core.NewMemo(cx, func() *search.Index {
+	staticIndex := core.NewMemo(cx, func() *search.Index {
 		return search.MergeIndexes(applicationIndex.Get(), pluginIndex.Get())
 	})
 	brand := core.MustParseSVG(brandSVG)
 	host := &launcherHost{
-		app: a, cx: cx, index: index.Get, brand: brand, log: a.log,
+		app: a, cx: cx, index: staticIndex.Get, brand: brand, log: a.log,
 	}
 	telemetryManager, telemetryErr := telemetry.New(ctx, cx.Storage(), a.telemetrySender, telemetry.Options{
 		Disabled: !settingsview.ReadSavedTelemetry(cx),
@@ -240,6 +241,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		syncHost = newSyncTargetHost(cx, a.syncCredentials)
 		syncHost.installer = installer
 		syncHost.githubClient = a.githubClient
+		host.index = syncHost.indexWithAliases(staticIndex.Get)
 	}
 	host.installer = installer
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
@@ -510,6 +512,30 @@ func (a *Application) launcherContent(
 			},
 		})
 	}
+}
+
+// indexWithAliases 只订阅可同步的静态入口别名。开始菜单 ID 含本机路径，不能作为跨设备目标。
+func (host *syncTargetHost) indexWithAliases(base func() *search.Index) func() *search.Index {
+	aliases := core.NewMemoFunc(host.owner, func() []syncdata.Alias {
+		state := host.customDataState.Get()
+		if !state.Ready {
+			return nil
+		}
+		return state.View.Aliases
+	}, slices.Equal[[]syncdata.Alias])
+	return core.NewMemo(host.owner, func() *search.Index {
+		keywords := make(map[string][]string)
+		for _, alias := range aliases.Get() {
+			if !alias.Enabled {
+				continue
+			}
+			switch prefix, _, _ := strings.Cut(alias.Target, ":"); prefix {
+			case "nspark", "setting", "plugin":
+				keywords[alias.Target] = append(keywords[alias.Target], alias.Alias)
+			}
+		}
+		return base().WithKeywordsByID(keywords)
+	}).Get
 }
 
 // loadApplicationsAsync 先发布可搜索的应用名称，再补图标；慢图标不阻塞应用搜索。

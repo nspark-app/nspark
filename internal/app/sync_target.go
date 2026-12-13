@@ -81,11 +81,16 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 	host := &syncTargetHost{
 		owner: owner, ctx: ctx, cancel: cancel, dataDir: owner.DataDir(), credentials: credentials,
 		state:           core.NewSignal(owner, settingsview.SyncTargetState{}),
-		customDataState: core.NewSignal(owner, &settingsview.CustomDataState{}),
+		customDataState: core.NewSignal(owner, &settingsview.CustomDataState{Busy: true}),
 		githubState:     core.NewSignal(owner, &settingsview.GitHubAccountState{}),
 	}
 	owner.Cleanup(host.Close)
-	host.run(ctx, host.load, nil)
+	var dataErr error
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		state, err := host.load(operation)
+		dataErr = host.loadExistingCustomData(operation)
+		return state, err
+	}, func(error) { host.publishCustomData(dataErr) })
 	return host
 }
 
@@ -182,6 +187,37 @@ func (host *syncTargetHost) customDataSnapshot() settingsview.CustomDataState {
 	return state.Clone()
 }
 
+// 启动时只打开已有数据。首次保存或主动刷新之前，不为新用户生成本机密钥。
+func (host *syncTargetHost) loadExistingCustomData(ctx context.Context) error {
+	directory, err := syncprofile.EnsureDirectory(ctx, host.dataDir, "sync")
+	if err != nil {
+		return err
+	}
+	_, err = os.Lstat(filepath.Join(directory, "data.json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return syncdata.ErrStore
+	}
+	return host.ensureCustomDataStore(ctx)
+}
+
+// 串行写入结束后在图线程读取已确认的内存快照。即使检查点失败，也要反映已提交的本机变更。
+func (host *syncTargetHost) publishCustomData(operationErr error) error {
+	state := settingsview.CustomDataState{Ready: operationErr == nil}
+	if host.customDataRepo != nil {
+		view, err := host.customDataRepo.View()
+		state.Ready, state.View = err == nil, view
+		if err != nil {
+			operationErr = err
+		}
+	}
+	state.Problem = customDataProblem(operationErr)
+	host.customDataState.Set(&state)
+	return operationErr
+}
+
 func (host *syncTargetHost) runCustomData(
 	ctx context.Context,
 	work func(context.Context, *syncdata.Repository) error,
@@ -236,14 +272,6 @@ func (host *syncTargetHost) runCustomData(
 		if err == nil {
 			err = work(operation, host.customDataRepo)
 		}
-		var view syncdata.View
-		if host.customDataRepo != nil {
-			var viewErr error
-			view, viewErr = host.customDataRepo.View()
-			if err == nil {
-				err = viewErr
-			}
-		}
 		host.owner.Post(func() {
 			if host.closed {
 				return
@@ -252,14 +280,7 @@ func (host *syncTargetHost) runCustomData(
 			targetState := host.state.GetUntracked()
 			targetState.Busy = false
 			host.state.Set(targetState)
-			current := host.customDataSnapshot()
-			current.Busy = false
-			if host.customDataRepo != nil && (view.Revision != "" || err == nil) {
-				current.Ready, current.View = true, view
-			}
-			current.Problem = customDataProblem(err)
-			host.customDataState.Set(&current)
-			done(err)
+			done(host.publishCustomData(err))
 		})
 	})
 }
@@ -1280,6 +1301,9 @@ func (host *syncTargetHost) finishRecovery(job *syncPreviewJob, err error) {
 	}
 	host.releasePreviewResources(job)
 	host.recoveryJob = nil
+	if host.customDataRepo != nil {
+		host.publishCustomData(nil)
+	}
 	host.busy = false
 	state := host.state.GetUntracked()
 	state.Busy, state.PreviewBusy = false, false
@@ -1522,6 +1546,9 @@ func (host *syncTargetHost) finishCommit(job *syncPreviewJob, committed syncComm
 		}
 		host.releasePreviewResources(job)
 		host.previewJob = nil
+		if host.customDataRepo != nil {
+			host.publishCustomData(nil)
+		}
 		host.busy = false
 		state := host.state.GetUntracked()
 		state.Busy, state.PreviewBusy, state.PreviewReady = false, false, false

@@ -329,7 +329,7 @@ func customDataPage(scope *core.Scope, options CustomDataOptions, colors setting
 	)
 
 	aliasCard := formCard("app-settings-custom-aliases", "搜索别名",
-		"将一个别名映射到宿主定义的稳定目标 ID；不会在此处启动目标。",
+		"支持 NSpark 设置、系统设置和已启用的静态插件入口。目标不可用时别名保留，搜索不会显示该入口。请勿填写本机路径。",
 		field("app-settings-custom-alias-value", "别名", "例如：设置", aliasValue.Get, aliasValue.Set, 256, false),
 		field("app-settings-custom-alias-target", "目标 ID", "例如：nspark:settings", aliasTarget.Get, aliasTarget.Set, 256, false),
 		customDataEnabledSwitch("app-settings-custom-alias-enabled", "启用此别名", aliasEnabled, colors, operationDisabled),

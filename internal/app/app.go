@@ -68,10 +68,11 @@ type Application struct {
 	// durablePreferences 由正式组合根开启；测试默认保留注入的 NSGo 内存存储。
 	durablePreferences bool
 	// syncTargets 由正式组合根启用本机目标设置；不表示启用远端同步。
-	syncTargets     bool
-	syncCredentials credentialVault
-	githubClient    *githubaccount.Client
-	telemetrySender telemetry.Sender
+	syncTargets        bool
+	syncCredentials    credentialVault
+	githubClient       *githubaccount.Client
+	telemetrySender    telemetry.Sender
+	telemetryOSVersion string
 	// openSettingsSection 在宿主设置入口被选中时切换到指定分组；nil 时
 	// 仅“NSpark 设置”入口可用。
 	openSettingsSection func(string)
@@ -123,9 +124,33 @@ func (a *Application) EnableGitHubAccount(client *githubaccount.Client) {
 	a.githubClient = client
 }
 
-// SetTelemetrySender 注入可选的匿名统计传输适配器；未注入时统计事件不联网。
-func (a *Application) SetTelemetrySender(sender telemetry.Sender) {
+// SetTelemetrySender 注入可选的匿名统计传输适配器和系统大版本。
+func (a *Application) SetTelemetrySender(sender telemetry.Sender, osVersion string) {
 	a.telemetrySender = sender
+	a.telemetryOSVersion = osVersion
+}
+
+func (a *Application) startTelemetry(ctx context.Context, cx *core.Scope) (*telemetry.Manager, settingsview.TelemetryOptions) {
+	manager, err := telemetry.New(ctx, cx.Storage(), a.telemetrySender, telemetry.Options{
+		Disabled:  !settingsview.ReadSavedTelemetry(cx),
+		OSVersion: a.telemetryOSVersion,
+	})
+	if err != nil {
+		if a.log != nil {
+			a.log.Warn("匿名统计初始化失败；统计设置暂不可用")
+		}
+		return nil, settingsview.TelemetryOptions{}
+	}
+	cx.Cleanup(manager.Close)
+	enabled := core.NewSignal(cx, manager.Enabled())
+	return manager, settingsview.TelemetryOptions{
+		Value: enabled.Get,
+		Change: func(next bool) {
+			manager.SetEnabled(next)
+			enabled.Set(manager.Enabled())
+		},
+		ResetID: func() error { return manager.ResetInstallID(cx.Storage()) },
+	}
 }
 
 // New 注入搜索与桌面依赖；本地安装必须由调用方额外显式配置。
@@ -210,17 +235,8 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	host := &launcherHost{
 		app: a, cx: cx, index: staticIndex.Get, brand: brand, log: a.log,
 	}
-	telemetryManager, telemetryErr := telemetry.New(ctx, cx.Storage(), a.telemetrySender, telemetry.Options{
-		Disabled: !settingsview.ReadSavedTelemetry(cx),
-	})
-	if telemetryErr != nil {
-		if a.log != nil {
-			a.log.Warn("匿名统计初始化失败；统计设置暂不可用")
-		}
-	} else {
-		host.telemetry = telemetryManager
-		cx.Cleanup(telemetryManager.Close)
-	}
+	telemetryManager, telemetrySettings := a.startTelemetry(ctx, cx)
+	host.telemetry = telemetryManager
 	pluginOptions := a.pluginInstall
 	if pluginOptions.RunDataMigration == nil {
 		pluginOptions.RunDataMigration = host.runDataMigration
@@ -308,17 +324,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		autoPaste.Set(settingsview.ReadSavedAutoPaste(cx))
 		updates.Set(settingsview.ReadSavedPluginUpdateCheck(cx))
 	})
-	if telemetryManager != nil {
-		telemetryEnabled := core.NewSignal(cx, telemetryManager.Enabled())
-		settings.Telemetry = settingsview.TelemetryOptions{
-			Value: telemetryEnabled.Get,
-			Change: func(enabled bool) {
-				telemetryManager.SetEnabled(enabled)
-				telemetryEnabled.Set(enabled)
-			},
-			ResetID: func() error { return telemetryManager.ResetInstallID(cx.Storage()) },
-		}
-	}
+	settings.Telemetry = telemetrySettings
 	settings.About = settingsview.AboutOptions{
 		Version: func() string { return Version }, Icon: brand,
 		CheckUpdates: func() { updater.Check(cx) },

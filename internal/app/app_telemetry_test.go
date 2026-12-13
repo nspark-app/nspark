@@ -1,7 +1,10 @@
 package app
 
 import (
+	"context"
+	"errors"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
@@ -9,6 +12,56 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/telemetry"
 )
+
+type telemetryReports chan telemetry.Report
+
+func (reports telemetryReports) Send(ctx context.Context, report telemetry.Report) error {
+	select {
+	case reports <- report:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+func TestTelemetrySettingsControlSender(test *testing.T) {
+	reports := make(telemetryReports, 3)
+	application := &Application{}
+	application.SetTelemetrySender(reports, "11")
+	var manager *telemetry.Manager
+	panel := nsgotest.Start(test, func(scope *core.Scope) core.Node {
+		var options settingsview.TelemetryOptions
+		manager, options = application.startTelemetry(test.Context(), scope)
+		return settingsview.Content(scope, settingsview.Options{
+			Section: core.NewSignal(scope, settingsview.SectionGeneral), Telemetry: options,
+		})(scope)
+	}, testDesktopEnvironment(), nsgotest.Storage(map[string]string{"telemetry.enabled": "0"}), nsgotest.Size(800, 556))
+	event := telemetry.Event{Type: telemetry.EventInstall, PluginID: "dev.example.tool", PluginVersion: "1.0.0"}
+	if !errors.Is(manager.Record(event), telemetry.ErrDisabled) {
+		test.Fatal("没有应用已保存的统计开关")
+	}
+	panel.Press("id:app-settings-telemetry")
+	event.Type = telemetry.EventUse
+	if err := manager.Record(event); err != nil {
+		test.Fatal(err)
+	}
+	select {
+	case report := <-reports:
+		if report.Type != telemetry.EventUse || report.OSVersion != "11" || report.InstallID != manager.InstallID() {
+			test.Fatal("启用后未收到含系统大版本与当前匿名标识的使用事件")
+		}
+	case <-time.After(time.Second):
+		test.Fatal("启用后未收到报告")
+	}
+	panel.Press("id:app-settings-telemetry")
+	if !errors.Is(manager.Record(event), telemetry.ErrDisabled) {
+		test.Fatal("关闭后仍能记录事件")
+	}
+	manager.Close()
+	if len(reports) != 0 {
+		test.Fatal("关闭后仍有上报")
+	}
+}
 
 // TestSettingsResetsTelemetryID 验证真实组合根接线，不创建远端 Sender 或使用用户 KV。
 func TestSettingsResetsTelemetryID(test *testing.T) {

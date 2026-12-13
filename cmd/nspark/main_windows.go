@@ -36,7 +36,7 @@ func main() {
 	)
 	a.EnablePreferencePersistence()
 	a.EnableSyncTargetSettings()
-	configureTelemetry(a)
+	a.SetTelemetrySender(telemetryConfiguration())
 	if clientID := os.Getenv("NSPARK_GITHUB_OAUTH_CLIENT_ID"); clientID != "" {
 		client, err := githubaccount.New(githubaccount.Config{ClientID: clientID})
 		if err != nil {
@@ -52,16 +52,16 @@ func main() {
 	}
 }
 
-func configureTelemetry(application *app.Application) {
+func telemetryConfiguration() (telemetry.Sender, string) {
 	endpoint := os.Getenv("NSPARK_TELEMETRY_ENDPOINT")
 	if endpoint == "" {
-		return
+		return nil, ""
 	}
 	token := os.Getenv("NSPARK_TELEMETRY_INGEST_TOKEN")
 	sender, err := telemetry.NewHTTPSender(endpoint, token, nil)
 	if err != nil {
 		slog.Error("匿名统计端点配置不可用；统计保持离线")
-		return
+		return nil, ""
 	}
-	application.SetTelemetrySender(sender)
+	return sender, windows.TelemetryVersion()
 }

@@ -34,6 +34,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
+		{name: "open-url", permission: capability.OpenURL},
 	} {
 		test.Run(example.name, func(test *testing.T) {
 			projectDir := filepath.Join(test.TempDir(), "project")
@@ -97,6 +98,8 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 				verifyGeneratedFileWrite(test, harness)
 			case "background":
 				verifyGeneratedBackgroundTimer(test, harness)
+			case "open-url":
+				verifyGeneratedOpenURL(test, harness)
 			}
 		})
 	}
@@ -170,5 +173,16 @@ func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness) {
 	harness.app.Advance(2 * time.Second)
 	if got := harness.surface.Find("id:example-status").Text; got != duringHide {
 		test.Fatalf("停止按钮后计时仍在运行：%q → %q", duringHide, got)
+	}
+}
+
+func verifyGeneratedOpenURL(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	harness.surface.Press("id:example-action")
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return harness.surface.Find("id:example-status").Text == "已交给浏览器打开"
+	})
+	if got := harness.app.OpenedURLs; len(got) != 1 || got[0] != "https://example.com/" {
+		test.Fatalf("打开链接示例 URLs = %v", got)
 	}
 }

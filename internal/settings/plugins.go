@@ -1103,6 +1103,15 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 			rows = append(rows, pluginPreviewInfoRow(colors, "新增能力",
 				pluginPreviewCapabilitiesLabel(added), "plugin-preview-added-capabilities"))
 		}
+		if removed := pluginRemovedCapabilities(current.Capabilities, preview.Manifest.Capabilities); len(removed) > 0 {
+			rows = append(rows, pluginPreviewInfoRow(colors, "移除能力",
+				pluginPreviewCapabilitiesLabel(removed), "plugin-preview-removed-capabilities"))
+		}
+		if current.DataSchemaVersion != preview.Manifest.DataSchemaVersion {
+			rows = append(rows, pluginPreviewInfoRow(colors, "数据版本",
+				pluginPreviewDataSchemaLabel(current.DataSchemaVersion, preview.Manifest.DataSchemaVersion),
+				"plugin-preview-data-schema"))
+		}
 	}
 	rows = append(rows, pluginPreviewInfoRow(colors, "能力",
 		pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"))
@@ -1194,8 +1203,18 @@ func pluginRiskSummary(preview install.Preview, effect string) string {
 		if added := pluginAddedCapabilities(current.Manifest.Capabilities, preview.Manifest.Capabilities); len(added) > 0 {
 			permissions = "新增能力：" + pluginPreviewCapabilitiesLabel(added)
 		}
+		if removed := pluginRemovedCapabilities(current.Manifest.Capabilities, preview.Manifest.Capabilities); len(removed) > 0 {
+			if permissions == "未新增声明能力" {
+				permissions = "移除能力：" + pluginPreviewCapabilitiesLabel(removed)
+			} else {
+				permissions += "；移除能力：" + pluginPreviewCapabilitiesLabel(removed)
+			}
+		}
 	}
 	lines := []string{version, source, permissions}
+	if current := preview.Current; current != nil && current.Manifest.DataSchemaVersion != preview.Manifest.DataSchemaVersion {
+		lines = append(lines, "数据版本："+pluginPreviewDataSchemaLabel(current.Manifest.DataSchemaVersion, preview.Manifest.DataSchemaVersion))
+	}
 	if notice := pluginCapabilityNotice(preview.Manifest.Capabilities); notice != "" {
 		lines = append(lines, notice)
 	}
@@ -1496,6 +1515,34 @@ func pluginAddedCapabilities(current, next []string) []string {
 	}
 
 	return added
+}
+
+// pluginRemovedCapabilities 返回更新后不再声明的能力，保留当前清单顺序。
+func pluginRemovedCapabilities(current, next []string) []string {
+	declared := make(map[string]struct{}, len(next))
+	for _, capability := range next {
+		value := strings.TrimSpace(capability)
+		if value != "" {
+			declared[value] = struct{}{}
+		}
+	}
+	removed := make([]string, 0, len(current))
+	for _, capability := range current {
+		value := strings.TrimSpace(capability)
+		if value == "" || slices.Contains(removed, value) {
+			continue
+		}
+		if _, ok := declared[value]; !ok {
+			removed = append(removed, value)
+		}
+	}
+
+	return removed
+}
+
+// pluginPreviewDataSchemaLabel 用统一格式披露更新前后的数据 schema 版本。
+func pluginPreviewDataSchemaLabel(current, next uint32) string {
+	return strconv.FormatUint(uint64(current), 10) + " → " + strconv.FormatUint(uint64(next), 10)
 }
 
 // pluginPreviewDisplayName 返回展示名称；清单没有名称时退回技术 ID。

@@ -147,6 +147,51 @@ func TestPluginAddedCapabilities(t *testing.T) {
 	}
 }
 
+// TestPluginRemovedCapabilities 确认更新预览不会隐藏被新版清单移除的能力。
+func TestPluginRemovedCapabilities(t *testing.T) {
+	cases := []struct {
+		name    string
+		current []string
+		next    []string
+		want    []string
+	}{
+		{name: "无移除", current: []string{"clipboard.read"}, next: []string{"clipboard.read"}},
+		{name: "移除一项", current: []string{"clipboard.read", "network"}, next: []string{"clipboard.read"}, want: []string{"network"}},
+		{name: "忽略空白与重复", current: []string{" network", "network", "clipboard.read"}, next: []string{"clipboard.read"}, want: []string{"network"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			got := pluginRemovedCapabilities(tc.current, tc.next)
+			if !slices.Equal(got, tc.want) {
+				t.Fatalf("pluginRemovedCapabilities() = %v，期望 %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// TestPluginPreviewInfoShowsRemovedCapabilitiesAndSchema 验证更新详情披露权限和数据版本变化。
+func TestPluginPreviewInfoShowsRemovedCapabilitiesAndSchema(t *testing.T) {
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		return pluginPreviewInfoCard(settingsColorsFor(false), install.Preview{
+			Manifest: manifest.Manifest{
+				ID: "dev.example.update", Version: "2.0.0", DataSchemaVersion: 3,
+				Capabilities: []string{"clipboard.read"},
+			},
+			Current: &catalog.Record{Manifest: manifest.Manifest{
+				ID: "dev.example.update", Version: "1.0.0", DataSchemaVersion: 2,
+				Capabilities: []string{"clipboard.read", "network"},
+			}},
+		})
+	}, testDesktopEnvironment())
+
+	if got := app.Find("id:plugin-preview-removed-capabilities").Text; got != "访问网络" {
+		t.Fatalf("移除能力 = %q", got)
+	}
+	if got := app.Find("id:plugin-preview-data-schema").Text; got != "2 → 3" {
+		t.Fatalf("数据版本 = %q", got)
+	}
+}
+
 // TestPluginPreviewInfoShowsAddedCapabilities 验证更新预览同时展示当前能力与新增能力。
 func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {

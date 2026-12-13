@@ -477,76 +477,97 @@ func TestDynamicSearchRejectsObsoleteSelection(test *testing.T) {
 }
 
 func TestDynamicSearchSelectionLifecycle(test *testing.T) {
-	for _, action := range []string{"enter", "hide", "timeout", "query", "settings", "update"} {
-		test.Run(action, func(test *testing.T) {
-			record := dynamicRecord(test)
-			session := newFakeDynamicQuerySession()
-			session.results["weather"] = []dynsearch.Item{{Title: "城市预报"}}
-			session.enter = action != "hide"
-			session.selectStarted = make(chan context.Context, 2)
-			gate := make(chan struct{})
-			session.selectGate = gate
-			release := sync.OnceFunc(func() { close(gate) })
-			defer release()
-			var entered []search.Entry
-			harness := startDetachHarnessWithSettings(test, func(scope *core.Scope, host *launcherHost) {
-				host.app.pluginLookup = func(string) (catalog.Record, bool) { return record, true }
-				host.dynamicSearch = newDynamicSearchHost(scope, dynamicSearchOptions{
-					Records: func() []catalog.Record { return []catalog.Record{record} },
-					Open:    func(context.Context, string, string) (pluginSession, error) { return session, nil },
-					Enter: func(entry search.Entry) error {
-						entered = append(entered, entry)
-						return nil
-					},
-				})
-				scope.Cleanup(host.dynamicSearch.Close)
-			})
-			panel := launcherPanel(test, harness.app)
-			panel.Type("id:launcher-query", "天气")
-			harness.app.Advance(dynamicSearchDebounce + time.Second)
-			panel.WaitFor("role:option 城市预报", time.Second)
-			if action == "timeout" {
-				session.mu.Lock()
-				session.err = context.DeadlineExceeded
-				session.mu.Unlock()
-			}
-			panel.Key("Enter")
-			harness.app.WaitUntil(time.Second, func() bool { return len(session.selectStarted) != 0 })
-			ctx := <-session.selectStarted
-			panel.Key("Enter")
-			searchHost := harness.host.dynamicSearch
-			run := searchHost.run
-			switch action {
-			case "query":
-				panel.Key("Escape")
-			case "settings":
-				panel.Press("id:launcher-brand")
-				panel.WaitForGone("id:launcher-query", time.Second)
-				panel.Key("Escape")
-				panel.WaitFor("id:launcher-query", time.Second)
-			case "update":
-				record.TransactionID = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
-			}
-			if (action == "settings" || action == "query") && ctx.Err() != context.Canceled {
-				test.Fatal("切换页面或清空查询未立即取消选择")
-			}
-			release()
-			harness.app.WaitUntil(time.Second, func() bool { return run.selecting == "" })
-			if action == "hide" {
-				panel.WaitForGone("id:launcher-query", time.Second)
-			} else {
-				panel.WaitFor("id:launcher-query", time.Second)
-			}
-			session.mu.Lock()
-			count := len(session.selects)
-			session.mu.Unlock()
-			if count != 1 || (action == "enter" && len(entered) != 1) || (action != "enter" && len(entered) != 0) {
-				test.Fatalf("选择 %d 次，进入页面 %d 次", count, len(entered))
-			}
-			if action == "timeout" && len(searchHost.Entries()) != 0 {
-				test.Fatal("超时后仍保留已失效的请求")
-			}
+	testDynamicSearchSelectionLifecycle(test, "enter")
+}
+
+func TestDynamicSearchSelectionLifecycleHide(test *testing.T) {
+	testDynamicSearchSelectionLifecycle(test, "hide")
+}
+
+func TestDynamicSearchSelectionLifecycleTimeout(test *testing.T) {
+	testDynamicSearchSelectionLifecycle(test, "timeout")
+}
+
+func TestDynamicSearchSelectionLifecycleQuery(test *testing.T) {
+	testDynamicSearchSelectionLifecycle(test, "query")
+}
+
+func TestDynamicSearchSelectionLifecycleSettings(test *testing.T) {
+	testDynamicSearchSelectionLifecycle(test, "settings")
+}
+
+func TestDynamicSearchSelectionLifecycleUpdate(test *testing.T) {
+	testDynamicSearchSelectionLifecycle(test, "update")
+}
+
+func testDynamicSearchSelectionLifecycle(test *testing.T, action string) {
+	record := dynamicRecord(test)
+	session := newFakeDynamicQuerySession()
+	session.results["weather"] = []dynsearch.Item{{Title: "城市预报"}}
+	session.enter = action != "hide"
+	session.selectStarted = make(chan context.Context, 2)
+	gate := make(chan struct{})
+	session.selectGate = gate
+	release := sync.OnceFunc(func() { close(gate) })
+	defer release()
+	var entered []search.Entry
+	harness := startDetachHarnessWithSettings(test, func(scope *core.Scope, host *launcherHost) {
+		host.app.pluginLookup = func(string) (catalog.Record, bool) { return record, true }
+		host.dynamicSearch = newDynamicSearchHost(scope, dynamicSearchOptions{
+			Records: func() []catalog.Record { return []catalog.Record{record} },
+			Open:    func(context.Context, string, string) (pluginSession, error) { return session, nil },
+			Enter: func(entry search.Entry) error {
+				entered = append(entered, entry)
+				return nil
+			},
 		})
+		scope.Cleanup(host.dynamicSearch.Close)
+	})
+	panel := launcherPanel(test, harness.app)
+	panel.Type("id:launcher-query", "天气")
+	harness.app.Advance(dynamicSearchDebounce + time.Second)
+	waitDynamicQueries(test, session, 1)
+	panel.WaitFor("role:option 城市预报", dynamicSearchTimeout)
+	if action == "timeout" {
+		session.mu.Lock()
+		session.err = context.DeadlineExceeded
+		session.mu.Unlock()
+	}
+	panel.Key("Enter")
+	harness.app.WaitUntil(time.Second, func() bool { return len(session.selectStarted) != 0 })
+	ctx := <-session.selectStarted
+	panel.Key("Enter")
+	searchHost := harness.host.dynamicSearch
+	run := searchHost.run
+	switch action {
+	case "query":
+		panel.Key("Escape")
+	case "settings":
+		panel.Press("id:launcher-brand")
+		panel.WaitForGone("id:launcher-query", time.Second)
+		panel.Key("Escape")
+		panel.WaitFor("id:launcher-query", time.Second)
+	case "update":
+		record.TransactionID = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+	}
+	if (action == "settings" || action == "query") && ctx.Err() != context.Canceled {
+		test.Fatal("切换页面或清空查询未立即取消选择")
+	}
+	release()
+	harness.app.WaitUntil(time.Second, func() bool { return run.selecting == "" })
+	if action == "hide" {
+		panel.WaitForGone("id:launcher-query", time.Second)
+	} else {
+		panel.WaitFor("id:launcher-query", time.Second)
+	}
+	session.mu.Lock()
+	count := len(session.selects)
+	session.mu.Unlock()
+	if count != 1 || (action == "enter" && len(entered) != 1) || (action != "enter" && len(entered) != 0) {
+		test.Fatalf("选择 %d 次，进入页面 %d 次", count, len(entered))
+	}
+	if action == "timeout" && len(searchHost.Entries()) != 0 {
+		test.Fatal("超时后仍保留已失效的请求")
 	}
 }
 

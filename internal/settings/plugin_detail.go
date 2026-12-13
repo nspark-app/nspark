@@ -144,6 +144,7 @@ func pluginDetailBody(
 				Children: []core.Node{
 					pluginPreviewInfoRow(colors, "插件 ID", record.Manifest.ID, "plugin-detail-id"),
 					pluginPreviewInfoRow(colors, "版本", record.Manifest.Version, "plugin-detail-version"),
+					pluginPreviewInfoRow(colors, "发布者", pluginPublisherLabel(record.Source), "plugin-detail-publisher"),
 					pluginPreviewInfoRow(colors, "来源", pluginPreviewSourceLabel(record.Source), "plugin-detail-source"),
 					pluginPreviewInfoRow(colors, "声明能力", pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities), "plugin-detail-capabilities"),
 				},

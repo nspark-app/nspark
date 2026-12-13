@@ -564,6 +564,7 @@ func pluginSettingsRecordRow(settings Options, colors settingsTheme, record cata
 			TestID: "plugin-record-" + record.Manifest.ID,
 			Label:  "查看插件详情：" + name,
 			Hint: "插件 ID：" + record.Manifest.ID + "；" + pluginPreviewSourceLabel(record.Source) +
+				"；发布者：" + pluginPublisherLabel(record.Source) +
 				"；声明能力：" + pluginPreviewCapabilitiesLabel(record.Manifest.Capabilities),
 			Style: core.Style{
 				Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10,
@@ -618,7 +619,7 @@ func pluginSettingsRecordRow(settings Options, colors settingsTheme, record cata
 	}
 }
 
-// pluginSettingsRecordSummary 保留单行名称/版本与单行摘要；摘要末尾追加声明能力，
+// pluginSettingsRecordSummary 保留单行名称、版本、发布者与单行摘要；摘要末尾追加声明能力，
 // 让列表同时展示权限来源，不把“已声明”说成“已授权”。
 func pluginSettingsRecordSummary(colors settingsTheme, record catalog.Record, name string) core.Node {
 	description := strings.TrimSpace(record.Manifest.Description)
@@ -644,6 +645,11 @@ func pluginSettingsRecordSummary(colors settingsTheme, record catalog.Record, na
 						TestID:  "plugin-record-version-" + record.Manifest.ID,
 						Content: "v" + record.Manifest.Version, MaxLines: 1,
 						Style: core.Style{Color: colors.subtle, FontSize: 11, FlexShrink: core.NoShrink},
+					},
+					core.Text{
+						TestID:  "plugin-record-publisher-" + record.Manifest.ID,
+						Content: "发布者：" + pluginPublisherLabel(record.Source), MaxLines: 1,
+						Style: core.Style{Color: colors.subtle, FontSize: 11, FlexShrink: core.Shrink(1)},
 					},
 				},
 			},
@@ -1395,6 +1401,15 @@ func pluginPreviewSourceLabel(source catalog.Source) string {
 		}
 		return "本地文件 · " + name
 	}
+}
+
+// 市场安装记录保存实际 Release 仓库。仅展示其所有者，不从本地文件名或插件 ID 推断身份。
+func pluginPublisherLabel(source catalog.Source) string {
+	if (source.Kind == catalog.SourceOfficial || source.Kind == catalog.SourceThirdParty) && catalog.ValidateSource(source) == nil {
+		owner, _, _ := strings.Cut(source.Name, "/")
+		return "@" + owner + "（仓库所有者，未验证）"
+	}
+	return "未知"
 }
 
 // pluginCapabilityNotice 按清单披露能力范围，不推断插件实际使用了什么权限。

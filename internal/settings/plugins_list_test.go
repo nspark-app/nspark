@@ -301,7 +301,7 @@ func TestPluginSettingsListCompactAndAccessible(t *testing.T) {
 	if row.Bounds().Size.Height != 70 {
 		t.Fatalf("列表行高度 = %v，期望 70 points", row.Bounds().Size.Height)
 	}
-	for _, prefix := range []string{"name", "version", "description"} {
+	for _, prefix := range []string{"name", "version", "publisher", "description"} {
 		if got := h.surface.Find("id:plugin-record-" + prefix + "-" + record.Manifest.ID); got.MaxLines != 1 {
 			t.Fatalf("%s 不是单行", prefix)
 		}
@@ -320,6 +320,35 @@ func TestPluginSettingsListCompactAndAccessible(t *testing.T) {
 	fallback := h.surface.Find("id:plugin-record-icon-fallback-" + record.Manifest.ID)
 	if fallback.Bounds().Size != (core.Size{Width: 40, Height: 40}) || !fallback.Props.ElementsHidden {
 		t.Fatal("分类图标不是 40 points 的装饰图标")
+	}
+}
+
+func TestPluginSettingsPublisherFollowsInstalledSource(test *testing.T) {
+	record := listTestRecord(test, "dev.fixture.publisher", "工具")
+	harness := startPluginListTest(test, []catalog.Record{record}, InstallViewOptions{})
+	for _, scenario := range []struct {
+		kind, source, want string
+	}{
+		{catalog.SourceLocal, "author.nspp", "未知"},
+		{catalog.SourceOfficial, "example-org/tool", "@example-org（仓库所有者，未验证）"},
+		{catalog.SourceThirdParty, "AnotherOwner/tool", "@AnotherOwner（仓库所有者，未验证）"},
+		{catalog.SourceThirdParty, "bad/path/tool", "未知"},
+	} {
+		record.Source = catalog.Source{Kind: scenario.kind, Name: scenario.source}
+		harness.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}, MarketState{})
+		label := "发布者：" + scenario.want
+		if got := harness.surface.Find("id:plugin-record-publisher-" + record.Manifest.ID).Text; got != label {
+			test.Fatalf("来源 %q 的列表发布者 = %q，期望 %q", scenario.source, got, label)
+		}
+		row := "id:plugin-record-" + record.Manifest.ID
+		if !strings.Contains(harness.surface.Find(row).Props.Hint, label) {
+			test.Fatalf("来源 %q 的辅助提示缺少发布者", scenario.source)
+		}
+		harness.surface.Press(row)
+		if got := harness.surface.Find("id:plugin-detail-publisher").Text; got != scenario.want {
+			test.Fatalf("来源 %q 的详情发布者 = %q，期望 %q", scenario.source, got, scenario.want)
+		}
+		harness.surface.Press("id:plugin-detail-back")
 	}
 }
 

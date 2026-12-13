@@ -300,6 +300,25 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 
 生成预览、等待确认和提交各有独立的 30 秒期限。选择冲突项会重新计算等待时间。预览闲置过期时自动释放偏好和插件清单的编辑权，并清除冲突选择。再次同步需重新预览。
 
+### GitHub Device Flow 与私有仓库
+
+GitHub 登录用于选择同步仓库，不会自动开始同步：
+
+1. 在 GitHub 创建 OAuth App，并在应用设置中启用 Device Flow。复制 Client ID；NSpark 不需要 OAuth client secret。应用启动前，在 PowerShell 进程环境中设置 Client ID：
+
+   ```powershell
+   $env:NSPARK_GITHUB_OAUTH_CLIENT_ID = "<OAuth App 的 Client ID>"
+   nsgo dev -target native -host 127.0.0.1 ./cmd/nspark
+   ```
+
+   已运行的 NSpark 不会读取之后设置的环境变量；配置变更后需重新启动应用。`NSPARK_GITHUB_OAUTH_CLIENT_ID` 未设置或无效时，GitHub 登录不可用，WebDAV 仍可配置。
+
+2. 打开“设置 → 同步”，选择 GitHub 目标并点击“登录 GitHub”。在 GitHub 官方设备验证页输入 NSpark 显示的一次性验证码并授权，然后选择当前账号拥有且可写的私有仓库；也可创建新的私有仓库。
+3. 保存目标后，Device Flow 取得的访问令牌作为该同步目标的凭据保存到当前 Windows 用户的凭据存储，不写入普通配置文件或日志。保存目标前，令牌仅用于当前登录与仓库选择流程；同步口令另行输入且不会由应用保存。
+4. 启用该目标后，仍需主动生成预览、检查候选并确认提交。登录、创建仓库、保存或启用目标本身都不会上传配置；当前没有后台自动同步任务。
+
+授权请求使用 `repo read:user` scope，涵盖私有仓库访问。请在 GitHub 授权页确认账号与授权范围；撤销授权需在 GitHub 账户设置中操作。删除本机同步凭据不会撤销 GitHub 端的 OAuth 授权。
+
 `internal/syncremote` 提供 WebDAV 对象与 GitHub 自有仓库文件的读写适配器，不是可启用的同步功能。它不加密、不保存凭据、不创建后台任务；后续调用方必须在用户主动启用同步且本地加密成功后才能发送载荷。
 
 - 只接受无内嵌凭据、查询串和片段的 HTTPS 目标，禁止所有重定向；每次请求受调用方取消及 20 秒超时约束。错误不回显目标路径、凭据或响应正文。

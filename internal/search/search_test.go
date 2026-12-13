@@ -1,11 +1,41 @@
 package search_test
 
 import (
+	"reflect"
 	"slices"
 	"testing"
 
 	"github.com/nspark-dev/nspark/internal/search"
 )
+
+func TestIndexWithKeywordsByID(t *testing.T) {
+	t.Parallel()
+	entry := search.Entry{
+		ID: "plugin:dev.test.clock#time", Title: "Clock", Kind: search.Plugin,
+		Keywords: []string{"当前时间"}, Icon: "apps", Singleton: true, RunWithoutUI: true,
+	}
+	base := search.NewIndex([]search.Entry{entry, {ID: "setting:test", Title: "Dial"}})
+	aliases := map[string][]string{
+		entry.ID:  {"闹钟", "DIAL", "dial"},
+		"missing": {"missing-alias"},
+	}
+	index := base.WithKeywordsByID(aliases)
+	aliases[entry.ID][0] = "changed"
+	for _, query := range []string{"闹钟", "naozh", "nz", "当前时间", "Clock"} {
+		if got := index.Match(query); !reflect.DeepEqual(got, []search.Entry{entry}) {
+			t.Errorf("%q 命中条目 = %+v", query, got)
+		}
+	}
+	if got := matchIDs(index.Match("dial")); !slices.Equal(got, []string{"setting:test", entry.ID}) {
+		t.Fatalf("别名重复或改变标题优先级 = %v", got)
+	}
+	if len(base.Match("闹钟")) != 0 || len(index.Match("changed")) != 0 || len(index.Match("missing-alias")) != 0 {
+		t.Fatal("别名污染了源索引、引用了可变输入或创建了孤立入口")
+	}
+	if index.Match(" ") != nil || base.WithKeywordsByID(nil) != base {
+		t.Fatal("空查询或空别名改变了原有行为")
+	}
+}
 
 func TestMatch(t *testing.T) {
 	t.Parallel()

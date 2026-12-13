@@ -153,6 +153,30 @@ func MergeIndexes(indexes ...*Index) *Index {
 	return &Index{items: items}
 }
 
+// WithKeywordsByID 仅扩展已有条目的匹配形式，避免将用户别名传给打开器或最近使用。
+// 未命中的 ID 不产生条目，原始索引及其预计算的拼音保持不变。
+func (idx *Index) WithKeywordsByID(keywords map[string][]string) *Index {
+	if idx == nil || len(keywords) == 0 {
+		return idx
+	}
+
+	items := slices.Clone(idx.items)
+	for index := range items {
+		item := &items[index]
+		extra := keywords[item.entry.ID]
+		if len(extra) == 0 || item.entry.ID == "" {
+			continue
+		}
+		item.keywords = slices.Grow(slices.Clip(item.keywords), len(extra))
+		item.keywordPinyin = slices.Grow(slices.Clip(item.keywordPinyin), len(extra))
+		for _, keyword := range extra {
+			item.keywords = append(item.keywords, strings.ToLower(keyword))
+			item.keywordPinyin = append(item.keywordPinyin, newPinyinText(keyword))
+		}
+	}
+	return &Index{items: items}
+}
+
 // Range 描述一段文本中与查询匹配的 UTF-8 字节范围。
 type Range struct {
 	Start int

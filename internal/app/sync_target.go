@@ -3,6 +3,7 @@ package app
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
@@ -998,43 +999,77 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 			host.finishCommit(job, syncCommitResult{}, settingsview.ErrPreferenceConsumed, done)
 			return
 		}
-		_, err := plan.Resolve(previewChoices)
+		resolved, err := plan.Resolve(previewChoices)
+		defer clearSyncSnapshot(resolved)
+		committed := syncCommitResult{}
 		if err == nil {
-			result, commitErr := plan.Commit(operation, value, previewChoices)
-			committed := syncCommitResult{result: result}
-			err = commitErr
-			if err == nil {
-				committed.values, err = codec.Values(result.Snapshot)
-				if err == nil {
-					committed.plugins, err = codec.Plugins(result.Snapshot)
-				}
-				if err == nil {
-					committed.data, err = codec.CustomData(result.Snapshot)
-				}
-				if err == nil {
-					committed.hasData, err = codec.HasCustomDataRecords(result.Snapshot)
-				}
-				if err == nil && !committed.hasData {
-					job.mu.Lock()
-					committed.hasData = job.customRevision == ""
-					job.mu.Unlock()
-				}
-				if err == nil {
-					job.mu.Lock()
-					job.plan = nil
-					job.passphrase = bytes.Clone(value)
-					job.mu.Unlock()
-					host.owner.Post(func() {
-						host.applyCommitted(job, committed, done)
-					})
-					return
-				}
-			}
+			committed, err = job.prepareCommit(codec, host.profile.ID(), resolved)
+		}
+		if err == nil {
+			committed.result, err = plan.Commit(operation, value, previewChoices)
+		}
+		if err != nil {
 			host.finishCommit(job, committed, err, done)
 			return
 		}
-		host.finishCommit(job, syncCommitResult{}, err, done)
+		job.mu.Lock()
+		job.plan = nil
+		job.passphrase = bytes.Clone(value)
+		job.mu.Unlock()
+		host.owner.Post(func() { host.applyCommitted(job, committed, done) })
 	})
+}
+
+// prepareCommit 在写入恢复日志和远端前核对完整决议，并推演启用状态检查点。
+func (job *syncPreviewJob) prepareCommit(
+	codec *settingsview.SyncConfigurationCodec,
+	profileID string,
+	resolved syncmerge.Snapshot,
+) (syncCommitResult, error) {
+	var candidate syncCommitResult
+	plugins, err := codec.Plugins(resolved)
+	if err != nil {
+		return candidate, err
+	}
+	projected := slices.Clone(job.records)
+	desired, err := validateSyncPluginIntent(projected, plugins)
+	if err != nil {
+		return candidate, err
+	}
+	for index := range projected {
+		projected[index].Enabled = desired[projected[index].Manifest.ID]
+	}
+	// 占位 revision 与 Store 实际新修订号等长，避免编码误差漏过容量检查。
+	revision := job.customRevision
+	if placeholder := rand.Text(); len(placeholder) > len(revision) {
+		revision = placeholder
+	}
+	checkpoint, err := codec.InventoryCheckpointWithDataRevision(resolved, projected, revision)
+	if err != nil {
+		return candidate, err
+	}
+	encoded, err := syncinventory.EncodeCheckpoint(checkpoint)
+	if err != nil {
+		return candidate, err
+	}
+	defer clear(encoded)
+	if err := syncflow.CheckCheckpointSize(profileID, encoded); err != nil {
+		return candidate, err
+	}
+	candidate.plugins = plugins
+	candidate.values, err = codec.Values(resolved)
+	if err != nil {
+		return candidate, err
+	}
+	candidate.hasData, err = codec.HasCustomDataRecords(resolved)
+	if err != nil {
+		return candidate, err
+	}
+	if !candidate.hasData {
+		candidate.hasData = job.customRevision == ""
+	}
+	candidate.data, err = codec.CustomData(resolved)
+	return candidate, err
 }
 
 func (host *syncTargetHost) inspectRecovery(
@@ -1578,6 +1613,8 @@ func validateSyncPluginIntent(current []catalog.Record, plugins []syncinventory.
 }
 
 func (host *syncTargetHost) finishCommit(job *syncPreviewJob, committed syncCommitResult, err error, done func(error)) {
+	clearSyncData(&committed.data)
+	clearSyncSnapshot(committed.result.Snapshot)
 	if err != nil && committed.result.RemoteVersion != "" {
 		err = errors.Join(syncflow.ErrRecoveryRequired, err)
 	}
@@ -1988,6 +2025,8 @@ func syncTargetProblem(err error) string {
 		return "恢复现场已变化；未确认恢复基线，请重新核对现场"
 	case errors.Is(err, errSyncPluginApply):
 		return "同步已提交，但本机插件清单未能安全应用；请先完成本机插件处理后恢复"
+	case errors.Is(err, syncflow.ErrInvalidCheckpoint):
+		return "同步检查点无效或超出容量；请核对本机数据后重试"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
 		return "同步结果需要恢复核对；已停止新的同步操作"
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):

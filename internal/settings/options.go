@@ -303,6 +303,11 @@ type MarketState struct {
 	Installing          string
 }
 
+// Refreshing 表示官方目录或第三方发现仍在刷新。
+func (state MarketState) Refreshing() bool {
+	return state.Loading || state.ThirdPartyLoading
+}
+
 // Clone 深复制条目切片，页面不会持有后台快照的共享底层数组。
 func (state MarketState) Clone() MarketState {
 	entries := make([]market.Entry, len(state.Entries))

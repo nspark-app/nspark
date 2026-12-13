@@ -97,6 +97,7 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 	if cache != nil {
 		if snapshot, ok, err := session.client.LastCache(); err == nil && ok {
 			state := marketSnapshotState(snapshot, nil)
+			state.Cached = true
 			session.state.Set(&state)
 		}
 	}

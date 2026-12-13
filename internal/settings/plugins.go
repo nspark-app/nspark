@@ -502,16 +502,18 @@ func pluginSettingsEmptyMessage(settings Options, updatesOnly, searching bool) s
 	}
 	snapshot := settings.Market.State()
 	switch {
-	case snapshot.Loading:
+	case snapshot.Refreshing():
 		return "正在加载插件目录，暂时无法确认最新状态。"
-	case snapshot.Error != "":
+	case snapshot.Error != "" || snapshot.ThirdPartyError != "":
 		return "插件目录加载失败，暂时无法确认最新状态。"
-	case snapshot.Cached:
+	case snapshot.Cached || snapshot.ThirdPartyCached:
 		return "插件目录来自缓存，暂时无法确认最新状态。"
-	case snapshot.FetchedAt == "":
+	case snapshot.FetchedAt == "" && snapshot.ThirdPartyFetchedAt == "":
 		return "尚未检查更新。"
+	case snapshot.FetchedAt == "" || snapshot.ThirdPartyFetchedAt == "":
+		return "尚未完成全部插件目录的更新检查。"
 	default:
-		return "所有已安装插件都是最新的。"
+		return "未发现可用更新。"
 	}
 }
 
@@ -672,9 +674,6 @@ func pluginSettingsUpdateAllowed(settings Options, update market.Entry) bool {
 	}
 	snapshot := settings.Market.State()
 	state := settings.Plugins.State()
-	if snapshot.Loading {
-		return false
-	}
 	label, allowed := pluginMarketInstallLabel(settings, state, snapshot, update)
 
 	return label == "更新" && allowed

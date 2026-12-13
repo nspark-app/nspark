@@ -368,6 +368,12 @@ func TestMarketRefreshDiscoversThirdPartyWhenOfficialCatalogFails(t *testing.T) 
 		t.Fatal(setupErr)
 	}
 
+	var startup settingsview.MarketState
+	app.Post(func() { startup = session.options().State() })
+	app.Settle()
+	if !startup.Cached || startup.FetchedAt != "2026-12-09T00:00:00Z" || startup.Error != "" {
+		t.Fatalf("启动时未标注官方目录缓存：%+v", startup)
+	}
 	app.Post(session.refresh)
 	app.WaitUntil(3*time.Second, func() bool {
 		var state settingsview.MarketState

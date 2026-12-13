@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"net/url"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -91,6 +92,11 @@ type Entry struct {
 	Permissions []string `json:"permissions,omitempty"`
 	UpdatedAt   string   `json:"updatedAt"`
 	Source      string   `json:"-"`
+}
+
+// SupportsPlatform 沿用目录的兼容约定，未声明平台时不限制安装。
+func (entry Entry) SupportsPlatform(platform string) bool {
+	return len(entry.Platforms) == 0 || slices.Contains(entry.Platforms, platform)
 }
 
 // Clone 返回条目的深复制。

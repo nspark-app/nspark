@@ -70,7 +70,7 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 ) core.Node {
 	parts := []core.Node{pluginMarketHeader(settings, colors, snapshot)}
 	parts = append(parts, pluginMarketBanner(snapshot, page, colors))
-	if snapshot.Loading || snapshot.ThirdPartyLoading {
+	if snapshot.Refreshing() {
 		message := "正在加载插件市场…"
 		if snapshot.ThirdPartyLoading && !snapshot.Loading {
 			message = "正在发现 GitHub 社区插件…"
@@ -90,7 +90,7 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 		parts = append(parts, pluginMarketStatusView(colors, "第三方发现缓存于 "+marketFetchedLabel(snapshot.ThirdPartyFetchedAt)+"（可能不是最新）", false))
 	}
 	if len(snapshot.Entries) == 0 {
-		if !snapshot.Loading && snapshot.Error == "" {
+		if !snapshot.Refreshing() && snapshot.Error == "" && snapshot.ThirdPartyError == "" {
 			parts = append(parts, pluginMarketStatusView(colors, "目录中没有可用插件", false))
 		}
 		return pluginMarketRoot(parts...)
@@ -174,7 +174,7 @@ func pluginMarketHeader(settings Options, colors settingsTheme, snapshot MarketS
 		core.Text{TestID: "plugin-market-timestamp", Content: timestamp, MaxLines: 2, Style: core.Style{Color: colors.subtle, FontSize: 11, FlexGrow: 1}},
 		base.Button{TestID: "plugin-market-refresh", Label: "刷新插件市场",
 			Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
-			Disabled: func() bool { return snapshot.Loading || settings.Market.Refresh == nil },
+			Disabled: func() bool { return snapshot.Refreshing() || settings.Market.Refresh == nil },
 			OnPress: func(core.PressEvent) {
 				if settings.Market.Refresh != nil {
 					settings.Market.Refresh()
@@ -499,7 +499,7 @@ func pluginMarketUpdateEntries(records []catalog.Record, entries []market.Entry)
 	updates := make(map[string]market.Entry)
 	for _, entry := range entries {
 		current, ok := installed[entry.ID]
-		if ok && semver.Compare("v"+entry.Version, "v"+current) > 0 {
+		if ok && entry.SupportsPlatform("windows") && semver.Compare("v"+entry.Version, "v"+current) > 0 {
 			updates[entry.ID] = entry
 		}
 	}
@@ -531,7 +531,7 @@ func pluginMarketInstallLabel(settings Options, state installflow.State, snapsho
 	if snapshot.Installing == entry.ID {
 		return "下载中…", false
 	}
-	if len(entry.Platforms) != 0 && !slices.Contains(entry.Platforms, "windows") {
+	if !entry.SupportsPlatform("windows") {
 		return "暂不支持", false
 	}
 	for _, record := range state.Records {
@@ -551,7 +551,7 @@ func pluginMarketInstallLabel(settings Options, state installflow.State, snapsho
 }
 
 func pluginMarketInstallAllowed(settings Options, state installflow.State, snapshot MarketState) bool {
-	return settings.Plugins.State != nil && settings.Market.Install != nil && snapshot.Installing == "" &&
+	return settings.Plugins.State != nil && settings.Market.Install != nil && !snapshot.Refreshing() && snapshot.Installing == "" &&
 		!state.Busy() && state.Preview == nil && !state.RecoveryRequired &&
 		state.Phase != installflow.Unavailable && state.Phase != installflow.CleanupFailed && state.Phase != installflow.Closed
 }

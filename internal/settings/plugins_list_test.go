@@ -188,6 +188,7 @@ func TestPluginSettingsUpdateButtonPermission(t *testing.T) {
 		{name: "unavailable", state: installflow.State{Phase: installflow.Unavailable}},
 		{name: "closed", state: installflow.State{Phase: installflow.Closed}},
 		{name: "loading", state: installflow.State{Phase: installflow.Idle}, market: MarketState{Loading: true}},
+		{name: "discovering", state: installflow.State{Phase: installflow.Idle}, market: MarketState{ThirdPartyLoading: true}},
 		{name: "same installing", state: installflow.State{Phase: installflow.Idle}, market: MarketState{Installing: entry.ID}},
 		{name: "other installing", state: installflow.State{Phase: installflow.Idle}, market: MarketState{Installing: "dev.fixture.other"}},
 		{name: "same version", state: installflow.State{Phase: installflow.Idle}, entry: market.Entry{ID: record.Manifest.ID, Version: record.Manifest.Version}},
@@ -230,6 +231,7 @@ func TestPluginSettingsUpdateButtonPermission(t *testing.T) {
 }
 
 func TestPluginSettingsUpdateEmptyStatusIsHonest(t *testing.T) {
+	const fetchedAt = "2026-12-09T12:00:00Z"
 	record := listTestRecord(t, "dev.fixture.list", "列表测试")
 	h := startPluginListTest(t, []catalog.Record{record}, InstallViewOptions{})
 	h.surface.Press("id:plugin-filter-updates")
@@ -244,7 +246,12 @@ func TestPluginSettingsUpdateEmptyStatusIsHonest(t *testing.T) {
 		{name: "cached", state: MarketState{FetchedAt: "2026-12-09T12:00:00Z", Cached: true}, want: "来自缓存"},
 		{name: "cached failure", state: MarketState{FetchedAt: "2026-12-09T12:00:00Z", Cached: true, Error: "failed"}, want: "加载失败"},
 		{name: "failed after success", state: MarketState{FetchedAt: "2026-12-09T12:00:00Z", Error: "failed"}, want: "加载失败"},
-		{name: "fetched", state: MarketState{FetchedAt: "2026-12-09T12:00:00Z"}, want: "所有已安装插件都是最新的。"},
+		{name: "discovering", state: MarketState{FetchedAt: fetchedAt, ThirdPartyLoading: true}, want: "正在加载"},
+		{name: "discovery failed", state: MarketState{FetchedAt: fetchedAt, ThirdPartyError: "底层错误"}, want: "加载失败"},
+		{name: "cached discovery", state: MarketState{FetchedAt: fetchedAt, ThirdPartyCached: true, ThirdPartyFetchedAt: fetchedAt}, want: "来自缓存"},
+		{name: "official only", state: MarketState{FetchedAt: fetchedAt}, want: "尚未完成"},
+		{name: "community only", state: MarketState{ThirdPartyFetchedAt: fetchedAt}, want: "尚未完成"},
+		{name: "fetched", state: MarketState{FetchedAt: fetchedAt, ThirdPartyFetchedAt: fetchedAt}, want: "未发现可用更新"},
 	} {
 		h.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}, tc.state)
 		got := h.surface.Find("id:plugin-list-empty").Text

@@ -256,7 +256,7 @@ func (h *launcherHost) latestUpdate(id string) (market.Entry, bool) {
 
 // pluginUpdateAllowed 复用市场的忙碌与预览门槛，标题栏不能发起重复下载。
 func (h *launcherHost) pluginUpdateAllowed(entry market.Entry) bool {
-	if len(entry.Platforms) != 0 && !slices.Contains(entry.Platforms, "windows") {
+	if !entry.SupportsPlatform("windows") {
 		return false
 	}
 	if h.settings.Market.Install == nil || h.settings.Market.State == nil || h.settings.Plugins.State == nil {
@@ -264,7 +264,7 @@ func (h *launcherHost) pluginUpdateAllowed(entry market.Entry) bool {
 	}
 	state := h.settings.Plugins.State()
 	marketState := h.settings.Market.State()
-	return !marketState.Loading && marketState.Installing == "" && !state.Busy() && state.Preview == nil &&
+	return !marketState.Refreshing() && marketState.Installing == "" && !state.Busy() && state.Preview == nil &&
 		!state.RecoveryRequired && state.Phase != installflow.Unavailable &&
 		state.Phase != installflow.CleanupFailed && state.Phase != installflow.Closed
 }

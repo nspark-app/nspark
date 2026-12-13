@@ -208,7 +208,8 @@ read 返回文本、完成编辑的 query、composing 和配置；setText 允许
 监听返回解除函数，组件清理时调用；实例结束自动移除 Host handlers 和监听。
 
 nspark/title-search 仅提供 types 生成的 DTO，用 import type 引入，没有对应的运行时模块。
-这项 UI 桥不申请文件/网络权限；热预览未提供 Host，先用 host.available() 判断。
+` + "`nspark-dev preview`" + ` 提供受限 Host，只开放标题栏搜索桥；不会授予插件清单能力或其它 Host API。
+host.available() 只表示当前作用域绑定了 Host，不代表每个 Host 方法都可用。
 
 ## 动态搜索（mainPush）
 

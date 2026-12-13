@@ -23,6 +23,7 @@ func TestPreviewTitleSearchBridge(t *testing.T) {
 		"App.tsx": {Data: []byte(`import {cleanup, host, mount, signal, Text, View} from "nsgo";
 import {Sibling} from "./sibling";
 const query = signal(""), submit = signal(""), status = signal("waiting");
+const hostAvailable = host.available();
 const offQuery = host.on("titleSearch.query", event => query.set(event.query));
 const offSubmit = host.on("titleSearch.submit", event => submit.set(event.query));
 cleanup(() => {offQuery(); offSubmit();});
@@ -30,6 +31,7 @@ const read = async () => status.set(JSON.stringify(await host.call("titleSearch.
 host.call("titleSearch.configure", {version:1, placeholder:"搜索预览…"}).then(read);
 mount(() => <View>
  <Text testID="query">{"query:" + query()}</Text><Text testID="submit">{"submit:" + submit()}</Text>
+ <Text testID="host-available">{String(hostAvailable)}</Text>
  <Text testID="status">{status()}</Text>
  <Text testID="set-text" onPress={() => host.call("titleSearch.setText", {version:1,text:"程序设置"}).then(read)}>set</Text>
  <Text testID="private" onPress={() => host.call("fixture-private", {}).catch(e => status.set(e.code))}>private</Text>
@@ -79,6 +81,9 @@ mount(() => <View>
 
 	surface := app.Surface("title:预览搜索")
 	surface.WaitFor("id:status", time.Second)
+	if got := surface.Find("id:host-available").Text; got != "true" {
+		t.Fatalf("host.available() = %q, want true for the restricted preview Host", got)
+	}
 	inputID := surface.Find("id:preview-title-search").ID
 	surface.Type("id:preview-title-search", "  query  ")
 	surface.WaitFor("text:query:query", time.Second)

@@ -1,6 +1,7 @@
 package market
 
 import (
+	"bytes"
 	"errors"
 	"os"
 	"path/filepath"
@@ -131,6 +132,29 @@ func TestCacheRejectsInvalidContent(t *testing.T) {
 				t.Fatalf("Load() error = %v, want ErrInvalidCache", err)
 			}
 		})
+	}
+}
+
+// TestCacheRejectsOversizedContent 验证缓存不会接受合法 JSON 后追加的超限内容。
+func TestCacheRejectsOversizedContent(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
+	if err := cache.Save(testSnapshot(t)); err != nil {
+		t.Fatal(err)
+	}
+	file, err := os.OpenFile(cache.Path, os.O_APPEND|os.O_WRONLY, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, writeErr := file.Write(bytes.Repeat([]byte("x"), int(defaultMaxCatalogBytes+64<<10)))
+	closeErr := file.Close()
+	if writeErr != nil {
+		t.Fatal(writeErr)
+	}
+	if closeErr != nil {
+		t.Fatal(closeErr)
+	}
+	if _, err := cache.Load(); !errors.Is(err, ErrInvalidCache) {
+		t.Fatalf("Load() error = %v, want ErrInvalidCache", err)
 	}
 }
 

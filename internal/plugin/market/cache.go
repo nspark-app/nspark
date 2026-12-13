@@ -4,7 +4,6 @@ import (
 	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 )
@@ -111,8 +110,9 @@ func (cache Cache) Load() (Snapshot, error) {
 	}
 	defer file.Close()
 
-	// 缓存文件只比目录原文多一层固定元数据，限制读取量避免异常文件耗尽内存。
-	data, err := io.ReadAll(io.LimitReader(file, defaultMaxCatalogBytes+64<<10))
+	// 缓存文件只比目录原文多一层固定元数据，限制读取量避免异常文件耗尽内存；
+	// readLimited 读取 limit+1 字节，确保合法 JSON 后追加超限内容不会被忽略。
+	data, err := readLimited(file, defaultMaxCatalogBytes+64<<10)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: read: %w", ErrInvalidCache, err)
 	}

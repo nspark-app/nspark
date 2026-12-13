@@ -549,7 +549,11 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 		if plugins.CapabilityGrants != nil {
 			granted = plugins.CapabilityGrants(record)
 		}
-		rows := make([]core.Node, 0, len(declared))
+		rows := make([]core.Node, 0, len(declared)+1)
+		if notice := pluginCapabilityNotice(declared); notice != "" {
+			rows = append(rows, core.Text{TestID: "plugin-detail-capability-notice", Content: notice,
+				Style: core.Style{Color: colors.subtle, FontSize: 11}})
+		}
 		for _, capability := range declared {
 			capability := capability
 			checked := capabilityInList(granted, capability)
@@ -615,7 +619,7 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 			},
 			Children: append([]core.Node{
 				core.Text{Content: "能力授权", Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
-				core.Text{Content: "撤销或重新授权在插件下次启动实例时生效；当前运行实例不受影响。",
+				core.Text{Content: "授权变更将在重启插件后生效。请关闭该插件的所有运行实例再重新打开。",
 					Style: core.Style{Color: colors.subtle, FontSize: 11}},
 			}, rows...),
 		}

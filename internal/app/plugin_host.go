@@ -188,7 +188,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 					return
 				}
 				// 授权在下次启动实例时生效；当前会话保持原授权，不提示已即时撤销。
-				notice.Set("权限已更新，将在插件下次启动时生效")
+				notice.Set("权限已更新，重启插件后生效")
 			},
 		},
 	}

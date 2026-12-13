@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"slices"
 	"strconv"
 	"strings"
 
@@ -1097,13 +1098,16 @@ func pluginPreviewInfoCard(colors settingsTheme, preview install.Preview) core.N
 				pluginPreviewCapabilitiesLabel(added), "plugin-preview-added-capabilities"))
 		}
 	}
-	rows = append(rows,
-		pluginPreviewInfoRow(colors, "能力", pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"),
-		core.Text{
-			Content: "请核对声明的能力。可在插件详情中查看和撤销授权。",
-			Style:   core.Style{Color: colors.subtle, FontSize: 12},
-		},
-	)
+	rows = append(rows, pluginPreviewInfoRow(colors, "能力",
+		pluginPreviewCapabilitiesLabel(preview.Manifest.Capabilities), "plugin-preview-capabilities"))
+	if notice := pluginCapabilityNotice(preview.Manifest.Capabilities); notice != "" {
+		rows = append(rows, core.Text{TestID: "plugin-preview-capability-notice", Content: notice,
+			Style: core.Style{Color: colors.subtle, FontSize: 12}})
+	}
+	if len(preview.Manifest.Capabilities) > 0 {
+		rows = append(rows, core.Text{Content: "请核对声明的能力。可在插件详情中查看和撤销授权。",
+			Style: core.Style{Color: colors.subtle, FontSize: 12}})
+	}
 
 	return core.View{
 		TestID: "plugin-preview-info",
@@ -1185,8 +1189,12 @@ func pluginRiskSummary(preview install.Preview, effect string) string {
 			permissions = "新增能力：" + pluginPreviewCapabilitiesLabel(added)
 		}
 	}
-	return strings.Join([]string{version, source, permissions, effect,
-		"发布者身份未经验证。仅在信任该插件及其来源时继续。"}, "\n")
+	lines := []string{version, source, permissions}
+	if notice := pluginCapabilityNotice(preview.Manifest.Capabilities); notice != "" {
+		lines = append(lines, notice)
+	}
+	lines = append(lines, effect, "发布者身份未经验证。仅在信任该插件及其来源时继续。")
+	return strings.Join(lines, "\n")
 }
 
 // pluginRiskDialog 是覆盖右内容区的安装风险确认。
@@ -1387,6 +1395,21 @@ func pluginPreviewSourceLabel(source catalog.Source) string {
 		}
 		return "本地文件 · " + name
 	}
+}
+
+// pluginCapabilityNotice 按清单披露能力范围，不推断插件实际使用了什么权限。
+func pluginCapabilityNotice(declared []string) string {
+	var notes []string
+	if slices.Contains(declared, capability.Network) {
+		notes = append(notes, "插件声明会访问网络。宿主不代理网络请求，关闭授权也无法保证阻止插件联网。")
+	}
+	if slices.Contains(declared, capability.FilesystemRead) || slices.Contains(declared, capability.FilesystemWrite) {
+		notes = append(notes, "文件权限按声明允许读取或写入当前用户可访问的普通文件，范围不限于手动选择的文件。")
+	}
+	if slices.Contains(declared, capability.ProcessLaunch) || slices.Contains(declared, capability.ProcessQuery) {
+		notes = append(notes, "随包辅助程序以当前用户权限运行。撤销插件授权无法收回辅助程序已取得的系统权限。")
+	}
+	return strings.Join(notes, "\n")
 }
 
 // pluginCapabilityLabel 返回已知能力的中文展示名；未知名称原样返回，

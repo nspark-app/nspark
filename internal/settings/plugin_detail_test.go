@@ -595,6 +595,7 @@ func TestPluginDetailEscapeAndThemePreserveSelection(t *testing.T) {
 // TestPluginDetailCapabilityGrantToggle 验证能力开关提交撤销请求并显示已撤销。
 func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 	record := detailTestRecord(t, true)
+	record.Manifest.Capabilities = append(record.Manifest.Capabilities, "process.launch", "process.query")
 	grants := []string{"clipboard.read"}
 	requests := make(chan struct {
 		capability string
@@ -625,6 +626,10 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 	surface := settingsTestSurface(t, app)
 	surface.Press("id:plugin-record-" + record.Manifest.ID)
 	surface.WaitFor("id:plugin-detail-grants", time.Second)
+	if notice := surface.Find("id:plugin-detail-capability-notice").Text; strings.Count(notice, "以当前用户权限运行") != 1 ||
+		!strings.Contains(notice, "无法收回") || !surface.Exists("text:/重启插件后生效/") {
+		t.Fatalf("辅助程序权限或重启提示缺失：%q", notice)
+	}
 	if !surface.Find("id:plugin-capability-clipboard.read").Props.Checked {
 		t.Fatal("安装确认后能力应默认授予")
 	}

@@ -170,6 +170,10 @@ func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	if got := app.Find("id:plugin-preview-added-capabilities").Text; got != "访问网络" {
 		t.Fatalf("新增能力 = %q", got)
 	}
+	if notice := app.Find("id:plugin-preview-capability-notice").Text; !strings.Contains(notice, "不代理网络请求") ||
+		strings.Contains(notice, "文件权限") || strings.Contains(notice, "辅助程序") {
+		t.Fatalf("网络声明披露错误：%q", notice)
+	}
 }
 
 func TestPluginPreviewUpdateRisk(test *testing.T) {
@@ -200,7 +204,7 @@ func TestPluginPreviewUpdateRisk(test *testing.T) {
 	surface.WaitFor("id:plugin-risk-dialog", time.Second)
 	summary := surface.Find("id:plugin-risk-summary").Text
 	for _, want := range []string{"1.0.0 → 2.0.0", "来源已变更", "官方目录 · nspark-app/plugins", "第三方 · 未验证 · community/example",
-		"新增能力：写入文件", "保持禁用", "运行新版插件的迁移入口", "发布者身份未经验证"} {
+		"新增能力：写入文件", "不限于手动选择的文件", "保持禁用", "运行新版插件的迁移入口", "发布者身份未经验证"} {
 		if !strings.Contains(summary, want) {
 			test.Errorf("确认摘要缺少 %q：%s", want, summary)
 		}

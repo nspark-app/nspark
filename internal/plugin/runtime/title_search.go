@@ -11,6 +11,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/tsx/pkg"
 
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
@@ -214,6 +215,20 @@ func MountPreviewWindow(
 	content func(*core.Scope) core.Node,
 	compose func(titleSearch, body core.Node) core.Node,
 ) (core.Node, error) {
+	return MountDevelopmentWindow(window, placeholder, manifest.Entry{}, content, compose)
+}
+
+// MountDevelopmentWindow 在热预览的同一个受限 Host 上可选地提供只读入口信息。
+func MountDevelopmentWindow(
+	window *core.Scope,
+	placeholder string,
+	entry manifest.Entry,
+	content func(*core.Scope) core.Node,
+	compose func(titleSearch, body core.Node) core.Node,
+) (core.Node, error) {
+	if entry.Mode == manifest.EntryModeNone || entry.MainPush || (entry.Type != "" && entry.Type != "text") {
+		return nil, ErrInvalidEntryMode
+	}
 	if window == nil || window.Disposed() || !window.HasTree() || content == nil || compose == nil {
 		return nil, ErrInvalidTitleSearch
 	}
@@ -245,6 +260,13 @@ func MountPreviewWindow(
 		searchOwner.Dispose()
 		bodyOwner.Dispose()
 	})
+	if entry.Code != "" {
+		info := newEntryBridge(nil, entry.Code, entry.Params, nil, false, false)
+		window.Cleanup(info.close)
+		if err := bridge.addEntryBridge(info); err != nil {
+			return nil, err
+		}
+	}
 
 	var searchNode, bodyNode core.Node
 	searchOwner.Run(func() {

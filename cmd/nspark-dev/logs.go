@@ -14,7 +14,7 @@ import (
 const (
 	// devLogDirname 与 NSGo 的工程内目录一致，预览日志固定写入其中。
 	devLogDirname = ".nsgo"
-	// devLogFilename 是 nspark-dev preview 的追加日志；不包含插件输入或用户文件内容。
+	// devLogFilename 是 nspark-dev run 和 preview 的追加日志；不包含用户输入。
 	devLogFilename = "preview.log"
 	// devLogMaxBytes 限制单次读取，避免异常大日志占用终端与内存。
 	devLogMaxBytes = 1 << 20
@@ -153,7 +153,7 @@ func tailLines(text string, count int) string {
 func printLogsUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev logs [选项] [项目目录]
 
-读取 nspark-dev preview 写入 .nsgo/preview.log 的末尾内容，不启动预览、不联网。
+读取 nspark-dev run 和 preview 写入 .nsgo/preview.log 的末尾内容，不启动预览、不联网。
   默认项目目录为当前目录。
 
 选项:

@@ -1,4 +1,4 @@
-// Package preview 为本地插件项目提供独立原生热预览窗。
+// Package preview 为本地插件项目提供独立原生开发窗与热预览。
 //
 // 预览只编译并运行开发者本机的 TSX 源码，不安装、不写正式安装目录、不改
 // 版本，也不授予任何能力。它用于开发期界面迭代，不替代 NSpark 的安装、
@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"maps"
 	"path/filepath"
 	"strings"
 	"time"
@@ -46,8 +47,11 @@ const (
 type Options struct {
 	Directory string
 	Source    string
-	Width     core.Points
-	Height    core.Points
+	// Development 接受已支持的能力声明，但不授予能力。EntryCode 只选择普通文本界面入口。
+	Development bool
+	EntryCode   string
+	Width       core.Points
+	Height      core.Points
 	// Theme 为空时跟随系统；可用 system、light、dark。
 	Theme string
 	// Material 为空时 Windows 使用云母、其他平台无材质；可用 none、mica、
@@ -87,14 +91,50 @@ func Run(ctx context.Context, options Options) error {
 		logger.Printf("类型声明生成失败: %v", err)
 	}
 
+	compile := project.CompileHot
+	if options.Development {
+		compile = project.CompileDevelopment
+	}
 	compileCtx, cancel := context.WithTimeout(ctx, initialCompileTimeout)
-	compiled, err := project.CompileHot(compileCtx, options.Directory, options.Source)
+	compiled, err := compile(compileCtx, options.Directory, options.Source)
 	cancel()
 	if err != nil {
 		return err
 	}
 
-	return runWindow(ctx, options, theme.appearance, material.material, compiled, logger)
+	entry, err := developmentEntry(compiled.Manifest, options.EntryCode)
+	if err != nil {
+		return err
+	}
+	return runWindow(ctx, options, theme.appearance, material.material, compiled, entry, compile, logger)
+}
+
+func developmentEntry(plugin manifest.Manifest, code string) (manifest.Entry, error) {
+	if code == "" {
+		return manifest.Entry{}, nil
+	}
+	for _, entry := range plugin.Entries {
+		if entry.Code == code {
+			if entry.Mode == manifest.EntryModeNone || entry.MainPush || (entry.Type != "" && entry.Type != "text") ||
+				plugin.IsDataMigrationEntry(code) {
+				return manifest.Entry{}, errors.New("开发窗口只支持普通文本界面入口")
+			}
+			return entry, nil
+		}
+	}
+	return manifest.Entry{}, fmt.Errorf("清单中没有入口 %q", code)
+}
+
+// 启动时绑定的只读入口与窗口同寿命，热更新不能让新正文读到过期参数。
+func checkReload(pluginID string, entry manifest.Entry, next manifest.Manifest) error {
+	updated, err := developmentEntry(next, entry.Code)
+	if err != nil {
+		return err
+	}
+	if next.ID != pluginID || !maps.Equal(entry.Params, updated.Params) {
+		return errors.New("插件 ID 或入口参数已改变，请重新启动开发窗口")
+	}
+	return nil
 }
 
 // runWindow 在 NSGo 事件循环中打开窗口，并把文件变化热更新到同一运行实例。
@@ -104,6 +144,8 @@ func runWindow(
 	appearance core.Appearance,
 	material desktop.WindowMaterial,
 	compiled project.Compiled,
+	entry manifest.Entry,
+	compile compileProjectFunc,
 	logger *log.Logger,
 ) error {
 	pluginApp, update := tsx.Hot(compiled.Source, compiled.Bundle)
@@ -112,12 +154,22 @@ func runWindow(
 		instanceDir = absolute
 	}
 	instanceKey := "nspark-dev-preview:" + filepath.Clean(instanceDir)
+	if options.Development {
+		instanceKey = "nspark-dev-run:" + entry.Code + ":" + filepath.Clean(instanceDir)
+	}
 
 	nsgo.Run(func(cx *core.Scope) {
 		desktop.SetShutdownMode(cx, desktop.ShutdownOnLastWindowClose)
 		cx.SetAppearance(appearance)
 
-		status := core.NewSignal(cx, "已加载，保存源文件后自动更新")
+		initialStatus := "已加载，保存源文件后自动更新"
+		if options.Development {
+			initialStatus = "开发模式 · 未授权插件能力"
+			if entry.Code != "" {
+				initialStatus += " · " + entry.Code
+			}
+		}
+		status := core.NewSignal(cx, initialStatus)
 		healthy := core.NewSignal(cx, true)
 		identity := core.NewSignal(cx, previewIdentity(compiled.Manifest))
 		theme := core.NewSignal(cx, options.Theme)
@@ -152,16 +204,17 @@ func runWindow(
 			windowScope = window
 			var mountErr error
 			window.Run(func() {
-				windowContent, mountErr = pluginruntime.MountPreviewWindow(
+				windowContent, mountErr = pluginruntime.MountDevelopmentWindow(
 					window,
 					"搜索预览内容…",
+					entry,
 					pluginApp,
 					func(titleSearch, body core.Node) core.Node {
 						return previewRootWithTitleSearch(
 							window, identity, theme, windowMaterial,
 							setTheme, setMaterial,
 							func(*core.Scope) core.Node { return body },
-							status, healthy, titleSearch,
+							status, healthy, titleSearch, options.Development,
 						)
 					},
 				)
@@ -174,11 +227,15 @@ func runWindow(
 			desktop.SetWindowMaterial(window, material)
 			return windowContent
 		}
+		windowKey := "nspark-dev-preview"
+		if options.Development {
+			windowKey = "nspark-dev-run"
+		}
 		if window := desktop.OpenWindow(cx, desktop.WindowOptions{
-			Title:          previewTitle(compiled.Manifest),
+			Title:          previewTitle(compiled.Manifest, options.Development),
 			Width:          options.Width,
 			Height:         options.Height,
-			Key:            "nspark-dev-preview",
+			Key:            windowKey,
 			Material:       bootstrapMaterial(material),
 			TitleBar:       desktop.TitleBarHidden,
 			TitleBarHeight: 38,
@@ -192,13 +249,19 @@ func runWindow(
 				runCtx,
 				options.Directory,
 				compiled.Source,
-				project.CompileHot,
+				func(ctx context.Context, directory, source string) (project.Compiled, error) {
+					next, err := compile(ctx, directory, source)
+					if err == nil && options.Development {
+						err = checkReload(compiled.Manifest.ID, entry, next.Manifest)
+					}
+					return next, err
+				},
 				func(next project.Compiled) {
 					cx.Post(func() {
 						update(next.Bundle)
 						identity.Set(previewIdentity(next.Manifest))
 						if windowScope != nil && !windowScope.Disposed() {
-							desktop.SetTitle(windowScope, previewTitle(next.Manifest))
+							desktop.SetTitle(windowScope, previewTitle(next.Manifest, options.Development))
 						}
 						status.Set("已更新 " + time.Now().Format("15:04:05"))
 						healthy.Set(true)
@@ -242,7 +305,7 @@ func previewRoot(
 ) core.Node {
 	return previewRootWithTitleSearch(
 		cx, identity, theme, material, setTheme, setMaterial,
-		app, status, healthy, nil,
+		app, status, healthy, nil, false,
 	)
 }
 
@@ -256,6 +319,7 @@ func previewRootWithTitleSearch(
 	status *core.Signal[string],
 	healthy *core.Signal[bool],
 	titleSearch core.Node,
+	development bool,
 ) core.Node {
 	return core.View{
 		TestID:  "preview-root",
@@ -267,7 +331,7 @@ func previewRootWithTitleSearch(
 			}
 		},
 		Children: []core.Node{
-			previewHeader(cx, identity, theme, material, setTheme, setMaterial, status, healthy),
+			previewHeader(cx, identity, theme, material, setTheme, setMaterial, status, healthy, development),
 			core.Show{When: func() bool { return titleSearch != nil }, Then: func(*core.Scope) core.Node {
 				return core.View{
 					TestID: "preview-titlebar-search",
@@ -297,6 +361,7 @@ func previewHeader(
 	setTheme, setMaterial func(string),
 	status *core.Signal[string],
 	healthy *core.Signal[bool],
+	development bool,
 ) core.Node {
 	return core.View{
 		TestID: "preview-header",
@@ -309,7 +374,7 @@ func previewHeader(
 			}
 		},
 		Children: []core.Node{
-			previewIdentityRow(cx, identity, status, healthy),
+			previewIdentityRow(cx, identity, status, healthy, development),
 			previewControls(cx, theme, material, setTheme, setMaterial),
 		},
 	}
@@ -321,13 +386,18 @@ func previewIdentityRow(
 	identity *core.Signal[string],
 	status *core.Signal[string],
 	healthy *core.Signal[bool],
+	development bool,
 ) core.Node {
+	badge := "开发预览"
+	if development {
+		badge = "本地开发 · 未授权能力"
+	}
 	return core.View{
 		TestID: "preview-identity-row",
 		Style:  core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 10},
 		Children: []core.Node{
 			core.Text{
-				TestID: "preview-badge", Content: "开发预览", MaxLines: 1,
+				TestID: "preview-badge", Content: badge, MaxLines: 1,
 				StyleFunc: func() core.Style {
 					palette := cx.Palette()
 					return core.Style{
@@ -527,12 +597,16 @@ func previewIdentity(m manifest.Manifest) string {
 }
 
 // previewTitle 返回窗口标题；没有名称时退回插件 ID。
-func previewTitle(m manifest.Manifest) string {
+func previewTitle(m manifest.Manifest, development bool) string {
 	name := strings.TrimSpace(m.Name)
 	if name == "" {
 		name = m.ID
 	}
-	return "NSpark 插件预览 — " + name
+	mode := "插件预览"
+	if development {
+		mode = "本地开发"
+	}
+	return "NSpark " + mode + " — " + name
 }
 
 // shortError 把编译错误压成单行状态文本；完整错误仍由 logger 输出。

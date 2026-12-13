@@ -74,6 +74,15 @@ func TestCompileHotRealBundler(t *testing.T) {
 	}
 }
 
+func TestCompileDevelopmentSupportsHostCapabilities(test *testing.T) {
+	directory, _ := createTestProject(test)
+	setManifestCapabilities(test, directory, []string{"network", "filesystem.read"})
+	compiled, err := CompileDevelopment(test.Context(), directory, "")
+	if err != nil || len(compiled.Manifest.Capabilities) != 2 || !strings.Contains(compiled.Bundle, "__nsgo_hot") {
+		test.Fatalf("开发项目无法热编译，错误 %v", err)
+	}
+}
+
 // TestCompileHotRejectsIncompatibleManifest 验证版本与能力在编译前被拒绝。
 func TestCompileHotRejectsIncompatibleManifest(t *testing.T) {
 	tests := []struct {

@@ -9,6 +9,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
@@ -36,11 +37,25 @@ func CompileHot(ctx context.Context, directory, source string) (Compiled, error)
 	return compileHotWith(ctx, directory, source, bundler.CompileHot)
 }
 
+// CompileDevelopment 允许本地开发项目声明宿主已经实现的能力；编译不表示运行时授权。
+func CompileDevelopment(ctx context.Context, directory, source string) (Compiled, error) {
+	return compileHotProject(ctx, directory, source, bundler.CompileHot, capability.Supported())
+}
+
 // compileHotWith 允许本次调用显式注入编译器，便于测试不依赖真实 bundler。
 func compileHotWith(
 	ctx context.Context,
 	directory, source string,
 	compile compileFunc,
+) (Compiled, error) {
+	return compileHotProject(ctx, directory, source, compile, nil)
+}
+
+func compileHotProject(
+	ctx context.Context,
+	directory, source string,
+	compile compileFunc,
+	supported []string,
 ) (_ Compiled, retErr error) {
 	if compile == nil {
 		return Compiled{}, fmt.Errorf("%w: nil compiler", ErrCompile)
@@ -90,11 +105,11 @@ func compileHotWith(
 	if m.Runtime.NSGo != SupportedNSGoVersion {
 		return Compiled{}, fmtUnsupportedNSGo(m.Runtime.NSGo)
 	}
-	// 预览不授予任何能力；空支持集会拒绝声明能力的清单。
+	// 只检查声明与当前宿主的兼容性。开发窗口仍只提供显式接线的 Host 方法。
 	if err := manifest.CheckCompatibility(m, manifest.Host{
 		APIVersion:   SupportedHostAPIVersion,
 		NSGoVersion:  SupportedNSGoVersion,
-		Capabilities: []string{},
+		Capabilities: supported,
 	}); err != nil {
 		return Compiled{}, err
 	}

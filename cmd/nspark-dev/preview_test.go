@@ -65,7 +65,7 @@ func TestRunPreviewUsageErrors(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var stdout, stderr bytes.Buffer
-			code := runPreviewWith(context.Background(), tt.args, unexpectedPreview(t), &stdout, &stderr)
+			code := runPreviewWith(context.Background(), "preview", tt.args, unexpectedPreview(t), &stdout, &stderr)
 
 			if code != exitUsage {
 				t.Fatalf("runPreviewWith(%v) = %d, want %d; stderr: %q", tt.args, code, exitUsage, stderr.String())
@@ -83,7 +83,7 @@ func TestRunPreviewUsageErrors(t *testing.T) {
 // TestParsePreviewFlagsDefaults 验证默认源入口与窗口尺寸。
 func TestParsePreviewFlagsDefaults(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	opts, err := parsePreviewFlags([]string{"project"}, &stdout, &stderr)
+	opts, err := parsePreviewFlags("preview", []string{"project"}, &stdout, &stderr)
 	if err != nil {
 		t.Fatalf("parsePreviewFlags() error = %v; stderr: %q", err, stderr.String())
 	}
@@ -108,7 +108,7 @@ func TestRunPreviewSuccess(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := runPreviewWith(context.Background(), []string{
+	code := runPreviewWith(context.Background(), "preview", []string{
 		"-source", "src/App.tsx", "-width", "900", "-height", "700",
 		"-theme", "dark", "-material", "acrylic", "project",
 	}, run, &stdout, &stderr)
@@ -136,7 +136,7 @@ func TestRunPreviewCancelIsSuccess(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := runPreviewWith(context.Background(), []string{"project"}, run, &stdout, &stderr)
+	code := runPreviewWith(context.Background(), "preview", []string{"project"}, run, &stdout, &stderr)
 	if code != exitOK {
 		t.Fatalf("runPreviewWith() = %d, want %d; stderr: %q", code, exitOK, stderr.String())
 	}
@@ -149,7 +149,7 @@ func TestRunPreviewFailure(t *testing.T) {
 	}
 
 	var stdout, stderr bytes.Buffer
-	code := runPreviewWith(context.Background(), []string{"project"}, run, &stdout, &stderr)
+	code := runPreviewWith(context.Background(), "preview", []string{"project"}, run, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPreviewWith() = %d, want %d", code, exitFailure)
 	}
@@ -161,8 +161,38 @@ func TestRunPreviewFailure(t *testing.T) {
 // TestRunPreviewNilRunner 验证缺少预览入口时明确失败。
 func TestRunPreviewNilRunner(t *testing.T) {
 	var stdout, stderr bytes.Buffer
-	code := runPreviewWith(context.Background(), []string{"project"}, nil, &stdout, &stderr)
+	code := runPreviewWith(context.Background(), "preview", []string{"project"}, nil, &stdout, &stderr)
 	if code != exitFailure {
 		t.Fatalf("runPreviewWith() = %d, want %d", code, exitFailure)
+	}
+}
+
+func TestRunDevelopmentCommand(test *testing.T) {
+	var output, diagnostics bytes.Buffer
+	if code := run(test.Context(), []string{"run", "-h"}, &output, &diagnostics); code != exitOK ||
+		!strings.Contains(output.String(), "nspark-dev run") || !strings.Contains(output.String(), "-entry") {
+		test.Fatalf("run 帮助不可用，退出码 %d，输出 %q", code, output.String())
+	}
+	for _, args := range [][]string{
+		{"run"}, {"run", "-entry", "", "project"}, {"run", "-entry", "a", "-entry", "b", "project"},
+		{"preview", "-entry", "example", "project"}, {"run", "-capability", "network", "project"},
+	} {
+		if code := run(test.Context(), args, &output, &diagnostics); code != exitUsage {
+			test.Fatalf("%v 退出码 %d", args, code)
+		}
+	}
+	directory := test.TempDir()
+	called := false
+	launch := func(_ context.Context, options pluginpreview.Options) error {
+		called = true
+		if !options.Development || options.EntryCode != "example" || options.Directory != directory ||
+			options.Logger.Prefix() != "nspark-dev run: " {
+			test.Fatal("run 没有传递开发模式、入口、目录或日志前缀")
+		}
+		return context.Canceled
+	}
+	code := runPreviewWith(test.Context(), "run", []string{"-entry", "example", directory}, launch, &output, &diagnostics)
+	if !called || code != exitOK {
+		test.Fatalf("调用开发窗口 = %v，退出码 = %d", called, code)
 	}
 }

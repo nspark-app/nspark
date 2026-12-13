@@ -203,18 +203,24 @@ try {
 - 路径必须保持为真实目录；检测到链接、重解析点或已交付目录被替换时拒绝查询/清理。清理失败返回错误而不是宣称完成；重启后首次访问可重新处理该 ID 的旧残留。这不是对同用户进程恶意并发篡改的 OS 隔离保证。
 - 查询目录不授予 `filesystem.read/write`，使用通用文件 Host 方法仍须各自的能力授权；受控辅助程序可把该路径作为普通参数。动态搜索与受控数据迁移均不开放该方法，临时数据不迁入新持久化代次，也不保证跨重启可用。
 
-## 本地插件项目、预览与打包
+## 本地插件项目、运行、预览与打包
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
 `nspark-dev pack` 使用 NSGo 0.5.0 的公开 `tsx/bundler.Compile` 编译源码，生成标准 ZIP `.nspp`，再调用正式包准备流程复核。它不执行源码、bundle 或辅助程序，不运行 npm/shell，不联网，也不需要签名密钥。
 
-`nspark-dev preview` 用 NSGo 0.5.0 的 `tsx/bundler.CompileHot` 编译项目，并在独立原生窗口中运行。保存项目内 TSX、清单或资源后，预览会重新编译并热更新；它不安装、不写正式安装目录、不改插件版本。窗口顶部可切换跟随系统/浅色/深色主题和默认/云母/亚克力/云母（Mica Alt）窗口材质，便于检查插件在不同外观下的样式。预览只支持 Host API `1`、NSGo `0.5.0` 且不声明能力的项目，窗口外壳也不是 NSpark 启动器本身。
+`nspark-dev run <项目目录>` 直接加载本地 TSX 项目，适合快速开发，不需要先打 `.nspp` 或安装。使用 `-entry <code>` 可选择清单中普通文本界面入口，并通过 `plugin.entry` 获取静态 `params`；保存源码或清单后自动热更新。窗口标记为“开发模式”，关闭时释放运行会话，绝不写正式安装目录。能力声明仅参与兼容性校验，不表示用户授权；开发窗口不开放文件系统、网络、插件存储、原生子窗口或辅助程序 Host。只运行自己信任的本地代码。变更插件 ID、所选入口 code 或静态参数后，请重新启动开发窗口。
+
+`nspark-dev preview` 用 NSGo 0.5.0 的 `tsx/bundler.CompileHot` 编译项目，并在独立原生窗口中运行。保存项目内 TSX、清单或资源后，预览会重新编译并热更新；它不安装、不写正式安装目录、不改插件版本。窗口顶部可切换跟随系统/浅色/深色主题和默认/云母/亚克力/云母（Mica Alt）窗口材质，便于检查插件在不同外观下的样式。预览只支持 Host API `1`、NSGo `0.5.0` 且不声明能力的项目；窗口只开放受限的标题搜索 Host，不提供完整 NSpark 启动器。
+
+`run` 与 `preview` 都将状态和 console 日志追加到项目 `.nsgo/preview.log`；`nspark-dev logs` 可读取日志末尾。日志目录不可用时回退至 stderr，不阻止开发窗口启动。
 
 在仓库根目录运行，目标项目与输出的父目录必须已存在：
 
 ```powershell
 go run ./cmd/nspark-dev create -id dev.example.minimal -name "示例插件" -host-api 1 -nsgo 0.5.0 .\minimal
+go run ./cmd/nspark-dev run .\minimal
+go run ./cmd/nspark-dev run -entry example .\minimal
 go run ./cmd/nspark-dev preview .\minimal
 go run ./cmd/nspark-dev types .\minimal
 go run ./cmd/nspark-dev pack -output .\minimal.nspp .\minimal

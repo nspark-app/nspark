@@ -158,6 +158,10 @@ func TestSyncConfigurationCapturesExplicitCustomDataAndProtectsUnknownSource(tes
 	if err != nil || !hasCustomData {
 		test.Fatalf("HasCustomData() = %v, %v", hasCustomData, err)
 	}
+	hasCustomRecords, err := codec.HasCustomDataRecords(decoded)
+	if err != nil || !hasCustomRecords {
+		test.Fatalf("HasCustomDataRecords() = %v, %v", hasCustomRecords, err)
+	}
 	if _, err := BuildSyncConfigurationSnapshot(preferenceSnapshot, nil, snapshot, checkpoint); !errors.Is(err, syncdata.ErrDataUnavailable) {
 		test.Fatalf("missing data source should not delete remote records: %v", err)
 	}
@@ -187,6 +191,10 @@ func TestSyncConfigurationCapturesExplicitCustomDataAndProtectsUnknownSource(tes
 	hasCustomData, err = codec.HasCustomData(tombstones)
 	if err != nil || hasCustomData {
 		test.Fatalf("tombstone-only custom data reported as live: %v, %v", hasCustomData, err)
+	}
+	hasCustomRecords, err = codec.HasCustomDataRecords(tombstones)
+	if err != nil || !hasCustomRecords {
+		test.Fatalf("tombstone-only custom data was not retained for local commit: %v, %v", hasCustomRecords, err)
 	}
 }
 

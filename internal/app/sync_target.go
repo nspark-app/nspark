@@ -562,7 +562,7 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	job.mu.Lock()
 	ctx, passphrase := job.ctx, job.passphrase
 	connection, applied, checkpoint := job.connection, job.applied, job.checkpoint
-	preferences, customData, records := job.preferences, job.customData, job.records
+	preferences, customData, customRevision, records := job.preferences, job.customData, job.customRevision, job.records
 	job.mu.Unlock()
 	baseline := syncmerge.Snapshot(nil)
 	if applied.Baseline != nil {
@@ -578,6 +578,19 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	var preview syncflow.Preview
 	if err == nil {
 		preview, err = plan.Preview()
+	}
+	if err == nil && customRevision == "" {
+		codec, codecErr := settingsview.NewSyncConfigurationCodec()
+		err = codecErr
+		if err == nil {
+			var hasCustomData bool
+			hasCustomData, err = codec.HasCustomData(preview.AutoMerged)
+			if err == nil && hasCustomData {
+				// 空 Store 只表示本机还没有完成过自定义数据初始化，不能
+				// 把新设备的首次同步解释成用户删除远端数据。
+				err = syncdata.ErrDataUnavailable
+			}
+		}
 	}
 	if err == nil {
 		job.mu.Lock()
@@ -716,6 +729,11 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 				}
 				if err == nil {
 					committed.hasData, err = codec.HasCustomDataRecords(result.Snapshot)
+				}
+				if err == nil && !committed.hasData {
+					job.mu.Lock()
+					committed.hasData = job.customRevision == ""
+					job.mu.Unlock()
 				}
 				if err == nil {
 					job.mu.Lock()

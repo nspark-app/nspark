@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -581,6 +582,16 @@ func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
 	customID := customDataCredentialID(host.profile.ID())
 	if bytes.Equal(vault.values[customID], vault.values[host.profile.ID()]) || len(vault.values[customID]) != 32 {
 		test.Fatal("custom data key was not stored under an independent credential")
+	}
+}
+
+func TestCustomDataCredentialIDIsStableAndIndependent(test *testing.T) {
+	first := customDataCredentialID("profile-a")
+	if first == "" || first != customDataCredentialID("profile-a") || first == customDataCredentialID("profile-b") {
+		test.Fatalf("customDataCredentialID() is not stable and profile-bound: %q", first)
+	}
+	if strings.Contains(first, "profile-a") || len(first) != 52 {
+		test.Fatalf("customDataCredentialID() exposed the profile identifier: %q", first)
 	}
 }
 

@@ -149,6 +149,7 @@ func (store *Store) Close() error {
 	defer store.mu.Unlock()
 	clear(store.key)
 	store.key = nil
+	store.state = StoreState{}
 	var err error
 	if store.lock != nil {
 		err = store.lock.Close()

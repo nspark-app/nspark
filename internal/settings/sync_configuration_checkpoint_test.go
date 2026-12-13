@@ -109,7 +109,10 @@ func TestSyncConfigurationRequiresPairedCheckpoint(test *testing.T) {
 		{name: "different baseline", baseline: changed, checkpoint: checkpoint, want: syncinventory.ErrCheckpointBase},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
+			// NSGo 的响应图和 Settle 必须由同一协程驱动。
+			app, scope := startBackupApp(test, nil)
 			var captured syncmerge.Snapshot
+			var captureErr error
 			app.Post(func() {
 				captured, captureErr = CaptureSyncConfiguration(scope, nil, testCase.baseline, testCase.checkpoint)
 			})

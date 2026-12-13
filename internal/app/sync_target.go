@@ -324,6 +324,10 @@ func (host *syncTargetHost) configureGitHub(ctx context.Context, target syncprof
 	if done == nil || host == nil || host.closed {
 		return
 	}
+	if ctx == nil {
+		done(githubaccount.ErrInvalidRequest)
+		return
+	}
 	if len(host.githubToken) == 0 {
 		done(githubaccount.ErrUnauthorized)
 		return

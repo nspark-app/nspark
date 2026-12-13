@@ -383,6 +383,33 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 	}
 }
 
+func TestConfigureGitHubRejectsNilContext(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	app.Post(func() { host.githubToken = []byte("github-test-token") })
+	app.Settle()
+
+	result := make(chan error, 1)
+	app.Post(func() {
+		host.configureGitHub(nil, fixtureSyncTarget(), func(err error) { result <- err })
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case err := <-result:
+			if !errors.Is(err, githubaccount.ErrInvalidRequest) {
+				test.Errorf("configureGitHub(nil) error = %v", err)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	if state := syncHostState(app, host); state.Busy {
+		test.Fatal("nil context started a configuration task")
+	}
+}
+
 func syncGitHubState(app *nsgotest.App, host *syncTargetHost) settingsview.GitHubAccountState {
 	var state settingsview.GitHubAccountState
 	app.Post(func() { state = host.githubAccountState() })

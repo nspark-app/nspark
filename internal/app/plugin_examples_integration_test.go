@@ -28,9 +28,6 @@ import (
 // CLI 新生成的权限示例先打包并安装到临时 Store，再以正式 Session 运行。
 func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 	requireWindowsStore(test)
-	if nsgotest.Target() != "" {
-		test.Skip("使用隔离测试时钟运行隐藏恢复权限示例")
-	}
 
 	for _, example := range []struct {
 		name       string
@@ -42,8 +39,15 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		{name: "background", permission: capability.BackgroundRunning},
 		{name: "network", permission: capability.Network},
 		{name: "open-url", permission: capability.OpenURL},
+		{name: "window", permission: capability.WindowCreateManage},
 	} {
 		test.Run(example.name, func(test *testing.T) {
+			if example.name == "background" && nsgotest.Target() != "" {
+				test.Skip("后台计时示例需要隔离测试时钟")
+			}
+			if example.name == "window" && nsgotest.Target() != "windows" {
+				test.Skip("需要 NSGo Windows 原生窗口")
+			}
 			projectDir := filepath.Join(test.TempDir(), "project")
 			manifest, err := project.Create(test.Context(), projectDir, project.CreateOptions{
 				ID: runnerTestID, Name: "开发示例", HostAPIVersion: project.SupportedHostAPIVersion,
@@ -130,6 +134,8 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 				}
 			case "open-url":
 				verifyGeneratedOpenURL(test, harness)
+			case "window":
+				verifyGeneratedWindow(test, harness)
 			}
 		})
 	}
@@ -239,5 +245,18 @@ func verifyGeneratedOpenURL(test *testing.T, harness *runnerHarness) {
 	})
 	if got := harness.app.OpenedURLs; len(got) != 1 || got[0] != "https://example.com/" {
 		test.Fatalf("打开链接示例 URLs = %v", got)
+	}
+}
+
+func verifyGeneratedWindow(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	harness.surface.Press("id:example-action")
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return harness.surface.Find("id:example-status").Text == "已创建子窗口"
+	})
+	child := harness.app.Surface("title:示例子窗口")
+	child.WaitFor("text:关闭此窗口可返回插件。", 5*time.Second)
+	if state := child.WindowState(); !state.Visible {
+		test.Fatalf("生成示例子窗口不可见：%+v", state)
 	}
 }

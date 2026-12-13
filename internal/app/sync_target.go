@@ -44,9 +44,6 @@ type githubAccountClient interface {
 	CreatePrivateRepository(context.Context, []byte, githubaccount.RepositoryInput) (githubaccount.Repository, error)
 }
 
-// errSyncPluginApply 表示远端插件意图无法映射到当前已安装版本，不能猜测安装或卸载。
-var errSyncPluginApply = errors.New("app: synchronized plugin intent cannot be applied locally")
-
 // syncTargetHost 在图线程串行接受动作；后台只处理文件与凭据，不等待图线程回调。
 // profile 只由唯一 worker 访问，Close 取消并等待 worker 后释放；页面销毁不销毁长期 profile。
 type syncTargetHost struct {
@@ -1139,7 +1136,7 @@ func (host *syncTargetHost) inspectRecovery(
 				current.RecoveryObserved = observation
 				current.Problem = ""
 			} else {
-				current.Problem = syncTargetProblem(err)
+				current.Problem = settingsview.SyncTargetError(err)
 			}
 			host.state.Set(current)
 			done(observation, err)
@@ -1405,7 +1402,7 @@ func (host *syncTargetHost) finishRecovery(job *syncPreviewJob, err error) {
 		job.mu.Lock()
 		state.RecoveryObserved = job.recoveryObserved
 		job.mu.Unlock()
-		state.Problem = syncTargetProblem(err)
+		state.Problem = settingsview.SyncTargetError(err)
 	}
 	host.state.Set(state)
 	if job.recoveryDone != nil {
@@ -1591,7 +1588,7 @@ func validateSyncPluginIntent(current []catalog.Record, plugins []syncinventory.
 	for _, record := range current {
 		plugin, ok := byID[record.Manifest.ID]
 		if !ok || plugin.Version != record.Manifest.Version {
-			return nil, errSyncPluginApply
+			return nil, settingsview.ErrSyncPluginApply
 		}
 		desired[plugin.ID] = plugin.Enabled
 	}
@@ -1619,7 +1616,7 @@ func (host *syncTargetHost) finishCommit(job *syncPreviewJob, committed syncComm
 		state.Busy, state.PreviewBusy, state.PreviewReady = false, false, false
 		state.PreviewConflicts, state.PreviewGeneration = nil, ""
 		if err != nil {
-			state.Problem = syncTargetProblem(err)
+			state.Problem = settingsview.SyncTargetError(err)
 			state.RecoveryRequired = errors.Is(err, syncflow.ErrRecoveryRequired) || errors.Is(err, syncflow.ErrCommitUncertain)
 		} else {
 			state.Problem = ""
@@ -1670,7 +1667,7 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 		current.Busy, current.PreviewBusy, current.PreviewReady = false, false, false
 		current.PreviewConflicts, current.PreviewGeneration = nil, ""
 		if err != nil {
-			current.Problem = syncTargetProblem(err)
+			current.Problem = settingsview.SyncTargetError(err)
 			current.RecoveryRequired = errors.Is(err, syncflow.ErrRecoveryRequired) || errors.Is(err, syncflow.ErrCommitUncertain)
 		}
 		host.state.Set(current)
@@ -1771,7 +1768,7 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 	state.CredentialReady = err == nil && validAccessSecret(secret)
 	if errors.Is(err, synccredential.ErrNotFound) {
 		if state.RecoveryRequired {
-			state.Problem = syncTargetProblem(syncflow.ErrRecoveryRequired)
+			state.Problem = settingsview.SyncTargetError(syncflow.ErrRecoveryRequired)
 		}
 		return state, nil
 	}
@@ -1779,7 +1776,7 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 		return state, syncprofile.ErrCredential
 	}
 	if state.RecoveryRequired {
-		state.Problem = syncTargetProblem(syncflow.ErrRecoveryRequired)
+		state.Problem = settingsview.SyncTargetError(syncflow.ErrRecoveryRequired)
 	}
 	return state, nil
 }
@@ -1945,7 +1942,7 @@ func (host *syncTargetHost) run(
 		state.Busy = false
 		state.RecoveryObserved = settingsview.SyncRecoveryUninspected
 		if err != nil {
-			state.Problem = syncTargetProblem(err)
+			state.Problem = settingsview.SyncTargetError(err)
 		}
 		host.owner.Post(func() {
 			if host.closed {
@@ -2010,33 +2007,4 @@ func (host *syncTargetHost) Close() {
 
 func validAccessSecret(secret []byte) bool {
 	return len(secret) > 0 && len(secret) <= synccredential.MaxSecretBytes && utf8.Valid(secret)
-}
-
-func syncTargetProblem(err error) string {
-	switch {
-	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
-		return "恢复现场已变化；未确认恢复基线，请重新核对现场"
-	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
-		return "同步结果需要恢复核对；已停止新的同步操作"
-	case errors.Is(err, errSyncPluginApply):
-		return "本机已安装的插件在同步清单中缺失或版本不同，请核对后重试。"
-	case errors.Is(err, syncflow.ErrInvalidCheckpoint):
-		return "同步检查点无效或超出容量，请核对本机数据后重试。"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "操作已取消；已有目标和凭据未被删除"
-	case errors.Is(err, syncprofile.ErrCredential):
-		return "无法确认本机凭据状态，请重试；目标和恢复记录仍保留"
-	case errors.Is(err, syncprofile.ErrChanged):
-		return "目标已变化，不能复用旧身份；请重启后核对"
-	case errors.Is(err, syncprofile.ErrUnsupportedPlatform):
-		return "当前平台暂不支持同步目标"
-	case errors.Is(err, syncdata.ErrStoreConflict):
-		return "本机自定义数据在预览后发生变化；未继续应用同步结果，请重新预览"
-	case errors.Is(err, syncdata.ErrStoreUncertain), errors.Is(err, syncdata.ErrStore), errors.Is(err, syncdata.ErrStoreFormat):
-		return "本机自定义数据不可用；已停止同步修改，请重启后核对"
-	case errors.Is(err, syncdata.ErrDataUnavailable):
-		return "缺少先前同步的本机自定义数据，请检查数据文件后重试。"
-	default:
-		return "同步目标不可用，已停止修改；请重启后核对"
-	}
 }

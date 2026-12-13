@@ -1614,7 +1614,7 @@ func TestValidateSyncPluginIntentProjectsInstalledVersions(test *testing.T) {
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
 			got, err := validateSyncPluginIntent(current, testCase.plugins)
-			if (err != nil) != testCase.wantErr || testCase.wantErr && !errors.Is(err, errSyncPluginApply) {
+			if (err != nil) != testCase.wantErr || testCase.wantErr && !errors.Is(err, settingsview.ErrSyncPluginApply) {
 				test.Fatalf("validateSyncPluginIntent() error = %v, want error %v", err, testCase.wantErr)
 			}
 			if err == nil && !maps.Equal(got, map[string]bool{"dev.example.first": false, "dev.example.second": true}) {

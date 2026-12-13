@@ -13,9 +13,14 @@ import (
 	"github.com/nspark-dev/nspark/internal/synccredential"
 	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncflow"
+	"github.com/nspark-dev/nspark/internal/syncinventory"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
+	"github.com/nspark-dev/nspark/internal/syncproto"
+	"github.com/nspark-dev/nspark/internal/syncremote"
 )
+
+var ErrSyncPluginApply = errors.New("settings: synchronized plugin intent cannot be applied locally")
 
 func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors settingsTheme) core.Node {
 	pageContext := scope.Context()
@@ -228,7 +233,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				}
 				if err != nil {
 					failed.Set(true)
-					status.Set(syncTargetError(err))
+					status.Set(SyncTargetError(err))
 					return
 				}
 				failed.Set(false)
@@ -243,7 +248,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			if err != nil {
 				failed.Set(true)
-				status.Set(syncTargetError(err))
+				status.Set(SyncTargetError(err))
 				return
 			}
 			failed.Set(false)
@@ -269,7 +274,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			if err != nil {
 				failed.Set(true)
-				status.Set(syncTargetError(err))
+				status.Set(SyncTargetError(err))
 				return
 			}
 			failed.Set(false)
@@ -300,7 +305,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			if err != nil {
 				failed.Set(true)
-				status.Set(syncTargetError(err))
+				status.Set(SyncTargetError(err))
 				return
 			}
 			failed.Set(false)
@@ -329,7 +334,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			if err != nil {
 				failed.Set(true)
-				status.Set(syncTargetError(err))
+				status.Set(SyncTargetError(err))
 				return
 			}
 			failed.Set(false)
@@ -359,7 +364,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}
 			if err != nil {
 				failed.Set(true)
-				status.Set(syncTargetError(err))
+				status.Set(SyncTargetError(err))
 				return
 			}
 			failed.Set(false)
@@ -533,7 +538,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 							}
 							if err != nil {
 								failed.Set(true)
-								status.Set(syncTargetError(err))
+								status.Set(SyncTargetError(err))
 								return
 							}
 							failed.Set(false)
@@ -594,7 +599,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				message := status.Get()
-				if message == "" {
+				if message == "" || message == stateFunc().Problem {
 					return nil
 				}
 				text := core.Text{TestID: "app-settings-sync-status", Content: message, Style: core.Style{Color: colors.subtle, FontSize: 12}}
@@ -1012,20 +1017,55 @@ func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
 	}}
 }
 
-func syncTargetError(err error) string {
+// SyncTargetError 统一页面回调和宿主状态的提示，不将底层错误或连接参数交给界面。
+func SyncTargetError(err error) string {
 	switch {
+	case err == nil:
+		return ""
 	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
-		return "恢复现场已变化；未确认恢复基线，请重新核对现场"
+		return "恢复现场已变化，请重新核对本机配置与远端候选。"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
-		return "同步结果需要恢复核对；已停止新的同步操作"
-	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
-		return "操作已取消；已有目标和凭据未被删除"
+		return "同步结果需要恢复核对。请先核对恢复现场，再继续同步。"
+	case errors.Is(err, syncflow.ErrNoRecovery):
+		return "未找到待恢复的日志，请重启应用后核对同步状态。"
+	case errors.Is(err, ErrSyncPluginApply):
+		return "本机已安装的插件在同步清单中缺失或版本不同，请核对后重试。"
+	case errors.Is(err, syncflow.ErrInvalidCheckpoint), errors.Is(err, syncinventory.ErrInvalidCheckpoint):
+		return "同步检查点无效或超出容量，请核对本机数据后重试。"
+	case errors.Is(err, syncdata.ErrStoreConflict):
+		return "本机自定义数据在预览后发生变化，请重新预览。"
+	case errors.Is(err, syncdata.ErrStoreUncertain), errors.Is(err, syncdata.ErrStore), errors.Is(err, syncdata.ErrStoreFormat):
+		return "本机自定义数据不可用，请检查数据文件并重启应用。"
+	case errors.Is(err, syncdata.ErrDataUnavailable):
+		return "缺少先前同步的本机自定义数据，请检查数据文件后重试。"
+	case errors.Is(err, syncproto.ErrInvalidPassphrase):
+		return "同步口令去除首尾空白后至少需要 8 个字符，原始口令最多 1024 字节。"
+	case errors.Is(err, syncproto.ErrAuthentication):
+		return "同步口令不正确或加密数据已损坏，请核对口令和数据。"
+	case errors.Is(err, syncproto.ErrUnsupportedVersion), errors.Is(err, syncproto.ErrUnsupportedSchema), errors.Is(err, syncproto.ErrUnsupportedSuite):
+		return "当前版本无法读取此同步格式，请核对各设备的应用版本。"
+	case errors.Is(err, syncflow.ErrRemoteMissing):
+		return "先前同步的远端文件已丢失，请核对目标地址和远端文件。"
+	case errors.Is(err, syncflow.ErrGenerationChanged):
+		return "远端文件与本机基线的同步代次不同，请核对目标和文件版本。"
+	case errors.Is(err, syncflow.ErrUnresolved), errors.Is(err, syncflow.ErrInvalidResolution):
+		return "请为每个同步冲突选择要保留的值。"
+	case errors.Is(err, syncremote.ErrUnauthorized):
+		return "远端拒绝访问，请检查本机访问凭据和账户权限。"
+	case errors.Is(err, syncremote.ErrUnavailable):
+		return "无法连接同步服务，请检查网络或稍后重试。"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "同步操作超时，请检查网络和本机状态后重试。"
+	case errors.Is(err, context.Canceled):
+		return "操作已取消。"
 	case errors.Is(err, synccredential.ErrInvalidInput):
 		return "访问凭据格式无效或超过 2560 字节"
 	case errors.Is(err, ErrPreferenceBusy):
 		return "目标操作尚未结束，请稍后重试"
 	case errors.Is(err, syncprofile.ErrInvalidTarget):
 		return "目标信息无效，请检查 HTTPS 地址和仓库参数"
+	case errors.Is(err, syncprofile.ErrUnsupportedPlatform):
+		return "当前平台暂不支持同步目标"
 	case errors.Is(err, syncprofile.ErrChanged):
 		return "目标配置已变化，重启应用后重新核对"
 	case errors.Is(err, syncprofile.ErrCredential):

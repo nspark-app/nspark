@@ -12,9 +12,12 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncflow"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
+	"github.com/nspark-dev/nspark/internal/syncproto"
+	"github.com/nspark-dev/nspark/internal/syncremote"
 )
 
 type syncTargetTestRequest struct {
@@ -565,9 +568,26 @@ func TestSyncRecoveryObservationTextKeepsRecoveryBoundary(test *testing.T) {
 }
 
 func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
-	message := syncTargetError(syncflow.ErrRecoveryRequired)
-	if !strings.Contains(message, "恢复核对") || strings.Contains(message, "操作已取消") {
-		test.Fatalf("recovery error message = %q", message)
+	for _, scenario := range []struct {
+		err  error
+		want string
+	}{
+		{errors.Join(syncflow.ErrRecoveryRequired, context.Canceled), "恢复核对"},
+		{errors.Join(syncflow.ErrCommitUncertain, syncremote.ErrUnavailable), "恢复核对"},
+		{errors.Join(syncflow.ErrRecoveryRequired, ErrSyncPluginApply), "恢复核对"},
+		{syncproto.ErrInvalidPassphrase, "1024 字节"},
+		{syncproto.ErrAuthentication, "口令不正确或加密数据已损坏"},
+		{syncremote.ErrUnauthorized, "账户权限"},
+		{syncremote.ErrUnavailable, "网络"},
+		{syncflow.ErrRemoteMissing, "远端文件已丢失"},
+		{syncdata.ErrDataUnavailable, "本机自定义数据"},
+		{ErrSyncPluginApply, "插件"},
+		{context.DeadlineExceeded, "超时"},
+	} {
+		message := SyncTargetError(errors.Join(scenario.err, errors.New("private backend details")))
+		if !strings.Contains(message, scenario.want) || strings.Contains(message, "private") {
+			test.Errorf("%v 显示 %q，期望包含 %q", scenario.err, message, scenario.want)
+		}
 	}
 }
 

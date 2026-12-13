@@ -3,12 +3,14 @@
 package runtime
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -145,6 +147,118 @@ func TestProcessHostQueriesRegisteredHelper(t *testing.T) {
 	methods := session.sandbox().Capabilities.Host
 	if !slices.Contains(methods, ProcessQueryMethod) || slices.Contains(methods, ProcessLaunchMethod) || slices.Contains(methods, ProcessWaitMethod) {
 		t.Fatalf("query-only host methods = %v", methods)
+	}
+}
+
+func TestProcessPendingGrantGatesDeclaredOperations(t *testing.T) {
+	tests := []struct {
+		name         string
+		capability   string
+		code         string
+		resultTestID string
+		waitFor      string
+		decision     CapabilityDecision
+		allowed      bool
+		check        func(*testing.T, string)
+	}{
+		{
+			name: "launch granted", capability: capability.ProcessLaunch,
+			code: processPluginSource([]string{
+				"-test.run=^TestProcessChildHelper$", "--", processChildMarker, processShellArgument,
+			}),
+			resultTestID: "process-result", waitFor: `"finished"`,
+			decision: CapabilityGranted, allowed: true,
+			check: func(test *testing.T, result string) {
+				var response struct {
+					Finished struct {
+						ExitCode int `json:"exitCode"`
+					} `json:"finished"`
+				}
+				if err := json.Unmarshal([]byte(result), &response); err != nil || response.Finished.ExitCode != 23 {
+					test.Fatalf("process.launch result = %q, %v", result, err)
+				}
+			},
+		},
+		{
+			name: "query granted", capability: capability.ProcessQuery,
+			code: processQueryPluginSource([]string{
+				"-test.run=^TestProcessQueryChildHelper$", "--", processQueryChildMarker,
+			}),
+			resultTestID: "process-query-result", waitFor: `"stdout"`,
+			decision: CapabilityGranted, allowed: true,
+			check: func(test *testing.T, result string) {
+				var response processQueryResponse
+				if err := json.Unmarshal([]byte(result), &response); err != nil || response.Stdout != `{"ok":true}` {
+					test.Fatalf("process.query result = %q, %v", result, err)
+				}
+			},
+		},
+		{
+			name: "launch denied", capability: capability.ProcessLaunch,
+			code: processPluginSource([]string{
+				"-test.run=^TestProcessChildHelper$", "--", processChildMarker, processShellArgument,
+			}),
+			resultTestID: "process-result", waitFor: `"code"`, decision: CapabilityDenied,
+			check: func(test *testing.T, result string) {
+				if !strings.Contains(result, `"code":"EACCES"`) {
+					test.Fatalf("denied process.launch result = %q", result)
+				}
+			},
+		},
+		{
+			name: "query denied", capability: capability.ProcessQuery,
+			code: processQueryPluginSource([]string{
+				"-test.run=^TestProcessQueryChildHelper$", "--", processQueryChildMarker,
+			}),
+			resultTestID: "process-query-result", waitFor: `"code"`, decision: CapabilityDenied,
+			check: func(test *testing.T, result string) {
+				if !strings.Contains(result, `"code":"EACCES"`) {
+					test.Fatalf("denied process.query result = %q", result)
+				}
+			},
+		},
+	}
+	for _, testCase := range tests {
+		t.Run(testCase.name, func(test *testing.T) {
+			store, record, _ := processSessionFixtureWithCapability(test, testCase.code, testCase.capability)
+			options := sessionOptions()
+			options.GrantedCapabilities = []string{}
+			options.PendingCapabilities = []string{testCase.capability}
+			var confirmations atomic.Int32
+			options.ConfirmCapability = func(_ context.Context, identity Identity, name string, version uint64) (CapabilityDecision, error) {
+				confirmations.Add(1)
+				if identity.PluginID != record.Manifest.ID || name != testCase.capability || version != 0 {
+					test.Errorf("confirmation identity = %+v, capability = %q, policy = %d", identity, name, version)
+				}
+				return testCase.decision, nil
+			}
+			session, err := New(test.Context(), store, record.Manifest.ID, record.TransactionID, options)
+			if err != nil {
+				test.Fatal(err)
+			}
+			test.Cleanup(session.Close)
+			app := nsgotest.Start(test, func(cx *core.Scope) core.Node {
+				node, err := session.Mount(cx)
+				if err != nil {
+					panic(err)
+				}
+				return node
+			})
+			app.WaitUntil(15*time.Second, func() bool {
+				return strings.Contains(app.Find("id:"+testCase.resultTestID).Text, testCase.waitFor)
+			})
+			result := app.Find("id:" + testCase.resultTestID).Text
+			testCase.check(test, result)
+			if got := confirmations.Load(); got != 1 {
+				test.Fatalf("permission confirmation called %d times, want one", got)
+			}
+			session.mu.Lock()
+			granted := slices.Clone(session.capabilities)
+			session.mu.Unlock()
+			if slices.Contains(granted, testCase.capability) != testCase.allowed {
+				test.Fatalf("session capabilities = %v, allowed=%v", granted, testCase.allowed)
+			}
+		})
 	}
 }
 

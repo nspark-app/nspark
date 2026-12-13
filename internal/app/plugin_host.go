@@ -6,7 +6,6 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
-	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -171,19 +170,11 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				}
 				notice.Set(installflow.DataClearErrorMessage(err))
 			},
-			CapabilityGrants: func(expected catalog.Record) []string {
-				return settingsview.ReadPluginGrants(cx, expected.Manifest.ID, expected.Manifest.Capabilities)
+			CapabilityGrants: func(expected catalog.Record) settingsview.PluginPermissions {
+				return settingsview.ReadPluginPermissions(cx, expected.Manifest.ID, expected.Manifest.Capabilities)
 			},
 			SetCapabilityGrant: func(expected catalog.Record, capability string, granted bool) {
-				id := expected.Manifest.ID
-				current := settingsview.ReadPluginGrants(cx, id, expected.Manifest.Capabilities)
-				next := slices.DeleteFunc(current, func(value string) bool {
-					return !granted && value == capability
-				})
-				if granted && !slices.Contains(next, capability) {
-					next = append(next, capability)
-				}
-				if err := settingsview.SavePluginGrants(cx, id, expected.Manifest.Capabilities, next); err != nil {
+				if err := settingsview.SetPluginGrant(cx, expected.Manifest.ID, expected.Manifest.Capabilities, capability, granted); err != nil {
 					notice.Set("权限设置保存失败，请稍后重试")
 					return
 				}

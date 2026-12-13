@@ -7,55 +7,102 @@ import (
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
+
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 )
 
-// pluginGrantsKey 返回某插件能力授予名单的 KV 键。
-// 键缺失表示安装确认时默认授予全部声明能力；键存在则只按名单授予。
+// pluginGrantsKey 保存按能力记录的显式决定，兼容旧版授予名单。
 func pluginGrantsKey(id string) string { return "plugin.grants." + id }
 
-// ReadPluginGrants 返回插件的已授予能力。
-//
-// 键缺失时回到“安装时已确认的声明能力”；键存在但损坏时失败关闭为空白名单，
-// 避免损坏数据被误解释为重新授权。返回值只包含当前清单仍声明的能力。
-func ReadPluginGrants(cx *core.Scope, id string, declared []string) []string {
-	declared = uniqueCapabilities(declared)
-	if cx == nil || id == "" {
-		return []string{}
-	}
-	value, ok := cx.Storage().GetItem(pluginGrantsKey(id))
-	if !ok {
-		return declared
-	}
-	var stored []string
-	if err := json.Unmarshal([]byte(value), &stored); err != nil {
-		return []string{}
-	}
-
-	return intersectCapabilities(stored, declared)
+// PluginPermissions 只包含当前清单仍声明的能力。未列出的能力已被拒绝。
+type PluginPermissions struct {
+	Granted       []string
+	Pending       []string
+	PolicyVersion uint64
 }
 
-// SavePluginGrants 持久化插件的授予名单；只能包含清单声明的能力。
-//
-// 显式保存空名单表示撤销全部能力；之后运行时只按该名单放行，且变更在
-// 该插件下次启动实例时生效。
+type pluginGrantRecord struct {
+	Version       uint8           `json:"version"`
+	PolicyVersion uint64          `json:"policyVersion"`
+	Decisions     map[string]bool `json:"decisions"`
+}
+
+// ReadPluginGrants 只返回已确认的能力，不将待确认项传给直接授权的调用方。
+func ReadPluginGrants(cx *core.Scope, id string, declared []string) []string {
+	return ReadPluginPermissions(cx, id, declared).Granted
+}
+
+// ReadPluginPermissions 保留非 nil 空名单，避免运行时把无授权解释为沿用声明。
+func ReadPluginPermissions(cx *core.Scope, id string, declared []string) PluginPermissions {
+	result := PluginPermissions{Granted: []string{}}
+	if cx == nil || id == "" {
+		return result
+	}
+	declared = uniqueCapabilities(declared)
+	value, exists := cx.Storage().GetItem(pluginGrantsKey(id))
+	decisions := map[string]bool(nil)
+	if exists {
+		record, err := decodePluginGrantRecord(value, declared)
+		if err != nil {
+			return result
+		}
+		decisions = record.Decisions
+		result.PolicyVersion = record.PolicyVersion
+	}
+	for _, name := range declared {
+		allowed, decided := decisions[name]
+		switch {
+		case !decided && capability.NeedsConfirmation(name):
+			result.Pending = append(result.Pending, name)
+		case allowed || !exists:
+			result.Granted = append(result.Granted, name)
+		}
+	}
+	return result
+}
+
+// SetPluginGrant 只改变用户操作的一项，其他尚未询问的权限继续保持待确认。
+func SetPluginGrant(cx *core.Scope, id string, declared []string, name string, granted bool) error {
+	if !slices.Contains(declared, name) || name == "" {
+		return fmt.Errorf("settings: capability %q is not declared", name)
+	}
+	current := ReadPluginPermissions(cx, id, declared)
+	decisions := make(map[string]bool, len(declared))
+	for _, item := range declared {
+		if !slices.Contains(current.Pending, item) {
+			decisions[item] = slices.Contains(current.Granted, item)
+		}
+	}
+	decisions[name] = granted
+	return savePluginDecisions(cx, id, decisions, current.PolicyVersion)
+}
+
+// SavePluginGrants 保存完整的显式名单，未列出的声明能力一律撤销。
 func SavePluginGrants(cx *core.Scope, id string, declared, granted []string) error {
+	decisions := make(map[string]bool, len(declared))
+	for _, name := range uniqueCapabilities(declared) {
+		decisions[name] = false
+	}
+	for _, name := range uniqueCapabilities(granted) {
+		if _, ok := decisions[name]; !ok {
+			return fmt.Errorf("settings: capability %q is not declared", name)
+		}
+		decisions[name] = true
+	}
+	return savePluginDecisions(cx, id, decisions, pluginGrantPolicyVersion(cx, id))
+}
+
+func savePluginDecisions(cx *core.Scope, id string, decisions map[string]bool, policyVersion uint64) error {
 	if cx == nil || id == "" {
 		return fmt.Errorf("settings: invalid plugin grants target")
 	}
-	declared = uniqueCapabilities(declared)
-	cleaned := make([]string, 0, len(granted))
-	for _, capability := range granted {
-		value := strings.TrimSpace(capability)
-		if value == "" {
-			continue
-		}
-		if !slices.Contains(declared, value) {
-			return fmt.Errorf("settings: capability %q is not declared", value)
-		}
-		cleaned = append(cleaned, value)
+	if policyVersion == ^uint64(0) {
+		return fmt.Errorf("settings: plugin grant policy version exhausted")
 	}
-	normalized := intersectCapabilities(cleaned, declared)
-	data, err := json.Marshal(normalized)
+	record := pluginGrantRecord{
+		Version: 1, PolicyVersion: policyVersion + 1, Decisions: decisions,
+	}
+	data, err := json.Marshal(record)
 	if err != nil {
 		return fmt.Errorf("settings: encode grants: %w", err)
 	}
@@ -66,6 +113,55 @@ func SavePluginGrants(cx *core.Scope, id string, declared, granted []string) err
 	}
 
 	return storage.Err()
+}
+
+func pluginGrantPolicyVersion(cx *core.Scope, id string) uint64 {
+	if cx == nil || id == "" {
+		return 0
+	}
+	value, ok := cx.Storage().GetItem(pluginGrantsKey(id))
+	if !ok {
+		return 0
+	}
+	record, err := decodePluginGrantRecord(value, nil)
+	if err != nil {
+		return 0
+	}
+	return record.PolicyVersion
+}
+
+func decodePluginGrantRecord(value string, declared []string) (pluginGrantRecord, error) {
+	if strings.HasPrefix(strings.TrimSpace(value), "[") {
+		var legacy []string
+		if err := json.Unmarshal([]byte(value), &legacy); err != nil || legacy == nil {
+			return pluginGrantRecord{}, fmt.Errorf("settings: invalid legacy plugin grants")
+		}
+		record := pluginGrantRecord{Version: 1, Decisions: make(map[string]bool, len(declared))}
+		for _, name := range declared {
+			allowed := slices.Contains(legacy, name)
+			if !allowed || !capability.NeedsConfirmation(name) {
+				record.Decisions[name] = allowed
+			}
+		}
+		return record, nil
+	}
+
+	var record pluginGrantRecord
+	if err := json.Unmarshal([]byte(value), &record); err != nil {
+		return pluginGrantRecord{}, err
+	}
+	if record.Version != 0 {
+		if record.Version != 1 || record.Decisions == nil {
+			return pluginGrantRecord{}, fmt.Errorf("settings: unsupported plugin grants record")
+		}
+		return record, nil
+	}
+
+	var legacy map[string]bool
+	if err := json.Unmarshal([]byte(value), &legacy); err != nil || legacy == nil {
+		return pluginGrantRecord{}, fmt.Errorf("settings: invalid plugin grants record")
+	}
+	return pluginGrantRecord{Version: 1, Decisions: legacy}, nil
 }
 
 // uniqueCapabilities 去空白、去重并保持声明顺序。
@@ -80,18 +176,6 @@ func uniqueCapabilities(capabilities []string) []string {
 	}
 
 	return cleaned
-}
-
-// intersectCapabilities 只保留仍被声明的能力，按声明顺序输出。
-func intersectCapabilities(granted, declared []string) []string {
-	result := make([]string, 0, len(declared))
-	for _, capability := range declared {
-		if slices.Contains(granted, capability) {
-			result = append(result, capability)
-		}
-	}
-
-	return result
 }
 
 // ResetPluginGrants 删除该插件的能力授予名单，使重新安装后回到安装确认默认。

@@ -23,7 +23,7 @@ var (
 	errPluginNoUIBusy        = errors.New("app: no-ui plugin entry limit reached")
 )
 
-type noUIEntryOpener func(context.Context, catalog.Record, pluginEntryPayload, []string) (pluginSession, error)
+type noUIEntryOpener func(context.Context, catalog.Record, pluginEntryPayload, pluginPermissionSnapshot) (pluginSession, error)
 
 type noUIEntryMounter func(pluginSession) (*core.Window, error)
 
@@ -61,7 +61,7 @@ func newNoUIEntryHost(cx *core.Scope, log *slog.Logger, open noUIEntryOpener, mo
 }
 
 // Start 在后台读取并启动一个已显式触发的无界面入口。
-func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload, granted []string) error {
+func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload, permissions pluginPermissionSnapshot) error {
 	if h == nil || h.cx == nil || h.open == nil || h.mount == nil || h.closed || h.cx.Disposed() ||
 		!record.Enabled || !payload.runWithoutUI || !recordHasNoUIEntry(record, payload.code) {
 		return errPluginNoUIUnavailable
@@ -74,9 +74,10 @@ func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload,
 	task := &noUIEntryTask{record: record.Clone(), payload: payload, ctx: ctx, cancel: cancel}
 	h.tasks[task] = struct{}{}
 	// 显式空名单表示撤销全部权限，nil 则沿用安装声明。启动前固定快照并保留两者区别。
-	grants := slices.Clone(granted)
+	permissions.granted = slices.Clone(permissions.granted)
+	permissions.pending = slices.Clone(permissions.pending)
 	go func() {
-		session, err := h.open(ctx, task.record.Clone(), task.payload, grants)
+		session, err := h.open(ctx, task.record.Clone(), task.payload, permissions)
 		if ctx.Err() != nil && session != nil {
 			session.Close()
 		}

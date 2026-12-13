@@ -88,6 +88,7 @@ type managedProcess struct {
 // processBridge 只管理当前插件实例访问的辅助程序，不把进程对象或句柄交给插件。
 // 所有目标均来自已经通过安装校验的 manifest.Process。
 type processBridge struct {
+	gate         *permissionGate
 	mu           sync.Mutex
 	closed       bool
 	active       int
@@ -226,6 +227,13 @@ func (b *processBridge) launch(request processLaunchRequest, call *core.HostCall
 	}()
 	if err := life.Err(); err != nil {
 		call.Reject(processHostError(ProcessClosedCode, "process bridge is closed"))
+		return
+	}
+	confirmCtx, cancel := context.WithTimeout(life, processMaxWait)
+	allowed := b.gate.allow(confirmCtx, ProcessLaunchMethod)
+	cancel()
+	if !allowed {
+		call.Reject(processHostError("EACCES", "process permission denied"))
 		return
 	}
 	if err := install.VerifyProcess(life, root, process); err != nil {

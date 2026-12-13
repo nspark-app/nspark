@@ -834,7 +834,7 @@ func pluginSettingsBusyText(state installflow.State) string {
 func pluginSettingsCompleteView(colors settingsTheme, plugins InstallViewOptions,
 	state installflow.State,
 ) core.Node {
-	note := "安装已完成，新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件；声明能力在确认安装后默认授予，可在插件详情中撤销。"
+	note := "安装已完成，新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件；基础声明能力默认授权，读取/写入文件及运行辅助程序等敏感能力会在首次调用时单独确认，也可在插件详情中管理。"
 	if state.Error {
 		note = "安装登记已提交，但收尾未完成；已提交的安装记录不会自动回滚。"
 	}

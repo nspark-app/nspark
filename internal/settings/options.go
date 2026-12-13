@@ -283,9 +283,8 @@ type InstallViewOptions struct {
 	// ClearData 只传递用户确认的完整记录；宿主先结束运行会话，再清除该插件的
 	// 持久化数据，不卸载安装文件。nil 时管理页不显示该入口。
 	ClearData func(catalog.Record)
-	// CapabilityGrants 返回该插件当前已授予的能力；nil 时视为安装确认的
-	// 全部声明能力。返回空切片表示已撤销全部能力。
-	CapabilityGrants func(catalog.Record) []string
+	// CapabilityGrants 返回已授予和首次调用时待确认的能力。
+	CapabilityGrants func(catalog.Record) PluginPermissions
 	// SetCapabilityGrant 保存单个能力的授予状态；宿主负责持久化和错误提示。
 	// 变更在该插件下次启动实例时生效，不改变已运行实例。
 	SetCapabilityGrant func(catalog.Record, string, bool)

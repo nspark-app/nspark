@@ -3,11 +3,14 @@
 package runtime
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -90,6 +93,65 @@ func TestFilesystemHostRequiresSessionGrant(t *testing.T) {
 	})
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("ungranted session created a file: %v", err)
+	}
+}
+
+func TestFilesystemPendingGrantGatesConcurrentOperations(t *testing.T) {
+	firstPath := filepath.Join(t.TempDir(), "first.bin")
+	secondPath := filepath.Join(t.TempDir(), "second.bin")
+	source := fmt.Sprintf(`import { mount, signal, Text, host } from "nsgo";
+const output = signal("waiting");
+mount(() => <Text testID="filesystem-pending-result">{output()}</Text>);
+Promise.all([
+  host.call("filesystem.write", {version: 1, path: %q, data: "first"}),
+  host.call("filesystem.write", {version: 1, path: %q, data: "second"})
+]).then(() => output.set("written"), error => output.set(error.code));`, firstPath, secondPath)
+	store, record, _ := sessionFixture(t, compileSessionSource(t, source), func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.FilesystemWrite}
+	})
+	options := sessionOptions()
+	options.GrantedCapabilities = []string{}
+	options.PendingCapabilities = []string{capability.FilesystemWrite}
+	var confirmations atomic.Int32
+	options.ConfirmCapability = func(_ context.Context, identity Identity, name string, version uint64) (CapabilityDecision, error) {
+		confirmations.Add(1)
+		if identity.PluginID != record.Manifest.ID || name != capability.FilesystemWrite || version != 0 {
+			t.Errorf("confirmation identity = %+v, capability = %q, policy = %d", identity, name, version)
+		}
+		return CapabilityGranted, nil
+	}
+	session, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(session.Close)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		return app.Find("id:filesystem-pending-result").Text != "waiting"
+	})
+	if got := app.Find("id:filesystem-pending-result").Text; got != "written" {
+		t.Fatalf("filesystem operations returned %q", got)
+	}
+	for path, want := range map[string]string{firstPath: "first", secondPath: "second"} {
+		data, err := os.ReadFile(path)
+		if err != nil || string(data) != want {
+			t.Fatalf("written file %q = %q, %v", path, data, err)
+		}
+	}
+	if got := confirmations.Load(); got != 1 {
+		t.Fatalf("concurrent permission confirmation called %d times, want one", got)
+	}
+	session.mu.Lock()
+	granted := slices.Clone(session.capabilities)
+	session.mu.Unlock()
+	if !slices.Contains(granted, capability.FilesystemWrite) {
+		t.Fatalf("confirmed capability is absent from the session snapshot: %v", granted)
 	}
 }
 

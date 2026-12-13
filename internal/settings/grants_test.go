@@ -19,6 +19,74 @@ func startGrantsApp(t *testing.T, seed map[string]string) (*nsgotest.App, *core.
 	return app, scope
 }
 
+func TestSensitivePluginPermissions(test *testing.T) {
+	const id = "dev.example.demo"
+	declared := []string{"plugin.storage", "network", "filesystem.read", "filesystem.write", "process.launch", "process.query"}
+	app, scope := startGrantsApp(test, nil)
+	check := func(granted, pending []string) {
+		test.Helper()
+		var permissions PluginPermissions
+		app.Post(func() { permissions = ReadPluginPermissions(scope, id, declared) })
+		app.Settle()
+		if permissions.Granted == nil || !slices.Equal(permissions.Granted, granted) || !slices.Equal(permissions.Pending, pending) {
+			test.Fatalf("实际权限 = %+v，期望已授权 %v，待确认 %v", permissions, granted, pending)
+		}
+	}
+	set := func(name string, enabled bool) {
+		test.Helper()
+		var err error
+		app.Post(func() { err = SetPluginGrant(scope, id, declared, name, enabled) })
+		app.Settle()
+		if err != nil {
+			test.Fatal(err)
+		}
+	}
+	version := func() uint64 {
+		test.Helper()
+		var permissions PluginPermissions
+		app.Post(func() { permissions = ReadPluginPermissions(scope, id, declared) })
+		app.Settle()
+		return permissions.PolicyVersion
+	}
+	check(declared[:2], declared[2:])
+	if got := version(); got != 0 {
+		test.Fatalf("初始授权策略版本 = %d，期望 0", got)
+	}
+	set("filesystem.read", true)
+	check(declared[:3], declared[3:])
+	if got := version(); got != 1 {
+		test.Fatalf("首次授权后策略版本 = %d，期望 1", got)
+	}
+	set("filesystem.write", false)
+	check(declared[:3], declared[4:])
+	set("filesystem.read", false)
+	check(declared[:2], declared[4:])
+	set("filesystem.write", true)
+	check([]string{"plugin.storage", "network", "filesystem.write"}, declared[4:])
+}
+
+func TestPluginPermissionsLegacyAndCorruptRecords(test *testing.T) {
+	const id = "dev.example.demo"
+	declared := []string{"plugin.storage", "filesystem.read", "filesystem.write"}
+	app, scope := startGrantsApp(test, map[string]string{pluginGrantsKey(id): `["plugin.storage","filesystem.read"]`})
+	var permissions PluginPermissions
+	app.Post(func() { permissions = ReadPluginPermissions(scope, id, declared) })
+	app.Settle()
+	if !slices.Equal(permissions.Granted, declared[:1]) || !slices.Equal(permissions.Pending, declared[1:2]) {
+		test.Fatalf("旧名单未保留撤销或错误授予敏感能力：%+v", permissions)
+	}
+	for _, value := range []string{"null", "{", `{"filesystem.read":"yes"}`, `[]`} {
+		app.Post(func() {
+			_ = scope.Storage().SetItem(pluginGrantsKey(id), value)
+			permissions = ReadPluginPermissions(scope, id, declared)
+		})
+		app.Settle()
+		if permissions.Granted == nil || len(permissions.Granted) != 0 || len(permissions.Pending) != 0 {
+			test.Fatalf("%s 不应允许调用或发起新请求：%+v", value, permissions)
+		}
+	}
+}
+
 // TestPluginGrantsDefaultsAndPersistence 验证缺失键沿用声明、保存后只按名单放行。
 func TestPluginGrantsDefaultsAndPersistence(t *testing.T) {
 	declared := []string{"plugin.storage", "clipboard.read"}

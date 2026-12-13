@@ -262,6 +262,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		host.index = syncHost.indexWithAliases(staticIndex.Get)
 	}
 	host.installer = installer
+	host.permissionPromptsFor(cx)
 	// 动态搜索只读取已发布的 enabled 快照；隐藏会话与结果都归应用作用域。
 	host.dynamicSearch = newDynamicSearchHost(cx, dynamicSearchOptions{
 		Log: a.log, Open: host.openDynamicSession, Mount: host.mountDynamicSession,

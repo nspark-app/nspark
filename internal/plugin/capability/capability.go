@@ -33,3 +33,13 @@ const (
 func Supported() []string {
 	return []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch, ProcessQuery}
 }
+
+// NeedsConfirmation 标识能直接访问用户文件或运行原生程序的 Host 能力。
+func NeedsConfirmation(name string) bool {
+	switch name {
+	case FilesystemRead, FilesystemWrite, ProcessLaunch, ProcessQuery:
+		return true
+	default:
+		return false
+	}
+}

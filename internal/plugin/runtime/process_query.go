@@ -73,6 +73,10 @@ func (bridge *processBridge) handleQuery(call *core.HostCall) {
 		}()
 		ctx, cancel := context.WithTimeout(life, 20*time.Second)
 		defer cancel()
+		if !bridge.gate.allow(ctx, ProcessQueryMethod) {
+			call.Reject(processHostError("EACCES", "process query permission denied"))
+			return
+		}
 		if err := install.VerifyProcess(ctx, root, process); err != nil {
 			call.Reject(processHostError(ProcessFailedCode, "process could not be verified"))
 			return

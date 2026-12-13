@@ -62,6 +62,10 @@ type pluginSession interface {
 // 不修改 opener 签名，也不把授予状态放进插件清单或搜索条目。
 type grantedCapabilitiesContextKey struct{}
 
+type pendingCapabilitiesContextKey struct{}
+
+type capabilityPolicyVersionContextKey struct{}
+
 // entryCodeContextKey 把本次打开的多入口 code 传给后台会话构造。
 type entryCodeContextKey struct{}
 
@@ -89,8 +93,8 @@ type pluginRunnerOptions struct {
 	// OnError 在插件进入失败状态时收到固定错误文案（含稳定错误码），供宿主
 	// 记录最近一次错误并在诊断信息中展示；不包含脚本原文或本地路径。
 	OnError func(string)
-	// Grants 在图线程返回该插件已授予的能力；nil 时沿用安装确认的全部声明。
-	Grants func(id string, declared []string) []string
+	// Permissions 在图线程返回已授权、待确认能力及策略版本；nil 时沿用全部声明。
+	Permissions func(id string, declared []string) pluginPermissionSnapshot
 	// Update 返回当前插件在市场中的更高版本；nil 或 false 时不显示更新入口。
 	Update func(id string) (market.Entry, bool)
 	// OpenUpdate 打开独立设置中的市场；InstallUpdate 只开始下载/预览，仍需确认安装。
@@ -117,7 +121,7 @@ type pluginRunner struct {
 	installUpdate func(market.Entry)
 	updateAllowed func(market.Entry) bool
 	onError       func(string)
-	grants        func(string, []string) []string
+	permissions   func(string, []string) pluginPermissionSnapshot
 
 	phase   *core.Signal[pluginPhase]
 	title   *core.Signal[string]
@@ -153,7 +157,7 @@ func newPluginRunner(cx *core.Scope, options pluginRunnerOptions) *pluginRunner 
 		brand: options.Brand, log: options.Log, recovery: options.Recovery, visible: options.Visible,
 		update: options.Update, openUpdate: options.OpenUpdate,
 		installUpdate: options.InstallUpdate, updateAllowed: options.UpdateAllowed,
-		onError: options.OnError, grants: options.Grants,
+		onError: options.OnError, permissions: options.Permissions,
 		phase:   core.NewSignal(cx, pluginPhaseIdle),
 		title:   core.NewSignal(cx, ""),
 		message: core.NewSignal(cx, ""),
@@ -402,9 +406,17 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 	if payload.runWithoutUI {
 		return errPluginNoUIUnavailable
 	}
-	granted := record.Manifest.Capabilities
-	if r.grants != nil {
-		granted = r.grants(id, record.Manifest.Capabilities)
+	permissions := pluginPermissionSnapshot{granted: slices.Clone(record.Manifest.Capabilities)}
+	if r.permissions != nil {
+		permissions = r.permissions(id, record.Manifest.Capabilities)
+	}
+	permissions.granted = slices.Clone(permissions.granted)
+	if permissions.granted == nil {
+		permissions.granted = []string{}
+	}
+	permissions.pending = slices.Clone(permissions.pending)
+	if permissions.pending == nil {
+		permissions.pending = []string{}
 	}
 
 	// 打开入口来自搜索结果项的事件所有者；切换到运行器自己的宿主 scope，
@@ -422,7 +434,9 @@ func (r *pluginRunner) Open(entry search.Entry) error {
 				r.titleSearch = titlesearch.New(r.searchOwner)
 			})
 			cancelCtx, cancel := context.WithCancel(r.cx.Context())
-			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, granted)
+			ctx := context.WithValue(cancelCtx, grantedCapabilitiesContextKey{}, permissions.granted)
+			ctx = context.WithValue(ctx, pendingCapabilitiesContextKey{}, permissions.pending)
+			ctx = context.WithValue(ctx, capabilityPolicyVersionContextKey{}, permissions.policyVersion)
 			ctx = context.WithValue(ctx, entryCodeContextKey{}, payload.code)
 			ctx = context.WithValue(ctx, entryParamsContextKey{}, payload.params)
 			ctx = context.WithValue(ctx, entryInputContextKey{}, payload.input)

@@ -1,6 +1,8 @@
 package settings
 
 import (
+	"slices"
+
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -545,9 +547,9 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 
 	return core.Dynamic(func(*core.Scope) core.Node {
 		detail.grantsRevision.Get()
-		granted := declared
+		permissions := PluginPermissions{}
 		if plugins.CapabilityGrants != nil {
-			granted = plugins.CapabilityGrants(record)
+			permissions = plugins.CapabilityGrants(record)
 		}
 		rows := make([]core.Node, 0, len(declared)+1)
 		if notice := pluginCapabilityNotice(declared); notice != "" {
@@ -556,11 +558,15 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 		}
 		for _, capability := range declared {
 			capability := capability
-			checked := capabilityInList(granted, capability)
+			checked := slices.Contains(permissions.Granted, capability)
 			label := pluginCapabilityLabel(capability)
 			status := "已撤销"
-			if checked {
+			if plugins.CapabilityGrants == nil {
+				status = "授权状态不可用"
+			} else if checked {
 				status = "已授权"
+			} else if slices.Contains(permissions.Pending, capability) {
+				status = "首次使用时确认"
 			}
 			rows = append(rows, core.View{
 				TestID: "plugin-capability-row-" + capability,
@@ -624,14 +630,4 @@ func pluginCapabilityGrantsCard(plugins InstallViewOptions, colors settingsTheme
 			}, rows...),
 		}
 	})
-}
-
-// capabilityInList 判断能力是否在授予名单中。
-func capabilityInList(granted []string, capability string) bool {
-	for _, candidate := range granted {
-		if candidate == capability {
-			return true
-		}
-	}
-	return false
 }

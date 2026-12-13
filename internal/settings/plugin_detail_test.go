@@ -608,7 +608,9 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 				State: func() installflow.State {
 					return installflow.State{Phase: installflow.Idle, Records: []catalog.Record{record}}
 				},
-				CapabilityGrants: func(catalog.Record) []string { return slices.Clone(grants) },
+				CapabilityGrants: func(catalog.Record) PluginPermissions {
+					return PluginPermissions{Granted: slices.Clone(grants), Pending: []string{"process.launch"}}
+				},
 				SetCapabilityGrant: func(_ catalog.Record, capability string, granted bool) {
 					requests <- struct {
 						capability string
@@ -632,6 +634,10 @@ func TestPluginDetailCapabilityGrantToggle(t *testing.T) {
 	}
 	if !surface.Find("id:plugin-capability-clipboard.read").Props.Checked {
 		t.Fatal("安装确认后能力应默认授予")
+	}
+	if surface.Find("id:plugin-capability-status-process.launch").Text != "首次使用时确认" ||
+		surface.Find("id:plugin-capability-status-process.query").Text != "已撤销" {
+		t.Fatal("未区分待确认和已撤销的能力")
 	}
 
 	surface.Press("id:plugin-capability-clipboard.read")

@@ -49,7 +49,7 @@ func startNoUIEntryHarness(t *testing.T, opener noUIEntryOpener) *noUIEntryHarne
 	}
 	h.record.Manifest.Entries = []manifest.Entry{{Code: "quick", Title: "快速处理", Mode: manifest.EntryModeNone}}
 	if opener == nil {
-		opener = func(context.Context, catalog.Record, pluginEntryPayload, []string) (pluginSession, error) {
+		opener = func(context.Context, catalog.Record, pluginEntryPayload, pluginPermissionSnapshot) (pluginSession, error) {
 			session := newFakeNoUIEntrySession()
 			h.opened <- session
 			return session, nil
@@ -70,7 +70,7 @@ func (h *noUIEntryHarness) start(t *testing.T) error {
 	t.Helper()
 	var err error
 	h.app.Post(func() {
-		err = h.host.Start(h.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, nil)
+		err = h.host.Start(h.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, pluginPermissionSnapshot{})
 	})
 	h.app.Settle()
 
@@ -132,14 +132,14 @@ func (h *noUIEntryHarness) session(t *testing.T) *fakeNoUIEntrySession {
 
 func TestNoUIEntryPreservesRevokedGrants(test *testing.T) {
 	opened := make(chan []string, 1)
-	harness := startNoUIEntryHarness(test, func(_ context.Context, _ catalog.Record, _ pluginEntryPayload, grants []string) (pluginSession, error) {
-		opened <- grants
+	harness := startNoUIEntryHarness(test, func(_ context.Context, _ catalog.Record, _ pluginEntryPayload, permissions pluginPermissionSnapshot) (pluginSession, error) {
+		opened <- permissions.granted
 		return nil, errPluginNoUIUnavailable
 	})
 	harness.record.Manifest.Capabilities = []string{"plugin.storage"}
 	var startErr error
 	harness.app.Post(func() {
-		startErr = harness.host.Start(harness.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, []string{})
+		startErr = harness.host.Start(harness.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, pluginPermissionSnapshot{granted: []string{}})
 	})
 	harness.app.Settle()
 	if startErr != nil {
@@ -175,7 +175,7 @@ func TestNoUIEntryCompletesAndReleasesSession(t *testing.T) {
 }
 
 func TestNoUIEntryTimeoutCancelsOpeningSession(t *testing.T) {
-	opener := func(ctx context.Context, _ catalog.Record, _ pluginEntryPayload, _ []string) (pluginSession, error) {
+	opener := func(ctx context.Context, _ catalog.Record, _ pluginEntryPayload, _ pluginPermissionSnapshot) (pluginSession, error) {
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -258,7 +258,7 @@ func TestNoUIEntryCloseCancelsTasksAndLimitsConcurrency(t *testing.T) {
 	var results [maxConcurrentNoUIEntries + 1]error
 	h.app.Post(func() {
 		for index := range results {
-			results[index] = h.host.Start(h.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, nil)
+			results[index] = h.host.Start(h.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, pluginPermissionSnapshot{})
 		}
 	})
 	h.app.Settle()
@@ -291,7 +291,7 @@ func TestNoUIEntryRejectsMismatchedManifestMode(t *testing.T) {
 		payload := pluginEntryPayload{code: "quick", runWithoutUI: true}
 		invalid := h.record.Clone()
 		invalid.Manifest.Entries[0].Mode = ""
-		err = h.host.Start(invalid, payload, nil)
+		err = h.host.Start(invalid, payload, pluginPermissionSnapshot{})
 	})
 	h.app.Settle()
 	if !errors.Is(err, errPluginNoUIUnavailable) {

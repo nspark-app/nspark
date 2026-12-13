@@ -81,6 +81,7 @@ type filesystemWriteResponse struct {
 // 和类型解码后才进入后台 I/O。桥不保存文件句柄、不接受 pluginID，错误也不
 // 把绝对路径回显给插件。读写锁保证同一会话中的并发写入不会观察到半份文件。
 type filesystemBridge struct {
+	gate     *permissionGate
 	mu       sync.Mutex
 	closed   bool
 	life     context.Context
@@ -188,7 +189,7 @@ func (b *filesystemBridge) handleRead(call *core.HostCall) {
 		call.Reject(filesystemOperationError(err))
 		return
 	}
-	b.run(call, func(ctx context.Context) (any, error) {
+	b.run(call, capability.FilesystemRead, func(ctx context.Context) (any, error) {
 		data, err := b.readFile(ctx, request.Path, request.MaxBytes)
 		if err != nil {
 			return nil, err
@@ -213,7 +214,7 @@ func (b *filesystemBridge) handleWrite(call *core.HostCall) {
 		call.Reject(filesystemOperationError(err))
 		return
 	}
-	b.run(call, func(ctx context.Context) (any, error) {
+	b.run(call, capability.FilesystemWrite, func(ctx context.Context) (any, error) {
 		if err := b.writeFile(ctx, request.Path, data); err != nil {
 			return nil, err
 		}
@@ -222,7 +223,7 @@ func (b *filesystemBridge) handleWrite(call *core.HostCall) {
 	})
 }
 
-func (b *filesystemBridge) run(call *core.HostCall, operation func(context.Context) (any, error)) {
+func (b *filesystemBridge) run(call *core.HostCall, name string, operation func(context.Context) (any, error)) {
 	b.mu.Lock()
 	if b.closed {
 		b.mu.Unlock()
@@ -245,6 +246,10 @@ func (b *filesystemBridge) run(call *core.HostCall, operation func(context.Conte
 		defer func() { <-b.slots }()
 		ctx, cancel := context.WithTimeout(life, filesystemOperationTimeout)
 		defer cancel()
+		if !b.gate.allow(ctx, name) {
+			call.Reject(filesystemHostError("EACCES", "filesystem permission denied"))
+			return
+		}
 		result, err := operation(ctx)
 		if err != nil {
 			call.Reject(filesystemOperationError(err))

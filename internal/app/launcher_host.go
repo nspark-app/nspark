@@ -66,7 +66,8 @@ type launcherHost struct {
 	current     *launcherInstance
 	live        []*launcherInstance
 	// settingsSession 登记唯一内置设置实例，无论它嵌在启动器还是独立窗口。
-	settingsSession *settingsSession
+	settingsSession   *settingsSession
+	permissionPrompts *permissionPromptHost
 	// migrating 只由图线程读写，阻止迁移窗口期间再次启动目标插件。
 	migrating map[string]struct{}
 }
@@ -135,7 +136,9 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		Update: h.latestUpdate, OpenUpdate: h.showPluginUpdates,
 		InstallUpdate: h.installPluginUpdate, UpdateAllowed: h.pluginUpdateAllowed,
 		OnError: func(message string) { h.lastPluginError.Set(message) },
-		Grants:  func(id string, declared []string) []string { return settingsview.ReadPluginGrants(h.cx, id, declared) },
+		Permissions: func(id string, declared []string) pluginPermissionSnapshot {
+			return readPluginPermissionSnapshot(h.cx, id, declared)
+		},
 	})
 	// 搜索结果与设置打开都经同一入口判断显式单例。
 	h.app.openPluginEntry = h.openPluginEntry
@@ -182,8 +185,13 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 	if h.installer == nil {
 		return nil, errors.New("app: plugin installer unavailable")
 	}
-	// 授予集由图线程在打开时解析；测试直接调用时为空，按安装确认的全部声明处理。
+	// 授权快照由图线程读取；缺失快照按空名单处理，避免扩大权限。
 	granted, _ := ctx.Value(grantedCapabilitiesContextKey{}).([]string)
+	pending, _ := ctx.Value(pendingCapabilitiesContextKey{}).([]string)
+	policyVersion, _ := ctx.Value(capabilityPolicyVersionContextKey{}).(uint64)
+	if granted == nil {
+		granted = []string{}
+	}
 	entryCode, _ := ctx.Value(entryCodeContextKey{}).(string)
 	entryParams, _ := ctx.Value(entryParamsContextKey{}).(map[string]string)
 	entryInput, _ := ctx.Value(entryInputContextKey{}).(*pluginruntime.EntryInput)
@@ -191,11 +199,26 @@ func (h *launcherHost) openSession(ctx context.Context, id, transactionID string
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
 		GrantedCapabilities: granted,
+		PendingCapabilities: pending,
+		PolicyVersion:       policyVersion,
+		ConfirmCapability:   h.confirmCapability,
 		Storage:             h.installer,
 		EntryCode:           entryCode,
 		EntryParams:         entryParams,
 		EntryInput:          entryInput,
 	})
+}
+
+func (h *launcherHost) confirmCapability(
+	ctx context.Context,
+	identity pluginruntime.Identity,
+	name string,
+	policyVersion uint64,
+) (pluginruntime.CapabilityDecision, error) {
+	if h == nil || h.permissionPrompts == nil {
+		return pluginruntime.CapabilityCanceled, errPermissionPromptUnavailable
+	}
+	return h.permissionPrompts.Confirm(ctx, identity, name, policyVersion)
 }
 
 // pluginIconPNG 后台读取已安装插件图标的 PNG 字节，供任务栏窗口图标使用。
@@ -384,8 +407,8 @@ func (h *launcherHost) openPluginEntry(entry search.Entry) error {
 		if h.noUIEntries == nil {
 			return errPluginNoUIUnavailable
 		}
-		granted := settingsview.ReadPluginGrants(h.cx, id, record.Manifest.Capabilities)
-		if err := h.noUIEntries.Start(record, payload, granted); err != nil {
+		permissions := readPluginPermissionSnapshot(h.cx, id, record.Manifest.Capabilities)
+		if err := h.noUIEntries.Start(record, payload, permissions); err != nil {
 			return err
 		}
 		h.recordPluginUse(entry)
@@ -505,7 +528,7 @@ func (h *launcherHost) openNoUISession(
 	ctx context.Context,
 	record catalog.Record,
 	payload pluginEntryPayload,
-	granted []string,
+	permissions pluginPermissionSnapshot,
 ) (pluginSession, error) {
 	if h.app.pluginSessions != nil {
 		return h.app.pluginSessions(ctx, record.Manifest.ID, record.TransactionID)
@@ -517,7 +540,10 @@ func (h *launcherHost) openNoUISession(
 	return pluginruntime.New(ctx, h.installer, record.Manifest.ID, record.TransactionID, pluginruntime.Options{
 		ManifestBytes:       h.app.pluginInstall.Policy.ManifestBytes,
 		BundleBytes:         h.app.pluginInstall.Policy.Limits.FileBytes,
-		GrantedCapabilities: granted,
+		GrantedCapabilities: permissions.granted,
+		PendingCapabilities: permissions.pending,
+		PolicyVersion:       permissions.policyVersion,
+		ConfirmCapability:   h.confirmCapability,
 		Storage:             h.installer,
 		EntryCode:           payload.code,
 		EntryParams:         payload.params,

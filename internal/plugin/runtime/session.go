@@ -103,6 +103,11 @@ type Options struct {
 	// GrantedCapabilities 是宿主已授予的能力集合；nil 表示沿用安装确认的
 	// 全部声明能力，非 nil（含空切片）则只按该集合放行。
 	GrantedCapabilities []string
+	// PendingCapabilities 只开放受确认约束的 Host 方法，不授予 NSGo 原生服务。
+	PendingCapabilities []string
+	// PolicyVersion 固定本会话所读取的插件授权策略代次。
+	PolicyVersion     uint64
+	ConfirmCapability ConfirmCapability
 	// EntryCode 是本次打开的清单功能入口；为空时保持整包入口与空 Host。
 	EntryCode string
 	// EntryParams 是所选入口声明的静态参数，只读展示给插件。
@@ -185,7 +190,7 @@ type Session struct {
 	// entry 持有当前入口信息，并在单例重入时向插件发送更新事件。
 	entry   *entryBridge
 	storage *storageBridge
-	// capabilities 是清单声明与本次授予的交集；动态搜索会话不据此放行任何能力。
+	// capabilities 是会话当前已授予的清单能力；首次确认通过后只扩展当前会话。
 	capabilities []string
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
 	filesystem *filesystemBridge
@@ -324,17 +329,40 @@ func New(
 	if pluginData != nil {
 		s.storage = newStorageBridge(life, pluginData)
 	}
-	if !options.DynamicSearch && (slices.Contains(granted, capability.FilesystemRead) ||
-		slices.Contains(granted, capability.FilesystemWrite)) {
-		s.filesystem = newFilesystemBridge(life, granted)
+	gateOptions := options
+	if confirm := options.ConfirmCapability; confirm != nil {
+		gateOptions.ConfirmCapability = func(
+			ctx context.Context,
+			identity Identity,
+			name string,
+			policyVersion uint64,
+		) (CapabilityDecision, error) {
+			decision, err := confirm(ctx, identity, name, policyVersion)
+			if decision != CapabilityGranted || err != nil || ctx.Err() != nil {
+				return decision, err
+			}
+			s.mu.Lock()
+			if s.state.Phase != PhaseClosing && s.state.Phase != PhaseClosed && !slices.Contains(s.capabilities, name) {
+				s.capabilities = append(s.capabilities, name)
+			}
+			s.mu.Unlock()
+			return decision, nil
+		}
+	}
+	gate, methods := newPermissionGate(s.identity, bundle.Record.Manifest.Capabilities, granted, gateOptions)
+	if !options.DynamicSearch && (slices.Contains(methods, capability.FilesystemRead) ||
+		slices.Contains(methods, capability.FilesystemWrite)) {
+		s.filesystem = newFilesystemBridge(life, methods)
+		s.filesystem.gate = gate
 	}
 	if !options.DynamicSearch && slices.Contains(granted, capability.WindowCreateManage) {
 		s.windows = newWindowBridge(s.identity.InstanceID, s)
 	}
-	queryEnabled := !options.DynamicSearch && slices.Contains(granted, capability.ProcessQuery)
-	launchEnabled := !options.DynamicSearch && slices.Contains(granted, capability.ProcessLaunch)
+	queryEnabled := !options.DynamicSearch && slices.Contains(methods, capability.ProcessQuery)
+	launchEnabled := !options.DynamicSearch && slices.Contains(methods, capability.ProcessLaunch)
 	if launchEnabled || queryEnabled {
 		s.processes = newProcessBridge(life, bundle.Root, bundle.Record.Manifest.Processes)
+		s.processes.gate = gate
 		s.processes.queryEnabled = queryEnabled
 		s.processes.queryOnly = !launchEnabled
 	}

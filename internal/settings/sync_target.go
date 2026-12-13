@@ -42,6 +42,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
 	deleteOpen := core.NewSignal(scope, false)
+	adding := core.NewSignal(scope, false)
 	state := SyncTargetState{}
 	githubStateFunc := func() GitHubAccountState {
 		if options.GitHub.State == nil {
@@ -76,15 +77,18 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	// 仅目标结构改变才重建表单；忙碌和错误消息更新不能夺走原生输入焦点。
 	targetState := core.NewMemoFunc(scope, func() SyncTargetState {
 		current := stateFunc()
-		return SyncTargetState{Target: current.Target, Configured: current.Configured, Unavailable: current.Unavailable}
+		return SyncTargetState{Target: current.Target, Saved: current.Saved, Configured: current.Configured, Unavailable: current.Unavailable}
 	}, func(left, right SyncTargetState) bool {
-		return left.Target == right.Target && left.Configured == right.Configured && left.Unavailable == right.Unavailable
+		return left == right
 	})
+	configured := func() bool { return stateFunc().Configured && !adding.Get() }
 	disabled := func() bool {
 		current := stateFunc()
 		configureUnavailable := options.Configure == nil && options.ConfigureGitHub == nil
-		return options.State == nil || configureUnavailable || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
+		return options.State == nil || configureUnavailable || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable ||
+			adding.Get() && current.RecoveryRequired
 	}
+	switchDisabled := func() bool { return disabled() || stateFunc().RecoveryRequired }
 	deleteDisabled := func() bool {
 		current := stateFunc()
 		return options.RemoveCredential == nil || !current.Configured || current.Busy || current.PreviewBusy || current.PreviewReady || current.Unavailable
@@ -99,7 +103,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		return core.View{Style: core.Style{Direction: core.Column, Gap: 4}, Children: []core.Node{
 			core.Text{Content: label, Style: labelStyle}, core.Input{
 				TestID: id, Label: label, Placeholder: placeholder, Value: value, OnChange: change,
-				Masked: masked, MaxLength: 4096, Disabled: func() bool { return disabled() || stateFunc().Configured },
+				Masked: masked, MaxLength: 4096, Disabled: func() bool { return disabled() || configured() },
 				Style: inputStyle,
 			}}}
 	}
@@ -111,7 +115,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	targetSelect.Label = "同步目标类型"
 	targetSelect.Items = targetItems
 	targetSelect.Value = func() *string { value := kind.Get(); return &value }
-	targetSelect.Disabled = func() bool { return disabled() || stateFunc().Configured }
+	targetSelect.Disabled = func() bool { return disabled() || configured() }
 	targetSelect.OnChange = func(next *string) {
 		if next == nil || *next != syncprofile.WebDAV && *next != syncprofile.GitHub {
 			return
@@ -136,6 +140,38 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return targetDetailRow("仓库文件", current.Target.Owner+"/"+current.Target.Repository+"/"+current.Target.Path, labelStyle)
 			}},
 		}}
+	}
+	resetTargetForm := func() {
+		secret.Set("")
+		passphrase.Set("")
+		status.Set("")
+		failed.Set(false)
+		kind.Set(syncprofile.WebDAV)
+		endpoint.Set("")
+		username.Set("")
+		apiEndpoint.Set("https://api.github.com")
+		owner.Set("")
+		repository.Set("")
+		path.Set("nspark-sync.json")
+		selectedRepository.Set("")
+	}
+	switchSaved := func(target syncprofile.Target) {
+		if switchDisabled() || options.SwitchTarget == nil {
+			return
+		}
+		resetTargetForm()
+		status.Set("正在切换同步目标…")
+		options.SwitchTarget(pageContext, target, nil, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			failed.Set(err != nil)
+			if err != nil {
+				status.Set(SyncTargetError(err))
+				return
+			}
+			status.Set("已切换同步目标。请重新输入同步口令并生成预览。")
+		})
 	}
 	webDAVFields := func() core.Node {
 		return core.Show{When: func() bool { return kind.Get() == syncprofile.WebDAV }, Then: func(*core.Scope) core.Node {
@@ -168,7 +204,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	}
 	credentialLabel := func() string {
 		current := stateFunc()
-		if current.Configured && current.CredentialReady {
+		if configured() && current.CredentialReady {
 			return "替换访问密码或令牌"
 		}
 		return "访问密码或令牌"
@@ -178,7 +214,8 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			return
 		}
 		githubAccount := githubStateFunc()
-		useGitHubAccount := kind.GetUntracked() == syncprofile.GitHub && githubAccount.Available
+		creating := adding.GetUntracked()
+		useGitHubAccount := (!current.Configured || creating) && kind.GetUntracked() == syncprofile.GitHub && githubAccount.Available
 		if useGitHubAccount && (!githubAccount.Authenticated || len(githubAccount.Repositories) == 0) {
 			failed.Set(true)
 			status.Set("请先使用 GitHub 登录，并选择或创建一个私有仓库")
@@ -199,7 +236,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			return
 		}
 		target := current.Target
-		if !current.Configured {
+		if !current.Configured || creating {
 			target = syncprofile.Target{Kind: kind.GetUntracked()}
 			if target.Kind == syncprofile.GitHub {
 				if useGitHubAccount {
@@ -221,43 +258,50 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		}
 		failed.Set(false)
 		status.Set("正在保存目标和本机凭据…")
+		finish := func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if creating && (err == nil || stateFunc().Target != current.Target) {
+				adding.Set(false)
+			}
+			failed.Set(err != nil)
+			switch {
+			case err != nil:
+				status.Set(SyncTargetError(err))
+			case creating:
+				status.Set("已切换到新目标。原目标的凭据和同步记录已保留。")
+			case useGitHubAccount:
+				status.Set("GitHub 私有仓库已保存，同步令牌仅保存在此 Windows 用户的凭据存储中")
+			case current.Configured:
+				status.Set("本机访问凭据已更新，未验证远端连接或上传数据")
+			default:
+				status.Set("目标已保存。此阶段不会后台同步或上传数据")
+			}
+		}
 		if useGitHubAccount {
-			if options.ConfigureGitHub == nil {
+			configure := options.ConfigureGitHub
+			if creating {
+				configure = options.SwitchGitHub
+			}
+			if configure == nil {
 				failed.Set(true)
 				status.Set("请先使用 GitHub 登录并选择私有仓库")
 				return
 			}
-			options.ConfigureGitHub(pageContext, target, func(err error) {
-				if scope.Disposed() {
-					return
-				}
-				if err != nil {
-					failed.Set(true)
-					status.Set(SyncTargetError(err))
-					return
-				}
-				failed.Set(false)
-				status.Set("GitHub 私有仓库已保存；同步令牌仅保存在此 Windows 用户的凭据存储中")
-			})
+			configure(pageContext, target, finish)
+			return
+		}
+		configure := options.Configure
+		if creating {
+			configure = options.SwitchTarget
+		}
+		if configure == nil {
+			finish(syncprofile.ErrInvalidTarget)
 			return
 		}
 		secretBytes := []byte(value)
-		options.Configure(pageContext, target, secretBytes, func(err error) {
-			if scope.Disposed() {
-				return
-			}
-			if err != nil {
-				failed.Set(true)
-				status.Set(SyncTargetError(err))
-				return
-			}
-			failed.Set(false)
-			if current.Configured {
-				status.Set("本机访问凭据已更新；未验证远端连接或上传数据")
-			} else {
-				status.Set("目标已保存。此阶段不会后台同步或上传数据")
-			}
-		})
+		configure(pageContext, target, secretBytes, finish)
 		clear(secretBytes)
 	}
 	removeCredential := func() {
@@ -390,7 +434,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			core.Text{Content: "同步目标", Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				current := targetState.Get()
-				if current.Configured {
+				if current.Configured && !adding.Get() {
 					return configuredTarget(current)
 				}
 				if current.Unavailable {
@@ -399,6 +443,44 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
 					core.Text{Content: "目标类型", Style: labelStyle}, targetSelect, webDAVFields(), githubFields(),
 				}}
+			}),
+			core.Dynamic(func(*core.Scope) core.Node {
+				current := targetState.Get()
+				if !current.Configured || current.Unavailable || current.Saved == nil || options.SwitchTarget == nil {
+					return nil
+				}
+				if adding.Get() {
+					return base.Button{TestID: "app-settings-sync-add-cancel", Label: "取消添加", Disabled: disabled,
+						Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						OnPress: func(core.PressEvent) {
+							resetTargetForm()
+							adding.Set(false)
+							if options.GitHub.Cancel != nil {
+								options.GitHub.Cancel()
+							}
+						}, Children: []core.Node{core.Text{Content: "取消添加"}}}
+				}
+				var children []core.Node
+				for index, target := range current.Saved.Items {
+					if target == current.Target {
+						continue
+					}
+					children = append(children, configuredTarget(SyncTargetState{Target: target}), base.Button{
+						TestID: fmt.Sprintf("app-settings-sync-switch-%d", index), Label: "切换到此目标", Disabled: switchDisabled,
+						Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						OnPress: func(core.PressEvent) { switchSaved(target) }, Children: []core.Node{core.Text{Content: "切换到此目标"}},
+					})
+				}
+				if len(children) != 0 {
+					children = append([]core.Node{core.Text{Content: "其他已保存目标", Style: labelStyle}}, children...)
+				}
+				children = append(children, base.Button{TestID: "app-settings-sync-add", Label: "添加同步目标", Disabled: switchDisabled,
+					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) {
+						resetTargetForm()
+						adding.Set(true)
+					}, Children: []core.Node{core.Text{Content: "添加同步目标"}}})
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 			}),
 			core.Dynamic(func(*core.Scope) core.Node {
 				problem := stateFunc().Problem
@@ -456,7 +538,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}),
 			core.Show{When: func() bool {
 				current := stateFunc()
-				return current.Configured || kind.Get() == syncprofile.WebDAV || !githubStateFunc().Available
+				return current.Configured && !adding.Get() || kind.Get() == syncprofile.WebDAV || !githubStateFunc().Available
 			}, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
 					core.Text{ContentFunc: credentialLabel, Style: labelStyle},
@@ -470,7 +552,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
 			}},
-			core.Show{When: func() bool { return stateFunc().Configured }, Then: func(*core.Scope) core.Node {
+			core.Show{When: configured, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
 					core.Text{Content: "同步口令（不保存）", Style: labelStyle},
 					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
@@ -480,7 +562,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
 			}},
-			core.Show{When: func() bool { return stateFunc().Configured && options.Preview != nil }, Then: func(*core.Scope) core.Node {
+			core.Show{When: func() bool { return configured() && options.Preview != nil }, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
 					base.Button{TestID: "app-settings-sync-preview", Label: "生成同步预览", Disabled: previewDisabled,
 						Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
@@ -556,6 +638,9 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}},
 			core.Dynamic(func(*core.Scope) core.Node {
 				current := stateFunc()
+				if adding.Get() {
+					return core.Text{Content: "保存后切换到新目标。原目标的凭据和同步记录会保留。", Style: labelStyle}
+				}
 				if current.CredentialReady {
 					return core.Text{TestID: "app-settings-sync-credential-status", Content: "本机访问凭据已保存",
 						Style: core.Style{Color: colors.subtle, FontSize: 12}}
@@ -575,7 +660,10 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					if stateFunc().Busy {
 						return "正在处理…"
 					}
-					if kind.Get() == syncprofile.GitHub && githubStateFunc().Available {
+					if adding.Get() {
+						return "添加并切换"
+					}
+					if !stateFunc().Configured && kind.Get() == syncprofile.GitHub && githubStateFunc().Available {
 						return "保存 GitHub 同步仓库"
 					}
 					if stateFunc().Configured {
@@ -584,7 +672,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					return "保存同步目标"
 				}}},
 			},
-			core.Show{When: func() bool { return stateFunc().Configured && options.RemoveCredential != nil }, Then: func(*core.Scope) core.Node {
+			core.Show{When: func() bool { return configured() && options.RemoveCredential != nil }, Then: func(*core.Scope) core.Node {
 				return base.Button{
 					TestID: "app-settings-sync-delete", Label: "删除本机访问凭据", Disabled: deleteDisabled,
 					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,

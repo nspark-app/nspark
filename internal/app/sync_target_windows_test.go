@@ -1748,6 +1748,61 @@ func TestSyncTargetHostCloseWaitsAndSuppressesLateCallback(test *testing.T) {
 	}
 }
 
+func TestApplicationSyncTargetSwitchesFromSettings(test *testing.T) {
+	vault := &syncTestVault{}
+	host := New(nil, noApplications, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	host.EnablePreferencePersistence()
+	host.EnableSyncTargetSettings()
+	host.syncCredentials = vault
+	app := nsgotest.StartApp(test, func(owner *core.Scope) { host.start(test.Context(), owner) }, testDesktopEnvironment())
+	panel := launcherPanel(test, app)
+	panel.Type("id:launcher-query", "同步设置")
+	panel.Key("enter")
+	panel.WaitFor("id:app-settings-sync", 3*time.Second)
+	panel.WaitUntil(5*time.Second, func() bool { return !panel.Find("id:app-settings-sync-save").Props.Disabled })
+	press := func(id string) {
+		test.Helper()
+		panel.ScrollIntoView(id)
+		panel.Press(id)
+	}
+	save := func(address, secret string) {
+		test.Helper()
+		panel.ScrollIntoView("id:app-settings-sync-endpoint")
+		panel.Type("id:app-settings-sync-endpoint", address)
+		panel.ScrollIntoView("id:app-settings-sync-credential")
+		panel.Type("id:app-settings-sync-credential", secret)
+		press("id:app-settings-sync-save")
+		panel.WaitFor("id:app-settings-sync-credential-status", 5*time.Second)
+	}
+	save(fixtureSyncTarget().Endpoint, "first-test-secret")
+	panel.ScrollIntoView("id:app-settings-sync-passphrase")
+	panel.Type("id:app-settings-sync-passphrase", "unused-test-passphrase")
+	press("id:app-settings-sync-add")
+	if panel.Exists("id:app-settings-sync-passphrase") || panel.Exists("id:app-settings-sync-delete") ||
+		panel.Find("id:app-settings-sync-endpoint").Text != "" || panel.Find("id:app-settings-sync-credential").Text != "" {
+		test.Fatal("新增目标时仍可操作原目标或复用了原输入")
+	}
+	press("id:app-settings-sync-add-cancel")
+	if panel.Find("id:app-settings-sync-passphrase").Text != "" {
+		test.Fatal("取消新增后保留了同步口令")
+	}
+	press("id:app-settings-sync-add")
+	save("https://other.example.test/data.enc", "second-test-secret")
+	panel.WaitFor("id:app-settings-sync-switch-0", 5*time.Second)
+	panel.ScrollIntoView("id:app-settings-sync-credential")
+	panel.Type("id:app-settings-sync-credential", "unsaved-test-secret")
+	press("id:app-settings-sync-switch-0")
+	panel.WaitFor("id:app-settings-sync-switch-1", 5*time.Second)
+	if panel.Find("id:app-settings-sync-credential").Text != "" || panel.Find("id:app-settings-sync-passphrase").Text != "" {
+		test.Fatal("切回原目标时残留了另一目标的输入")
+	}
+	vault.mu.Lock()
+	defer vault.mu.Unlock()
+	if vault.writes != 2 || vault.deletes != 0 || len(vault.values) != 2 {
+		test.Fatal("切换目标时重复写入或删除了凭据")
+	}
+}
+
 func TestApplicationSyncTargetSettingsUsesIsolatedCredentialVault(test *testing.T) {
 	vault := &syncTestVault{}
 	host := New(nil, noApplications, nil, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))

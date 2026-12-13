@@ -150,6 +150,11 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		func() *mainPanel { return inst.panel }, h.recent,
 	)
 	inst.panel = openLauncherPanel(h.cx, func(view *core.Scope) core.Node {
+		view.Effect(func() {
+			if inst.mode.Get() != panelModeLauncher && h.current == inst {
+				h.dynamicSearch.cancelSelection()
+			}
+		})
 		// 清理与关闭处理必须登记在窗口内容作用域上；在构造回调外调用
 		// Scope.Cleanup 会落到当前调用者的作用域，窗口关闭时不会执行。
 		view.Cleanup(func() {
@@ -595,6 +600,7 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 		func(ctx context.Context) ([]byte, error) { return h.pluginIconPNG(ctx, pluginID) })
 	inst.runner.stopRecovery()
 	if h.current == inst {
+		h.dynamicSearch.SetQuery("")
 		h.current = nil
 	}
 }
@@ -614,6 +620,7 @@ func (h *launcherHost) remove(inst *launcherInstance) {
 		return current == inst
 	})
 	if h.current == inst {
+		h.dynamicSearch.SetQuery("")
 		h.current = nil
 	}
 }

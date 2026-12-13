@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -88,6 +89,19 @@ type dynamicRun struct {
 	results    map[string][]search.Entry
 	issued     map[string]bool
 	done       map[string]bool
+	// 每个入口先等待查询，结果发布后才允许选择，两者不会同时占用同一键。
+	pending   map[string]context.CancelFunc
+	selecting string
+}
+
+func (run *dynamicRun) cancel(key string) {
+	if cancel := run.pending[key]; cancel != nil {
+		cancel()
+		delete(run.pending, key)
+	}
+	if run.selecting == key {
+		run.selecting = ""
+	}
 }
 
 // dynamicSearchHost 协调 mainPush 隐藏会话、查询去抖、过期丢弃与结果发布。
@@ -133,9 +147,8 @@ func (d *dynamicSearchHost) SetQuery(text string) {
 		d.debounce()
 		d.debounce = nil
 	}
+	d.clearRun()
 	sequence := d.guard.Begin()
-	d.run = nil
-	d.publishEntries(nil)
 	if text == "" {
 		return
 	}
@@ -146,6 +159,28 @@ func (d *dynamicSearchHost) SetQuery(text string) {
 		}
 		d.start(sequence, text)
 	})
+}
+
+// 新输入立即取消整轮请求，不等去抖结束。可复用的隐藏会话仍按空闲期限回收。
+func (d *dynamicSearchHost) clearRun() {
+	if run := d.run; run != nil {
+		for key := range run.pending {
+			run.cancel(key)
+		}
+		d.run = nil
+	}
+	d.publishEntries(nil)
+}
+
+// 切换到设置或插件正文会保留原搜索词，但上一页仍在等待的选择不能在返回后生效。
+func (d *dynamicSearchHost) cancelSelection() {
+	if d == nil || d.run == nil || d.run.selecting == "" {
+		return
+	}
+	key := d.run.selecting
+	d.run.cancel(key)
+	delete(d.run.results, key)
+	d.publish(d.run)
 }
 
 // 输入框和结果行会随页面切换销毁，去抖和空闲回收计时器由宿主统一管理。
@@ -201,8 +236,7 @@ func (d *dynamicSearchHost) Close() {
 		d.debounce = nil
 	}
 	d.guard.Reset()
-	d.run = nil
-	d.publishEntries(nil)
+	d.clearRun()
 	for id := range d.sessions {
 		d.closeSession(id)
 	}
@@ -215,12 +249,19 @@ func (d *dynamicSearchHost) SelectSession(result *search.DynamicResult) (dynamic
 		return nil, errDynamicSearchUnavailable
 	}
 	session := d.sessions[result.PluginID]
-	if session == nil || session.loading || session.session == nil {
+	if session == nil || session.loading || session.session == nil || !d.hasResult(result) {
 		return nil, errDynamicSearchSession
 	}
 	d.touch(session)
 
 	return session.session, nil
+}
+
+// 请求 ID 只在产生它的这一轮有效。未提供 item ID 的结果也必须匹配原始载荷。
+func (d *dynamicSearchHost) hasResult(result *search.DynamicResult) bool {
+	return d.run != nil && slices.ContainsFunc(d.entries.GetUntracked(), func(entry search.Entry) bool {
+		return entry.Dynamic != nil && *entry.Dynamic == *result
+	})
 }
 
 // start 为当前查询收集候选并按插件建立或复用隐藏会话。
@@ -235,9 +276,10 @@ func (d *dynamicSearchHost) start(sequence uint64, query string) {
 		results:    make(map[string][]search.Entry),
 		issued:     make(map[string]bool),
 		done:       make(map[string]bool),
+		pending:    make(map[string]context.CancelFunc),
 	}
 	for _, candidate := range candidates {
-		key := dynamicCandidateKey(candidate)
+		key := dynamicCandidateKey(candidate.record.Manifest.ID, candidate.feature.Code)
 		if _, exists := run.candidates[key]; exists {
 			continue
 		}
@@ -270,19 +312,22 @@ func (d *dynamicSearchHost) dispatch(run *dynamicRun) {
 		}
 		run.issued[key] = true
 		d.touch(d.sessions[candidate.record.Manifest.ID])
-		go d.queryCandidate(run, key, candidate, session)
+		ctx, cancel := context.WithTimeout(d.parent, dynamicSearchTimeout)
+		run.pending[key] = cancel
+		go d.queryCandidate(ctx, run, key, candidate, session)
 	}
 }
 
 // queryCandidate 在后台等待单次动态查询，并把结果交回图线程。
-func (d *dynamicSearchHost) queryCandidate(run *dynamicRun, key string, candidate dynamicCandidate, session dynamicQuerySession) {
+func (d *dynamicSearchHost) queryCandidate(ctx context.Context, run *dynamicRun, key string, candidate dynamicCandidate, session dynamicQuerySession) {
 	requestID := dynsearch.NewRequestID()
-	ctx, cancel := context.WithTimeout(d.parent, dynamicSearchTimeout)
 	items, err := session.QueryDynamicSearch(ctx, dynsearch.Query{
 		Version: dynsearch.Version, RequestID: requestID, Code: candidate.feature.Code,
 		Type: dynamicEntryType(candidate.feature), Query: run.query,
 	})
-	cancel()
+	if err == nil {
+		err = ctx.Err()
+	}
 	d.cx.Post(func() {
 		if d.cx.Disposed() {
 			return
@@ -296,6 +341,7 @@ func (d *dynamicSearchHost) queryDone(run *dynamicRun, key string, candidate dyn
 	if run == nil || run != d.run || run.done[key] || !d.guard.Current(run.sequence) {
 		return
 	}
+	run.cancel(key)
 	run.done[key] = true
 	if err == nil && len(items) > 0 {
 		run.results[key] = dynamicResultEntries(candidate, requestID, items)
@@ -494,6 +540,7 @@ func (d *dynamicSearchHost) removeSession(session *dynamicSession) {
 			if candidate.record.Manifest.ID != session.id || candidate.record.TransactionID != session.transactionID {
 				continue
 			}
+			run.cancel(key)
 			run.done[key] = true
 			if len(run.results[key]) != 0 {
 				delete(run.results, key)
@@ -561,8 +608,8 @@ func dynamicCommandMatches(feature manifest.Entry, query string) bool {
 }
 
 // dynamicCandidateKey 为同一插件内的入口 code 生成稳定候选键。
-func dynamicCandidateKey(candidate dynamicCandidate) string {
-	return candidate.record.Manifest.ID + "\x00" + candidate.feature.Code
+func dynamicCandidateKey(id, code string) string {
+	return id + "\x00" + code
 }
 
 // dynamicEntryType 返回查询事件中的入口类型；缺省按普通文本处理。
@@ -602,48 +649,75 @@ func dynamicResultEntries(candidate dynamicCandidate, requestID string, items []
 // openDynamicResult 通知隐藏会话用户选择了动态结果；答复进入页面时才打开插件。
 // 调用发生在图线程；等待插件答复放到后台，避免阻塞宿主。
 func (h *launcherHost) openDynamicResult(entry search.Entry) error {
-	if h == nil || h.dynamicSearch == nil {
+	if h == nil || h.dynamicSearch == nil || h.current == nil {
 		return errDynamicSearchUnavailable
 	}
-	result := entry.Dynamic
-	session, err := h.dynamicSearch.SelectSession(result)
+	searchHost := h.dynamicSearch
+	session, err := searchHost.SelectSession(entry.Dynamic)
 	if err != nil {
 		return err
+	}
+	run := searchHost.run
+	// 同一响应的所有选项共用请求 ID，等待答复期间不能重复发送选择。
+	if run.selecting != "" {
+		return nil
+	}
+	result := *entry.Dynamic
+	key := dynamicCandidateKey(result.PluginID, result.EntryCode)
+	owner := h.current
+	transaction := run.candidates[key].record.TransactionID
+	if !h.canSelectDynamic(owner, result.PluginID, transaction) {
+		return errDynamicSearchSession
 	}
 	request := dynsearch.Select{
 		Version: dynsearch.Version, RequestID: result.RequestID, Code: result.EntryCode,
 		Item: dynsearch.Item{ID: result.ItemID, Title: result.Title, Subtitle: result.Subtitle},
 	}
 	cx := h.cx
-	ctx, cancel := context.WithTimeout(h.dynamicSearch.parent, dynamicSearchTimeout)
+	ctx, cancel := context.WithTimeout(searchHost.parent, dynamicSearchTimeout)
+	run.pending[key] = cancel
+	run.selecting = key
 	go func() {
 		enter, err := session.SelectDynamicSearch(ctx, request)
-		cancel()
+		if err == nil {
+			err = ctx.Err()
+		}
 		cx.Post(func() {
-			if cx.Disposed() {
+			if searchHost.run != run || run.selecting != key {
 				return
 			}
-			h.dynamicSelected(entry, enter, err)
+			run.cancel(key)
+			if !searchHost.hasResult(&result) || !h.canSelectDynamic(owner, result.PluginID, transaction) {
+				return
+			}
+			if err != nil {
+				// 失败不能当成插件明确返回 enter:false，也不复用可能收到迟到答复的请求 ID。
+				delete(run.results, key)
+				searchHost.publish(run)
+				if h.log != nil {
+					h.log.Debug("动态搜索结果选择失败", "plugin", result.PluginID)
+				}
+				return
+			}
+			h.dynamicSelected(&result, enter)
 		})
 	}()
 
 	return nil
 }
 
-// dynamicSelected 应用选择答复：不进入页面时隐藏启动器，进入时打开对应插件入口。
-func (h *launcherHost) dynamicSelected(entry search.Entry, enter bool, err error) {
-	result := entry.Dynamic
-	if err != nil || !enter {
-		if err != nil && h.log != nil {
-			h.log.Debug("动态搜索结果选择失败", "plugin", result.PluginID)
-		}
-		if inst := h.current; inst != nil && inst.panel != nil && inst.panel.Visible() {
-			inst.panel.Hide()
-		}
-		return
+func (h *launcherHost) canSelectDynamic(owner *launcherInstance, id, transaction string) bool {
+	if h.current != owner || owner.mode.GetUntracked() != panelModeLauncher || !owner.panel.Visible() {
+		return false
 	}
-	record, ok := h.lookup(result.PluginID)
-	if !ok || !record.Enabled {
+	record, ok := h.lookup(id)
+	return ok && record.Enabled && record.TransactionID == transaction && !h.pluginMigrationActive(id)
+}
+
+// dynamicSelected 只应用当前查询的有效选择答复。
+func (h *launcherHost) dynamicSelected(result *search.DynamicResult, enter bool) {
+	if !enter {
+		h.current.panel.Hide()
 		return
 	}
 	// 插件页面沿用当前启动器卡片切换，不先隐藏窗口再重新聚焦。
@@ -652,7 +726,10 @@ func (h *launcherHost) dynamicSelected(entry search.Entry, enter bool, err error
 		Title: result.Title, Kind: search.Plugin,
 		Input: &search.Input{Dynamic: result},
 	}
-	if err := h.openPluginEntry(ui); err != nil && h.log != nil {
+	if h.dynamicSearch.enter == nil {
+		return
+	}
+	if err := h.dynamicSearch.enter(ui); err != nil && h.log != nil {
 		h.log.Debug("动态搜索结果无法打开插件页面", "plugin", result.PluginID)
 	}
 }

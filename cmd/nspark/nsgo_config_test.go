@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -14,7 +16,11 @@ import (
 // 声明缺失时安装后不会注册 .nspp，双击包文件的入口会静默失效；
 // 这里同时要求扩展名与运行时的安装包后缀一致，避免两处定义漂移。
 func TestNSGoConfigAssociatesNSParkPackage(t *testing.T) {
-	config, err := project.Load(".")
+	_, sourceFile, _, ok := runtime.Caller(0)
+	if !ok {
+		t.Fatal("runtime.Caller() failed")
+	}
+	config, err := project.Load(filepath.Dir(sourceFile))
 	if err != nil {
 		t.Fatalf("project.Load() error = %v", err)
 	}

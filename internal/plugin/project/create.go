@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
 // tsxFormat 是最小原生 TSX 界面模板，不调用任何宿主敏感能力。
@@ -63,7 +64,7 @@ permissions:
 
 jobs:
   release:
-    runs-on: ubuntu-latest
+    runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-go@v5
@@ -71,6 +72,8 @@ jobs:
           go-version: "1.27.4"
       - name: Install nspark-dev
         run: go install github.com/nspark-dev/nspark/cmd/nspark-dev@latest
+      - name: Prepare output directory
+        run: New-Item -ItemType Directory -Path dist -Force | Out-Null
       - name: Pack plugin
         run: nspark-dev pack -output dist/plugin.nspp .
       - name: Check package
@@ -91,8 +94,6 @@ const tsconfigTemplate = `{
 `
 
 // readmeFormat 说明本地命令与当前未实现边界。
-//
-// 按参数顺序：显示名称、Host API、第三方元数据 fence 和两个命令的版本。
 const readmeFormat = `# %s
 
 NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
@@ -248,18 +249,7 @@ mainPush: true 组合会被拒绝。用户选择搜索结果后，宿主在不�
 
 符合以下条件的仓库可由 NSpark 插件市场发现：添加 GitHub topic nspark-plugin、在仓库根 README.md 添加唯一的 nspark-plugin 元数据 fence，并发布包含 .nspp 资产的正式 GitHub Release。
 
-` + "```nspark-plugin\n" + `{
-  "format": "nspark-plugin",
-  "formatVersion": 1,
-  "id": "dev.example.my-plugin",
-  "name": "我的插件",
-  "description": "可选简介",
-  "category": "效率工具",
-  "releaseAsset": "my-plugin.nspp",
-  "platforms": ["windows"],
-  "permissions": []
-}
-` + "```\n" + `
+` + "```nspark-plugin\n%s\n```\n" + `
 id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定精确资产名，省略时选最新正式 Release 中首个 .nspp 资产。发现结果标为“第三方 · 未验证”；安装仍由 NSpark 本地校验包内容和清单，不代表代码通过安全审查。
 
 ## CI 发布
@@ -377,7 +367,7 @@ func Create(ctx context.Context, directory string, options CreateOptions) (_ man
 		}
 	}()
 
-	if err := writeProject(root, data, options); err != nil {
+	if err := writeProject(root, data, parsed); err != nil {
 		return manifest.Manifest{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -432,21 +422,31 @@ func requireExistingDir(path string) error {
 }
 
 // writeProject 在新建根内写入模板文件。
-func writeProject(root *os.Root, manifestData []byte, options CreateOptions) error {
+func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest) error {
 	if err := root.Mkdir("src", 0o755); err != nil {
 		return fmt.Errorf("%w: create src directory: %w", ErrInvalidTarget, err)
 	}
 
+	metadata, err := json.MarshalIndent(market.ThirdPartyManifest{
+		Format: manifest.Format, FormatVersion: 1, ID: plugin.ID, Name: plugin.Name,
+		Category: plugin.Category, ReleaseAsset: "plugin.nspp", Platforms: []string{"windows"},
+		Permissions: plugin.Capabilities,
+	}, "", "  ")
+	if err != nil {
+		return fmt.Errorf("%w: encode discovery metadata: %w", ErrInvalidOptions, err)
+	}
+	// 市场用 Markdown 围栏定位元数据，用户文本中的反引号不能提前结束或伪造围栏。
 	readme := fmt.Sprintf(readmeFormat,
-		options.Name,
-		options.HostAPIVersion,
-		options.HostAPIVersion,
-		options.HostAPIVersion,
+		strings.ReplaceAll(plugin.Name, "`", "&#96;"),
+		plugin.HostAPIVersion,
+		plugin.HostAPIVersion,
+		plugin.HostAPIVersion,
+		strings.ReplaceAll(string(metadata), "`", `\u0060`),
 	)
 
 	// 使用 JSON 字符串字面量而不是 Go 的 strconv.Quote：JSON 转义同时是
 	// JavaScript 兼容的，控制字符、引号、反斜杠与非 BMP 字符都能保持原值。
-	nameLiteral, err := json.Marshal(options.Name)
+	nameLiteral, err := json.Marshal(plugin.Name)
 	if err != nil {
 		return fmt.Errorf("%w: encode plugin name: %w", ErrInvalidOptions, err)
 	}

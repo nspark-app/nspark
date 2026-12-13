@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
 // TestCreateWritesMinimalProject 验证生成目录包含最小合法项目与空能力清单。
@@ -110,6 +111,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	}
 	for _, want := range []string{
 		"tags:", "nspark-dev pack", "nspark-dev check",
+		"runs-on: windows-latest", "New-Item -ItemType Directory -Path dist -Force",
 		"nspark-dev test-install -host-api 1 -nsgo 0.5.0 dist/plugin.nspp",
 		"action-gh-release", "dist/plugin.nspp",
 	} {
@@ -139,6 +141,37 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	want := []string{".", ".github", ".github/workflows", ".github/workflows/release.yml", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("project files = %v, want %v", names, want)
+	}
+}
+
+func TestCreateDiscoveryMetadata(t *testing.T) {
+	t.Parallel()
+	options := testCreateOptions()
+	options.Name = "时钟 ```nspark-plugin \"示例\""
+	options.Category = "工具 ```"
+	directory := filepath.Join(t.TempDir(), "clock")
+	plugin, err := Create(t.Context(), directory, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join(directory, "README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	const marker = "```nspark-plugin"
+	if strings.Count(string(readme), marker) != 1 {
+		t.Fatal("expected exactly one discovery metadata block")
+	}
+	_, data, _ := strings.Cut(string(readme), marker)
+	data, _, closed := strings.Cut(data, "```")
+	var metadata market.ThirdPartyManifest
+	if err := json.Unmarshal([]byte(data), &metadata); err != nil || !closed {
+		t.Fatalf("invalid discovery metadata: %v", err)
+	}
+	if metadata.Format != "nspark-plugin" || metadata.FormatVersion != 1 || metadata.ID != plugin.ID ||
+		metadata.Name != options.Name || metadata.Category != options.Category || metadata.ReleaseAsset != "plugin.nspp" ||
+		len(metadata.Permissions) != 0 || len(metadata.Platforms) != 1 || metadata.Platforms[0] != "windows" {
+		t.Fatalf("metadata does not match generated project: %+v", metadata)
 	}
 }
 

@@ -150,13 +150,34 @@ func TestDynamicSearchSelect(t *testing.T) {
 	}
 	// 查询结果不能确认选择请求，反之亦然。
 	queryRequest := dynsearch.Query{Version: dynsearch.Version, RequestID: dynsearch.NewRequestID(), Type: "text", Query: "查询"}
-	if _, err := bridge.register(queryRequest.RequestID, false); err != nil {
+	if _, err := bridge.register(t.Context(), queryRequest.RequestID, false); err != nil {
 		t.Fatal(err)
 	}
 	if bridge.acceptSelectResult(dynsearch.SelectResultRequest{
 		Version: dynsearch.Version, RequestID: queryRequest.RequestID, Enter: true,
 	}) {
 		t.Fatal("acceptSelectResult() accepted a query request")
+	}
+}
+
+func TestDynamicSearchRejectsCanceledRequests(test *testing.T) {
+	bridge := newDynamicSearchBridge()
+	defer bridge.close()
+	ctx, cancel := context.WithCancel(test.Context())
+	queryID, selectID := dynsearch.NewRequestID(), dynsearch.NewRequestID()
+	if _, err := bridge.register(ctx, queryID, false); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := bridge.register(ctx, selectID, true); err != nil {
+		test.Fatal(err)
+	}
+	cancel()
+	if bridge.acceptResults(dynsearch.ResultsRequest{RequestID: queryID}) ||
+		bridge.acceptSelectResult(dynsearch.SelectResultRequest{RequestID: selectID, Enter: true}) {
+		test.Fatal("取消后仍接受了答复")
+	}
+	if _, err := bridge.register(ctx, queryID, false); !errors.Is(err, context.Canceled) || len(bridge.pending) != 0 {
+		test.Fatalf("已取消的请求不应登记，err=%v, pending=%d", err, len(bridge.pending))
 	}
 }
 

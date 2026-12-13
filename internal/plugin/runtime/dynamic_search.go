@@ -35,6 +35,7 @@ type dynamicSearchBridge struct {
 
 // dynamicPending 是一次查询或选择的唯一等待点；缓冲区让 Host 线程不阻塞。
 type dynamicPending struct {
+	ctx           context.Context
 	selectRequest bool
 	replies       chan dynamicReply
 }
@@ -121,7 +122,7 @@ func (b *dynamicSearchBridge) query(ctx context.Context, request dynsearch.Query
 	if err := validateDynamicQuery(request); err != nil {
 		return nil, err
 	}
-	pending, err := b.register(request.RequestID, false)
+	pending, err := b.register(ctx, request.RequestID, false)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +147,7 @@ func (b *dynamicSearchBridge) selectItem(ctx context.Context, request dynsearch.
 	if err := validateDynamicSelect(request); err != nil {
 		return false, err
 	}
-	pending, err := b.register(request.RequestID, true)
+	pending, err := b.register(ctx, request.RequestID, true)
 	if err != nil {
 		return false, err
 	}
@@ -164,16 +165,19 @@ func (b *dynamicSearchBridge) selectItem(ctx context.Context, request dynsearch.
 }
 
 // register 在发送事件前占住请求 ID；重复 ID 或已关闭时失败。
-func (b *dynamicSearchBridge) register(requestID string, selectRequest bool) (*dynamicPending, error) {
+func (b *dynamicSearchBridge) register(ctx context.Context, requestID string, selectRequest bool) (*dynamicPending, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
 	if b.closed {
 		return nil, ErrDynamicSearchClosed
 	}
 	if _, exists := b.pending[requestID]; exists {
 		return nil, fmt.Errorf("%w: request %q is already pending", dynsearch.ErrInvalidRequest, requestID)
 	}
-	pending := &dynamicPending{selectRequest: selectRequest, replies: make(chan dynamicReply, 1)}
+	pending := &dynamicPending{ctx: ctx, selectRequest: selectRequest, replies: make(chan dynamicReply, 1)}
 	b.pending[requestID] = pending
 
 	return pending, nil
@@ -221,6 +225,10 @@ func (b *dynamicSearchBridge) take(requestID string, selectRequest bool) *dynami
 		return nil
 	}
 	delete(b.pending, requestID)
+	// 等待方可能还没执行 defer 清理，此时也不能把已取消的请求报告为已接受。
+	if pending.ctx.Err() != nil {
+		return nil
+	}
 
 	return pending
 }

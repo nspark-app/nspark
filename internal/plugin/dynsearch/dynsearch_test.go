@@ -132,6 +132,18 @@ func TestDecodeSelectResult(t *testing.T) {
 	}
 }
 
+// TestDecodeSelectResultRejectsOversizedPayload 验证选择答复也受动态搜索响应上限约束。
+func TestDecodeSelectResultRejectsOversizedPayload(t *testing.T) {
+	data := map[string]any{
+		"version": Version, "requestId": "A", "enter": true,
+		"extra": strings.Repeat("x", MaxResponseBytes),
+	}
+	_, err := DecodeSelectResult(data)
+	if !errors.Is(err, ErrInvalidRequest) || !strings.Contains(err.Error(), "exceeds") {
+		t.Fatalf("DecodeSelectResult() error = %v, want oversized invalid request", err)
+	}
+}
+
 // TestValidQuery 验证查询文本必须是合法 UTF-8 且不超过码点上限。
 func TestValidQuery(t *testing.T) {
 	if !ValidQuery("") || !ValidQuery(strings.Repeat("字", MaxQueryRunes)) {

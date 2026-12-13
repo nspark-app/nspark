@@ -181,6 +181,9 @@ func DecodeSelectResult(data any) (SelectResultRequest, error) {
 	if err != nil {
 		return SelectResultRequest{}, fmt.Errorf("%w: %w", ErrInvalidRequest, err)
 	}
+	if len(raw) > MaxResponseBytes {
+		return SelectResultRequest{}, fmt.Errorf("%w: response exceeds %d bytes", ErrInvalidRequest, MaxResponseBytes)
+	}
 	schema, err := resolveSelectResultSchema()
 	if err != nil {
 		return SelectResultRequest{}, fmt.Errorf("dynsearch: internal schema error: %w", err)

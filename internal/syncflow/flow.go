@@ -7,6 +7,7 @@
 package syncflow
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -32,6 +33,7 @@ var (
 	ErrBusy              = errors.New("syncflow: plan is busy")
 	ErrConsumed          = errors.New("syncflow: plan has been consumed")
 	ErrCommitUncertain   = errors.New("syncflow: write outcome requires remote reread")
+	ErrSamePassphrase    = errors.New("syncflow: passphrases are identical")
 )
 
 // Remote 的两个现有实现为 syncremote.WebDAV 和 syncremote.GitHubFile。
@@ -84,6 +86,13 @@ type CommitResult struct {
 	RecoveryRevision string
 }
 
+// RotationResult 记录一次远端密文轮换的已确认结果。
+// 轮换只改变加密外壳，不改变同步代次和领域载荷。
+type RotationResult struct {
+	Generation    string
+	RemoteVersion string
+}
+
 // Plan 冻结读到的远端版本和三方输入。它不保留口令，最多尝试一次远端写入。
 type Plan struct {
 	mu         sync.Mutex
@@ -106,6 +115,64 @@ func New(remote Remote, codec Codec) (*Client, error) {
 		return nil, ErrInvalidConfig
 	}
 	return &Client{remote: remote, codec: codec, cipher: cipher}, nil
+}
+
+// Rotate 在远端条件写入中轮换同步口令，不修改本地配置、基线或恢复日志。
+// 旧口令认证失败、领域载荷无效或远端版本变化时不会写入；网络写入结果不确定时
+// 返回 ErrCommitUncertain，调用方必须重新读取远端核对，不能盲目覆盖重试。
+func (client *Client) Rotate(
+	ctx context.Context,
+	currentPassphrase, nextPassphrase []byte,
+) (RotationResult, error) {
+	if err := ctx.Err(); err != nil {
+		return RotationResult{}, err
+	}
+	if client == nil || client.cipher == nil || client.remote == nil || client.codec == nil {
+		return RotationResult{}, ErrInvalidConfig
+	}
+	if bytes.Equal(currentPassphrase, nextPassphrase) {
+		return RotationResult{}, ErrSamePassphrase
+	}
+	object, err := client.remote.Read(ctx)
+	if errors.Is(err, syncremote.ErrNotFound) {
+		return RotationResult{}, ErrRemoteMissing
+	}
+	if err != nil {
+		return RotationResult{}, remoteError(err)
+	}
+	if object.Version == "" || len(object.Data) == 0 || len(object.Data) > syncproto.MaxSealedBytes {
+		clear(object.Data)
+		return RotationResult{}, ErrRemote
+	}
+	plain, err := client.cipher.Open(ctx, currentPassphrase, object.Data)
+	clear(object.Data)
+	if err != nil {
+		return RotationResult{}, err
+	}
+	defer clear(plain.Data)
+	if _, err := client.codec.Decode(plain.Data); err != nil {
+		return RotationResult{}, ErrInvalidSnapshot
+	}
+	sealed, err := client.cipher.Seal(ctx, nextPassphrase, syncproto.Plaintext{
+		Generation: plain.Generation,
+		Data:       plain.Data,
+	})
+	if err != nil {
+		return RotationResult{}, err
+	}
+	defer clear(sealed)
+	written, err := client.remote.Write(ctx, sealed, syncremote.WriteOptions{ExpectedVersion: object.Version})
+	if err != nil {
+		if errors.Is(err, syncremote.ErrConflict) || errors.Is(err, syncremote.ErrInvalidRequest) ||
+			errors.Is(err, syncremote.ErrUnauthorized) || errors.Is(err, syncremote.ErrNotFound) {
+			return RotationResult{}, remoteError(err)
+		}
+		return RotationResult{}, errors.Join(ErrCommitUncertain, remoteError(err))
+	}
+	if written.Version == "" {
+		return RotationResult{}, ErrCommitUncertain
+	}
+	return RotationResult{Generation: plain.Generation, RemoteVersion: written.Version}, nil
 }
 
 // Prepare 只读取远端；未启用或本地快照不合法时不会访问远端。

@@ -247,6 +247,98 @@ func TestPlanCannotSilentlyRotatePassphrase(test *testing.T) {
 	}
 }
 
+func TestRotateReencryptsRemoteWithoutChangingPayload(test *testing.T) {
+	remote := &memoryRemote{}
+	client := testClient(test, remote)
+	initial, err := client.Prepare(test.Context(), []byte(testPassphrase), syncflow.Request{
+		Enabled: true, Local: preferenceSnapshot(test, map[string]string{"appearance": "dark"}),
+	})
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := initial.Commit(test.Context(), []byte(testPassphrase), nil); err != nil {
+		test.Fatal(err)
+	}
+	oldVersion := remote.object.Version
+	rotated, err := client.Rotate(test.Context(), []byte(testPassphrase), []byte("next-sync-flow-passphrase"))
+	if err != nil || rotated.Generation == "" || rotated.RemoteVersion == "" || rotated.RemoteVersion == oldVersion {
+		test.Fatalf("Rotate() = %+v, %v", rotated, err)
+	}
+	if remote.writes != 2 {
+		test.Fatalf("remote writes = %d, want 2", remote.writes)
+	}
+	cipher, err := syncproto.NewCipher(1)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if _, err := cipher.Open(test.Context(), []byte(testPassphrase), remote.object.Data); !errors.Is(err, syncproto.ErrAuthentication) {
+		test.Fatalf("old passphrase opened rotated object: %v", err)
+	}
+	plain, err := cipher.Open(test.Context(), []byte("next-sync-flow-passphrase"), remote.object.Data)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer clear(plain.Data)
+	codec, err := settings.NewSyncPreferencesCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	snapshot, err := codec.Decode(plain.Data)
+	if err != nil {
+		test.Fatalf("rotated payload decode: %v", err)
+	}
+	values, err := codec.Values(snapshot)
+	if err != nil || values["appearance"] != "dark" {
+		test.Fatalf("rotated payload changed: %v", err)
+	}
+}
+
+func TestRotateRejectsInvalidPassphraseAndRemoteChanges(test *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		mutate func(*memoryRemote)
+		want   error
+	}{
+		{name: "same passphrase", want: syncflow.ErrSamePassphrase},
+		{name: "wrong passphrase", want: syncproto.ErrAuthentication},
+		{name: "remote conflict", mutate: func(remote *memoryRemote) { remote.forceConflict = true }, want: syncremote.ErrConflict},
+	} {
+		test.Run(testCase.name, func(subtest *testing.T) {
+			remote := &memoryRemote{}
+			client := testClient(subtest, remote)
+			plan, err := client.Prepare(subtest.Context(), []byte(testPassphrase), syncflow.Request{
+				Enabled: true, Local: preferenceSnapshot(subtest, nil),
+			})
+			if err != nil {
+				subtest.Fatal(err)
+			}
+			if _, err := plan.Commit(subtest.Context(), []byte(testPassphrase), nil); err != nil {
+				subtest.Fatal(err)
+			}
+			writes := remote.writes
+			if testCase.mutate != nil {
+				testCase.mutate(remote)
+			}
+			current := []byte(testPassphrase)
+			next := []byte(testPassphrase)
+			if testCase.name == "wrong passphrase" {
+				current = []byte("wrong-sync-flow-passphrase")
+				next = []byte("next-sync-flow-passphrase")
+			} else if testCase.name == "remote conflict" {
+				next = []byte("next-sync-flow-passphrase")
+			}
+			_, err = client.Rotate(subtest.Context(), current, next)
+			wantWrites := writes
+			if testCase.name == "remote conflict" {
+				wantWrites++
+			}
+			if !errors.Is(err, testCase.want) || remote.writes != wantWrites {
+				subtest.Fatalf("Rotate() = %v, want %v; writes=%d", err, testCase.want, remote.writes)
+			}
+		})
+	}
+}
+
 func TestPrepareRefusesRemoteResetAndInvalidCiphertext(test *testing.T) {
 	for name, scenario := range map[string]struct {
 		remote   *memoryRemote
@@ -451,6 +543,7 @@ type memoryRemote struct {
 	reads         int
 	writes        int
 	readErr       error
+	forceConflict bool
 	lastCondition syncremote.WriteOptions
 	afterWrite    func(syncremote.Object) (syncremote.Object, error)
 }
@@ -472,6 +565,10 @@ func (remote *memoryRemote) Write(_ context.Context, data []byte, condition sync
 	remote.mu.Lock()
 	remote.writes++
 	remote.lastCondition = condition
+	if remote.forceConflict {
+		remote.mu.Unlock()
+		return syncremote.Object{}, syncremote.ErrConflict
+	}
 	if condition.RequireAbsent && remote.exists || !condition.RequireAbsent && condition.ExpectedVersion != remote.object.Version {
 		remote.mu.Unlock()
 		return syncremote.Object{}, syncremote.ErrConflict

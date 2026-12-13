@@ -130,6 +130,32 @@ func (h *noUIEntryHarness) session(t *testing.T) *fakeNoUIEntrySession {
 	}
 }
 
+func TestNoUIEntryPreservesRevokedGrants(test *testing.T) {
+	opened := make(chan []string, 1)
+	harness := startNoUIEntryHarness(test, func(_ context.Context, _ catalog.Record, _ pluginEntryPayload, grants []string) (pluginSession, error) {
+		opened <- grants
+		return nil, errPluginNoUIUnavailable
+	})
+	harness.record.Manifest.Capabilities = []string{"plugin.storage"}
+	var startErr error
+	harness.app.Post(func() {
+		startErr = harness.host.Start(harness.record, pluginEntryPayload{code: "quick", runWithoutUI: true}, []string{})
+	})
+	harness.app.Settle()
+	if startErr != nil {
+		test.Fatal(startErr)
+	}
+	select {
+	case grants := <-opened:
+		if grants == nil || len(grants) != 0 {
+			test.Fatalf("撤销全部能力后必须传递显式空名单，实际为 %#v", grants)
+		}
+	case <-time.After(2 * time.Second):
+		test.Fatal("未收到无界面入口的授权快照")
+	}
+	harness.waitTaskCount(test, 0)
+}
+
 func TestNoUIEntryCompletesAndReleasesSession(t *testing.T) {
 	h := startNoUIEntryHarness(t, nil)
 	if err := h.start(t); err != nil {

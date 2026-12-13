@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"slices"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -72,8 +73,10 @@ func (h *noUIEntryHost) Start(record catalog.Record, payload pluginEntryPayload,
 	ctx, cancel := context.WithTimeout(h.cx.Context(), h.timeout)
 	task := &noUIEntryTask{record: record.Clone(), payload: payload, ctx: ctx, cancel: cancel}
 	h.tasks[task] = struct{}{}
+	// 显式空名单表示撤销全部权限，nil 则沿用安装声明。启动前固定快照并保留两者区别。
+	grants := slices.Clone(granted)
 	go func() {
-		session, err := h.open(ctx, task.record.Clone(), task.payload, append([]string(nil), granted...))
+		session, err := h.open(ctx, task.record.Clone(), task.payload, grants)
 		if ctx.Err() != nil && session != nil {
 			session.Close()
 		}

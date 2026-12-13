@@ -250,7 +250,7 @@ func TestPluginPreviewUpdateRisk(test *testing.T) {
 	surface.WaitFor("id:plugin-risk-dialog", time.Second)
 	summary := surface.Find("id:plugin-risk-summary").Text
 	for _, want := range []string{"1.0.0 → 2.0.0", "来源已变更", "官方目录 · nspark-app/plugins", "第三方 · 未验证 · community/example",
-		"新增能力：写入文件", "不限于手动选择的文件", "保持禁用", "运行新版插件的迁移入口", "发布者身份未经验证"} {
+		"新增能力：写入文件", "新增敏感能力将在插件首次调用时重新确认", "不限于手动选择的文件", "保持禁用", "运行新版插件的迁移入口", "发布者身份未经验证"} {
 		if !strings.Contains(summary, want) {
 			test.Errorf("确认摘要缺少 %q：%s", want, summary)
 		}

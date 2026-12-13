@@ -1212,6 +1212,12 @@ func pluginRiskSummary(preview install.Preview, effect string) string {
 		}
 	}
 	lines := []string{version, source, permissions}
+	if current := preview.Current; current != nil {
+		added := pluginAddedCapabilities(current.Manifest.Capabilities, preview.Manifest.Capabilities)
+		if slices.ContainsFunc(added, capability.NeedsConfirmation) {
+			lines = append(lines, "新增敏感能力将在插件首次调用时重新确认。")
+		}
+	}
 	if current := preview.Current; current != nil && current.Manifest.DataSchemaVersion != preview.Manifest.DataSchemaVersion {
 		lines = append(lines, "数据版本："+pluginPreviewDataSchemaLabel(current.Manifest.DataSchemaVersion, preview.Manifest.DataSchemaVersion))
 	}

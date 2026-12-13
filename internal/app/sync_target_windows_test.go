@@ -1163,6 +1163,12 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	if err != nil {
 		test.Fatal(err)
 	}
+	// Store 借给应用后先于 TempDir 清理关闭，避免 Windows 删除仍打开的目录。
+	defer func() {
+		if err := empty.Close(); err != nil {
+			test.Errorf("关闭空同步数据存储：%v", err)
+		}
+	}()
 	app.Post(func() {
 		if err := host.customDataStore.Close(); err != nil {
 			test.Error(err)

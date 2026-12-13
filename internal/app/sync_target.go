@@ -97,6 +97,7 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 	return settingsview.SyncTargetOptions{
 		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
+		SwitchTarget: host.switchTarget, SwitchGitHub: host.switchGitHub,
 		ConfigureGitHub: host.configureGitHub,
 		GitHub: settingsview.GitHubAccountOptions{
 			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub,
@@ -1749,7 +1750,7 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 	if err != nil {
 		return settingsview.SyncTargetState{Unavailable: true}, err
 	}
-	profile, err := syncprofile.Open(host.ctx, directory)
+	profile, err := syncprofile.OpenSelected(host.ctx, directory)
 	if errors.Is(err, syncprofile.ErrNotConfigured) {
 		return settingsview.SyncTargetState{}, nil
 	}
@@ -1757,7 +1758,18 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 		return settingsview.SyncTargetState{Unavailable: true}, err
 	}
 	host.profile = profile
+	return host.selectedTargetState(ctx)
+}
+
+func (host *syncTargetHost) selectedTargetState(ctx context.Context) (settingsview.SyncTargetState, error) {
+	profile := host.profile
 	state := settingsview.SyncTargetState{Target: profile.Target(), Configured: true}
+	targets, err := profile.Targets(ctx)
+	if err != nil {
+		state.Unavailable = true
+		return state, err
+	}
+	state.Saved = &settingsview.SyncTargetList{Items: targets}
 	state.RecoveryRequired, err = profile.HasPendingRecovery(ctx)
 	if err != nil {
 		state.Unavailable = !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded)
@@ -1779,6 +1791,88 @@ func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetSt
 		state.Problem = settingsview.SyncTargetError(syncflow.ErrRecoveryRequired)
 	}
 	return state, nil
+}
+
+func (host *syncTargetHost) switchGitHub(ctx context.Context, target syncprofile.Target, done func(error)) {
+	if done == nil || host.closed {
+		return
+	}
+	if target.Kind != syncprofile.GitHub || target.Endpoint != "https://api.github.com" || len(host.githubToken) == 0 {
+		done(githubaccount.ErrUnauthorized)
+		return
+	}
+	host.switchTarget(ctx, target, host.githubToken, func(err error) {
+		if err == nil {
+			host.clearGitHubToken()
+		}
+		done(err)
+	})
+}
+
+// 切换已有目标只读回该身份的凭据。新增目标的凭据必须等独立身份持久化后才可写入。
+func (host *syncTargetHost) switchTarget(ctx context.Context, target syncprofile.Target, secret []byte, done func(error)) {
+	if done == nil || host.closed {
+		return
+	}
+	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	previous := host.state.GetUntracked()
+	if previous.Unavailable || !previous.Configured || previous.Saved == nil || host.profile == nil {
+		done(syncprofile.ErrInvalidProfile)
+		return
+	}
+	if previous.RecoveryRequired {
+		done(syncflow.ErrRecoveryRequired)
+		return
+	}
+	if ctx == nil || target.Validate() != nil {
+		done(syncprofile.ErrInvalidTarget)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(err)
+		return
+	}
+	saved := slices.Contains(previous.Saved.Items, target)
+	if target == previous.Target || saved && len(secret) != 0 {
+		done(syncprofile.ErrExists)
+		return
+	}
+	if !saved && !validAccessSecret(secret) {
+		done(synccredential.ErrInvalidInput)
+		return
+	}
+	value := bytes.Clone(secret)
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		defer clear(value)
+		current := host.profile
+		next, err := current.Switch(operation, target)
+		if err != nil {
+			if current.Check(host.ctx) != nil {
+				previous.Unavailable = true
+			}
+			if errors.Is(err, syncflow.ErrRecoveryRequired) {
+				previous.RecoveryRequired = true
+			}
+			return previous, err
+		}
+		host.profile = next
+		closeErr := current.Close()
+		// 选择已落盘，即使页面此刻离开也应发布实际目标，不能继续展示旧账号。
+		state, err := host.selectedTargetState(host.ctx)
+		if err != nil || closeErr != nil {
+			return state, errors.Join(err, closeErr)
+		}
+		if saved {
+			return state, nil
+		}
+		if state.CredentialReady || state.RecoveryRequired {
+			return state, syncprofile.ErrExists
+		}
+		return host.save(operation, target, value, state)
+	}, done)
 }
 
 // configure 同步复制输入，调用方可在返回后清理原始字节；完成回调只在应用图线程交付。
@@ -1833,18 +1927,19 @@ func (host *syncTargetHost) save(
 			return previous, err
 		}
 		// profile 的所有权来自应用根，不能绑定到单次保存任务或短命页面。
-		profile, err := syncprofile.Open(host.ctx, directory)
+		profile, err := syncprofile.OpenSelected(host.ctx, directory)
 		if errors.Is(err, syncprofile.ErrNotConfigured) {
-			profile, err = syncprofile.Create(host.ctx, directory, target)
+			profile, err = syncprofile.CreateSelected(host.ctx, directory, target)
 		}
 		if err != nil {
 			previous.Unavailable = true
 			return previous, err
 		}
 		host.profile = profile
+		previous.Saved = &settingsview.SyncTargetList{Items: []syncprofile.Target{profile.Target()}}
 	}
 	state := settingsview.SyncTargetState{
-		Target: host.profile.Target(), Configured: true, CredentialReady: previous.CredentialReady,
+		Target: host.profile.Target(), Saved: previous.Saved, Configured: true, CredentialReady: previous.CredentialReady,
 		RecoveryRequired: previous.RecoveryRequired,
 	}
 	if err := host.profile.Check(ctx); err != nil {

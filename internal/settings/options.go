@@ -136,9 +136,15 @@ type SyncPreviewConflicts struct {
 	Items []SyncPreviewConflict
 }
 
+// SyncTargetList 仅保存已配置的连接元数据，发布后只读。
+type SyncTargetList struct {
+	Items []syncprofile.Target
+}
+
 // SyncTargetState 只展示目标元数据和已确认状态，不包含访问凭据或同步口令。
 type SyncTargetState struct {
 	Target            syncprofile.Target
+	Saved             *SyncTargetList
 	Configured        bool
 	CredentialReady   bool
 	Busy              bool
@@ -193,6 +199,9 @@ type GitHubAccountOptions struct {
 type SyncTargetOptions struct {
 	State     func() SyncTargetState
 	Configure func(context.Context, syncprofile.Target, []byte, func(error))
+	// SwitchTarget 选择已保存的目标时不传凭据，新增目标时仅写入新身份的凭据。
+	SwitchTarget func(context.Context, syncprofile.Target, []byte, func(error))
+	SwitchGitHub func(context.Context, syncprofile.Target, func(error))
 	// ConfigureGitHub 使用已完成 Device Flow 的内存令牌保存同步目标，令牌不进入页面输入。
 	ConfigureGitHub func(context.Context, syncprofile.Target, func(error))
 	GitHub          GitHubAccountOptions

@@ -591,6 +591,75 @@ func TestSyncTargetHostPersistsAndKeepsApplicationLifetime(test *testing.T) {
 	}
 }
 
+func TestSyncTargetSwitchKeepsCredentialsAndLocalDataSeparate(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	ctx := test.Context()
+	first := fixtureSyncTarget()
+	second := syncprofile.Target{Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "example", Repository: "sync", Path: "data.enc"}
+	if err := saveSyncTarget(app, host, ctx, first, []byte("first-test-access")); err != nil {
+		test.Fatal(err)
+	}
+	firstID := host.profile.ID()
+	if err := host.ensureCustomDataStore(ctx); err != nil {
+		test.Fatal(err)
+	}
+	local := host.customDataStore
+	data, err := local.Replace(ctx, "", syncdata.Records{Aliases: []syncdata.Alias{{ID: "local", Alias: "设置", Target: appAppearanceID, Enabled: true}}})
+	if err != nil {
+		test.Fatal(err)
+	}
+	change := func(operation context.Context, target syncprofile.Target, secret string) error {
+		test.Helper()
+		result := make(chan error, 1)
+		app.Post(func() {
+			input := []byte(secret)
+			host.options().SwitchTarget(operation, target, input, func(err error) { result <- err })
+			clear(input)
+		})
+		app.WaitUntil(5*time.Second, func() bool { return len(result) > 0 })
+		return <-result
+	}
+	operation, cancel := context.WithCancel(ctx)
+	cancel()
+	if err := change(operation, second, "ignored"); !errors.Is(err, context.Canceled) || host.profile.ID() != firstID {
+		test.Fatalf("取消后更改了目标: %v", err)
+	}
+	if err := change(ctx, second, "second-test-access"); err != nil {
+		test.Fatal(err)
+	}
+	secondID := host.profile.ID()
+	state := syncHostState(app, host)
+	if secondID == firstID || state.Target != second || !state.CredentialReady || state.Saved == nil || len(state.Saved.Items) != 2 {
+		test.Fatal("未发布两个独立的同步目标")
+	}
+	if err := change(ctx, first, "must-not-replace"); !errors.Is(err, syncprofile.ErrExists) || host.profile.ID() != secondID {
+		test.Fatalf("新增操作覆盖了已有目标: %v", err)
+	}
+	if err := change(ctx, first, ""); err != nil || host.profile.ID() != firstID || !syncHostState(app, host).CredentialReady {
+		test.Fatalf("无法恢复原目标与本机凭据: %v", err)
+	}
+	if err := deleteSyncCredential(app, host, ctx); err != nil {
+		test.Fatal(err)
+	}
+	if err := change(ctx, second, ""); err != nil || !syncHostState(app, host).CredentialReady {
+		test.Fatalf("删除首个目标凭据影响了另一目标: %v", err)
+	}
+	secret, err := vault.Get(secondID)
+	defer clear(secret)
+	if err != nil || string(secret) != "second-test-access" {
+		test.Fatal("已保存的第二个目标凭据被错误地更新")
+	}
+	stored, err := host.customDataStore.VerifiedSnapshot(ctx)
+	if err != nil || local != host.customDataStore || data.Revision != stored.Revision || !syncdata.Equal(data.Records, stored.Records) {
+		test.Fatal("切换目标破坏了本机自定义数据")
+	}
+	if err := change(ctx, first, ""); err != nil || syncHostState(app, host).CredentialReady {
+		test.Fatal("切回缺少凭据的目标后错误地沿用了另一目标的凭据")
+	}
+}
+
 func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
 	t := test
 	vault := &syncTestVault{}

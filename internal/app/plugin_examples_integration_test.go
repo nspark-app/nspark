@@ -3,14 +3,20 @@
 package app
 
 import (
+	"errors"
+	"io"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/tsx"
 
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
@@ -34,6 +40,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
+		{name: "network", permission: capability.Network},
 		{name: "open-url", permission: capability.OpenURL},
 	} {
 		test.Run(example.name, func(test *testing.T) {
@@ -86,8 +93,26 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			}
 			test.Cleanup(session.Close)
 
+			runnerSession := pluginSession(session)
+			var requests atomic.Int32
+			if example.name == "network" {
+				runnerSession = pluginSessionWithFetcher{
+					pluginSession: session,
+					fetcher: func(request *http.Request) (*http.Response, error) {
+						requests.Add(1)
+						if request.Method != http.MethodGet || request.URL.String() != "https://example.com/" {
+							return nil, errors.New("unexpected generated network request")
+						}
+						return &http.Response{
+							Status: "204 No Content", StatusCode: http.StatusNoContent,
+							Request: request, Header: make(http.Header),
+							Body: io.NopCloser(strings.NewReader("")),
+						}, nil
+					},
+				}
+			}
 			harness := startRunnerHarness(test, time.Minute, nil)
-			harness.sessions <- session
+			harness.sessions <- runnerSession
 			harness.open(test)
 			switch example.name {
 			case "storage":
@@ -98,11 +123,33 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 				verifyGeneratedFileWrite(test, harness)
 			case "background":
 				verifyGeneratedBackgroundTimer(test, harness)
+			case "network":
+				verifyGeneratedNetwork(test, harness)
+				if got := requests.Load(); got != 1 {
+					test.Fatalf("network example fetch count = %d, want 1", got)
+				}
 			case "open-url":
 				verifyGeneratedOpenURL(test, harness)
 			}
 		})
 	}
+}
+
+// pluginSessionWithFetcher 为单个示例会话注入隔离网络响应。
+type pluginSessionWithFetcher struct {
+	pluginSession
+	fetcher tsx.Fetcher
+}
+
+func (session pluginSessionWithFetcher) Mount(cx *core.Scope) (core.Node, error) {
+	var node core.Node
+	var mountErr error
+	wrappedMount := tsx.WithFetcher(func(scope *core.Scope) core.Node {
+		node, mountErr = session.pluginSession.Mount(scope)
+		return node
+	}, session.fetcher)
+	wrappedMount(cx)
+	return node, mountErr
 }
 
 func verifyGeneratedStorage(test *testing.T, harness *runnerHarness) {
@@ -174,6 +221,14 @@ func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness) {
 	if got := harness.surface.Find("id:example-status").Text; got != duringHide {
 		test.Fatalf("停止按钮后计时仍在运行：%q → %q", duringHide, got)
 	}
+}
+
+func verifyGeneratedNetwork(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	harness.surface.Press("id:example-action")
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return harness.surface.Find("id:example-status").Text == "HTTP 204"
+	})
 }
 
 func verifyGeneratedOpenURL(test *testing.T, harness *runnerHarness) {

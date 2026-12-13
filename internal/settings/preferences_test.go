@@ -269,8 +269,12 @@ func TestPreferenceDirectoryAndInvalidMigration(test *testing.T) {
 }
 
 func TestPreferencesInitializationFailureIsVisible(test *testing.T) {
+	var directory string
+	var owner *core.Scope
 	app := nsgotest.Start(test, func(scope *core.Scope) core.Node {
-		directory, err := localPreferenceDirectory(scope.Context(), scope.DataDir())
+		owner = scope
+		var err error
+		directory, err = localPreferenceDirectory(scope.Context(), scope.DataDir())
 		if err != nil {
 			test.Fatal(err)
 		}
@@ -283,9 +287,68 @@ func TestPreferencesInitializationFailureIsVisible(test *testing.T) {
 		return generalSettingsPage(scope, Options{}, settingsColorsFor(false))
 	})
 	app.WaitFor("id:app-settings-preference-store-error", time.Second)
-	if app.Find("id:app-settings-preference-store-error").Text != preferenceStoreProblem {
-		test.Fatal("failed preferences did not expose the fixed recovery notice")
+	if app.Find("id:app-settings-preference-store-error").Text != "设置恢复模式" {
+		test.Fatal("损坏的偏好没有显示恢复模式")
 	}
+	app.Press("id:app-settings-preference-recover")
+	app.Press("id:app-settings-preference-cancel")
+	if data, err := os.ReadFile(filepath.Join(directory, preferenceFilename)); err != nil || string(data) != "damaged" {
+		test.Fatal("取消恢复后损坏文件发生变化")
+	}
+	app.Press("id:app-settings-preference-recover")
+	app.Press("id:app-settings-preference-confirm")
+	app.WaitForGone("id:app-settings-preference-store-error", time.Second)
+	backups, err := filepath.Glob(filepath.Join(directory, "preferences-damaged-*.bak"))
+	if err != nil || len(backups) != 1 {
+		test.Fatalf("损坏文件备份 = %v，错误 %v", backups, err)
+	}
+	if data, err := os.ReadFile(backups[0]); err != nil || string(data) != "damaged" {
+		test.Fatal("备份未完整保留损坏内容")
+	}
+	app.Post(func() {
+		state, err := ReadPreferenceState(owner)
+		if err != nil || state.Revision == "" || len(state.Values) != 0 {
+			test.Errorf("恢复后的偏好 = %+v，错误 %v", state, err)
+		}
+		if err := SavePluginUpdateCheck(owner, false); err != nil {
+			test.Error(err)
+		}
+	})
+	app.Settle()
+}
+
+func TestPreferenceRecoveryPreservesLegacyValuesOnRestart(test *testing.T) {
+	test.Parallel()
+	directory := test.TempDir()
+	legacy := map[string]string{appearanceStorageKey: "invalid", "unrelated": "untouched"}
+	backend := &hotkeyTestBackend{entries: maps.Clone(legacy)}
+	options := core.RootOptions{DataDir: directory, Storage: core.NewStore(backend)}
+	root := core.NewRoot(options)
+	root.Run(func() {
+		if err := BindLocalPreferences(root); !errors.Is(err, ErrBackupValue) {
+			test.Fatal(err)
+		}
+		binding := preferenceOwner.Use(root)
+		binding.recoverDefaults(root)
+		if _, err := CaptureSyncPreferences(root); err != nil {
+			test.Fatal(err)
+		}
+	})
+	root.Dispose()
+	if !maps.Equal(backend.entries, legacy) {
+		test.Fatal("恢复默认设置更改了旧 KV 数据")
+	}
+	reopened := core.NewRoot(options)
+	defer reopened.Dispose()
+	reopened.Run(func() {
+		if err := BindLocalPreferences(reopened); err != nil {
+			test.Fatal(err)
+		}
+		state, err := ReadPreferenceState(reopened)
+		if err != nil || state.Revision == "" || len(state.Values) != 0 {
+			test.Fatalf("重启后再次迁移了无效值，偏好 = %+v，错误 %v", state, err)
+		}
+	})
 }
 
 func TestPreferenceDirectoryCanceledBeforeCreation(test *testing.T) {

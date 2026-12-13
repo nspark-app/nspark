@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 )
 
@@ -50,12 +51,15 @@ func BindLocalPreferences(scope *core.Scope) error {
 	if err != nil {
 		return fail(err)
 	}
-	store, err := OpenPreferenceStore(scope.Context(), directory)
+	store, err := openPreferenceStore(scope.Context(), directory, true)
 	if err != nil {
 		return fail(err)
 	}
 	binding.store = store
 	scope.Cleanup(func() { _ = store.Close() })
+	if store.damaged != nil {
+		return fail(errDamagedPreferences)
+	}
 	state, err := store.Snapshot()
 	if err != nil {
 		return fail(err)
@@ -191,15 +195,77 @@ func (binding *preferenceBinding) persist(ctx context.Context, revision string, 
 	return state.Clone(), nil
 }
 
+// 只在启动时读取了损坏内容或旧偏好无法迁移时提供恢复。存储不可访问、
+// 存在未知格式或替换结果不确定时继续只读，避免覆盖尚未核对的配置。
+func (binding *preferenceBinding) canRecover() bool {
+	return binding.store != nil && (errors.Is(binding.failure, errDamagedPreferences) || errors.Is(binding.failure, ErrBackupValue))
+}
+
+func (binding *preferenceBinding) recoverDefaults(scope *core.Scope) {
+	if !binding.canRecover() || scope.Disposed() {
+		return
+	}
+	var state PreferenceState
+	var err error
+	if errors.Is(binding.failure, errDamagedPreferences) {
+		state, err = binding.store.recoverDefaults(scope.Context())
+	} else {
+		// 旧 KV 不参与写入，空文档可防止重启后再次尝试导入无效旧值。
+		state, err = binding.store.Replace(scope.Context(), "", map[string]string{})
+	}
+	if err != nil {
+		binding.failure = err
+		binding.problem.Set("恢复默认设置未能确认，请重启后核对偏好文件。")
+		return
+	}
+	scope.Batch(func() {
+		binding.failure = nil
+		binding.state.Set(state)
+		binding.problem.Set("")
+	})
+}
+
 func preferenceStoreNotice(scope *core.Scope, colors settingsTheme) core.Node {
+	confirm := core.NewSignal(scope, false)
 	return core.Dynamic(func(*core.Scope) core.Node {
 		binding := preferenceOwner.Use(scope)
 		if binding == nil || binding.problem.Get() == "" {
 			return nil
 		}
-		return core.Text{
+		notice := core.Text{
 			TestID: "app-settings-preference-store-error", Role: core.RoleAlert, Content: binding.problem.Get(),
 			Style: core.Style{Color: colors.danger, FontSize: 12},
+		}
+		if !binding.canRecover() {
+			return notice
+		}
+		notice.Content = "设置恢复模式"
+		message := "偏好文件损坏，当前使用默认值。恢复前会在原目录备份损坏文件。"
+		if errors.Is(binding.failure, ErrBackupValue) {
+			message = "旧版偏好无法迁移，当前使用默认值。恢复后仍会保留旧版数据。"
+		}
+		button := func(id, label string, action func()) core.Node {
+			return base.Button{
+				TestID: "app-settings-preference-" + id, Label: label,
+				Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+				OnPress: func(core.PressEvent) { action() }, Children: []core.Node{core.Text{Content: label}},
+			}
+		}
+		actions := []core.Node{button("recover", "恢复默认设置", func() { confirm.Set(true) })}
+		if confirm.Get() {
+			message += " 将重置主题、窗口材质、呼出快捷键、插件恢复期、自动粘贴和插件更新检查。不会删除插件或插件数据。"
+			actions = []core.Node{
+				button("cancel", "取消", func() { confirm.Set(false) }),
+				button("confirm", "确认恢复默认设置", func() { binding.recoverDefaults(scope) }),
+			}
+		}
+		return core.View{
+			Style: core.Style{Direction: core.Column, Gap: 8},
+			Children: []core.Node{
+				notice,
+				core.Text{Content: message, Style: core.Style{Color: colors.text, FontSize: 12}},
+				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: actions},
+			},
 		}
 	})
 }

@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"bytes"
 	"context"
 	"crypto/rand"
 	"encoding/json/jsontext"
@@ -14,6 +15,8 @@ import (
 	"sync"
 
 	"github.com/google/jsonschema-go/jsonschema"
+
+	"github.com/nspark-dev/nspark/internal/syncmerge"
 )
 
 const (
@@ -44,17 +47,23 @@ func (state PreferenceState) Clone() PreferenceState {
 // 文件 Sync 后同目录替换，不承诺断电一致性或与系统快捷键、同步日志的原子事务。
 // 替换结果不确定时拒绝后续读写，须关闭后重开核对，不能用旧内存覆盖未知磁盘状态。
 type PreferenceStore struct {
-	mu        sync.Mutex
-	root      *os.Root
-	lock      *os.File
-	codec     *SyncPreferencesCodec
-	state     PreferenceState
+	mu    sync.Mutex
+	root  *os.Root
+	lock  *os.File
+	codec *SyncPreferencesCodec
+	state PreferenceState
+	// damaged 仅在应用启动的只读恢复模式保留，空文件与文件缺失必须区分。
+	damaged   []byte
 	uncertain bool
 	replace   func(string, string) error
 }
 
 // OpenPreferenceStore 要求宿主给出已存在的独占绝对目录；本函数不创建父目录。
 func OpenPreferenceStore(ctx context.Context, directory string) (*PreferenceStore, error) {
+	return openPreferenceStore(ctx, directory, false)
+}
+
+func openPreferenceStore(ctx context.Context, directory string, recovery bool) (*PreferenceStore, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -112,9 +121,16 @@ func OpenPreferenceStore(ctx context.Context, directory string) (*PreferenceStor
 	if err != nil {
 		return nil, ErrPreferenceStore
 	}
-	store.state, err = store.read(ctx)
+	data, err := store.readBytes(ctx)
 	if err != nil {
 		return nil, err
+	}
+	store.state, err = store.decode(ctx, data)
+	if err != nil {
+		if !recovery || !errors.Is(err, errDamagedPreferences) {
+			return nil, err
+		}
+		store.damaged = data
 	}
 	ready = true
 	return store, nil
@@ -190,6 +206,10 @@ func (store *PreferenceStore) Replace(ctx context.Context, expected string, valu
 	if expected != "" && maps.Equal(store.state.Values, canonical) {
 		return store.state.Clone(), nil
 	}
+	return store.commit(ctx, snapshot, canonical)
+}
+
+func (store *PreferenceStore) commit(ctx context.Context, snapshot syncmerge.Snapshot, canonical map[string]string) (PreferenceState, error) {
 	payload, err := store.codec.Encode(snapshot)
 	if err != nil {
 		return PreferenceState{}, ErrBackupValue
@@ -209,7 +229,7 @@ func (store *PreferenceStore) Replace(ctx context.Context, expected string, valu
 }
 
 func (store *PreferenceStore) available() error {
-	if store.root == nil {
+	if store.root == nil || store.damaged != nil {
 		return ErrPreferenceStore
 	}
 	if store.uncertain {
@@ -239,53 +259,119 @@ var preferenceDocumentSchema = sync.OnceValues(func() (*jsonschema.Resolved, err
 })
 
 func (store *PreferenceStore) read(ctx context.Context) (PreferenceState, error) {
-	if err := ctx.Err(); err != nil {
+	data, err := store.readBytes(ctx)
+	if err != nil {
 		return PreferenceState{}, err
+	}
+	return store.decode(ctx, data)
+}
+
+func (store *PreferenceStore) readBytes(ctx context.Context) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	info, err := store.root.Lstat(preferenceFilename)
 	if errors.Is(err, fs.ErrNotExist) {
-		return PreferenceState{Values: make(map[string]string)}, ctx.Err()
+		return nil, ctx.Err()
 	}
 	if err != nil || preferenceUnsafeInfo(info) || !info.Mode().IsRegular() || info.Size() > maxPreferenceFile {
-		return PreferenceState{}, ErrPreferenceStore
+		return nil, ErrPreferenceStore
 	}
 	file, err := store.root.Open(preferenceFilename)
 	if err != nil {
-		return PreferenceState{}, ErrPreferenceStore
+		return nil, ErrPreferenceStore
 	}
 	defer file.Close()
 	openedInfo, err := file.Stat()
 	if err != nil || !os.SameFile(info, openedInfo) {
-		return PreferenceState{}, ErrPreferenceStore
+		return nil, ErrPreferenceStore
 	}
 	data, err := io.ReadAll(io.LimitReader(file, maxPreferenceFile+1))
-	if err != nil || len(data) == 0 || len(data) > maxPreferenceFile {
-		return PreferenceState{}, ErrPreferenceStore
+	if err != nil || len(data) > maxPreferenceFile || int64(len(data)) != openedInfo.Size() {
+		return nil, ErrPreferenceStore
 	}
+	return data, ctx.Err()
+}
+
+var errDamagedPreferences = errors.Join(ErrPreferenceStore, errors.New("settings: damaged preference document"))
+
+func (store *PreferenceStore) decode(ctx context.Context, data []byte) (PreferenceState, error) {
 	if err := ctx.Err(); err != nil {
 		return PreferenceState{}, err
 	}
+	if data == nil {
+		return PreferenceState{Values: make(map[string]string)}, nil
+	}
 	var raw any
 	if err := json.Unmarshal(data, &raw); err != nil {
-		return PreferenceState{}, ErrPreferenceStore
+		return PreferenceState{}, errDamagedPreferences
 	}
 	schema, err := preferenceDocumentSchema()
-	if err != nil || schema.Validate(raw) != nil {
+	if err != nil {
 		return PreferenceState{}, ErrPreferenceStore
+	}
+	if schema.Validate(raw) != nil {
+		// 其他产品或更高版本的完整文档不可按损坏文件覆盖。
+		if object, ok := raw.(map[string]any); ok {
+			if format, exists := object["format"]; exists && format != "nspark.preferences" {
+				return PreferenceState{}, ErrPreferenceStore
+			}
+			if version, exists := object["version"]; exists && version != 1.0 {
+				return PreferenceState{}, ErrPreferenceStore
+			}
+		}
+		return PreferenceState{}, errDamagedPreferences
 	}
 	var document preferenceDocument
 	if err := json.Unmarshal(data, &document, json.RejectUnknownMembers(true)); err != nil {
-		return PreferenceState{}, ErrPreferenceStore
+		return PreferenceState{}, errDamagedPreferences
 	}
 	snapshot, err := store.codec.Decode(document.Payload)
 	if err != nil {
-		return PreferenceState{}, ErrPreferenceStore
+		return PreferenceState{}, errDamagedPreferences
 	}
 	values, err := store.codec.Values(snapshot)
 	if err != nil {
-		return PreferenceState{}, ErrPreferenceStore
+		return PreferenceState{}, errDamagedPreferences
 	}
 	return PreferenceState{Revision: document.Revision, Values: values}, ctx.Err()
+}
+
+// recoverDefaults 只接受启动时已读到的同一份损坏内容。先独占创建备份并同步，
+// 再走正常的同目录替换，任何阶段失败都不把内存默认值发布成有效偏好。
+func (store *PreferenceStore) recoverDefaults(ctx context.Context) (PreferenceState, error) {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	if store.root == nil || store.damaged == nil || store.uncertain {
+		return PreferenceState{}, ErrPreferenceStore
+	}
+	if err := store.checkDamagedFile(ctx); err != nil {
+		return PreferenceState{}, err
+	}
+	if err := store.writeNew("preferences-damaged-"+rand.Text()+".bak", store.damaged); err != nil {
+		return PreferenceState{}, err
+	}
+	defaults := map[string]string{}
+	snapshot, err := store.codec.Snapshot(defaults)
+	if err != nil {
+		return PreferenceState{}, ErrPreferenceStore
+	}
+	state, err := store.commit(ctx, snapshot, defaults)
+	if err == nil {
+		store.damaged = nil
+	}
+	return state, err
+}
+
+func (store *PreferenceStore) checkDamagedFile(ctx context.Context) error {
+	data, err := store.readBytes(ctx)
+	if err != nil {
+		return err
+	}
+	if data == nil || !bytes.Equal(data, store.damaged) {
+		return ErrPreferenceConflict
+	}
+	return nil
 }
 
 func (store *PreferenceStore) save(ctx context.Context, data []byte) error {
@@ -293,16 +379,14 @@ func (store *PreferenceStore) save(ctx context.Context, data []byte) error {
 		return err
 	}
 	name := ".preferences-" + rand.Text()
-	file, err := store.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
-	if err != nil {
-		return ErrPreferenceStore
+	if err := store.writeNew(name, data); err != nil {
+		return err
 	}
 	defer store.root.Remove(name)
-	_, writeErr := file.Write(data)
-	syncErr := file.Sync()
-	closeErr := file.Close()
-	if errors.Join(writeErr, syncErr, closeErr) != nil {
-		return ErrPreferenceStore
+	if store.damaged != nil {
+		if err := store.checkDamagedFile(ctx); err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -310,6 +394,21 @@ func (store *PreferenceStore) save(ctx context.Context, data []byte) error {
 	if err := store.replace(name, preferenceFilename); err != nil {
 		store.uncertain = true
 		return ErrPreferenceUncertain
+	}
+	return nil
+}
+
+func (store *PreferenceStore) writeNew(name string, data []byte) error {
+	file, err := store.root.OpenFile(name, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if err != nil {
+		return ErrPreferenceStore
+	}
+	_, writeErr := file.Write(data)
+	syncErr := file.Sync()
+	closeErr := file.Close()
+	if errors.Join(writeErr, syncErr, closeErr) != nil {
+		_ = store.root.Remove(name)
+		return ErrPreferenceStore
 	}
 	return nil
 }

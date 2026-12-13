@@ -264,6 +264,97 @@ func TestPreferenceStoreOwnershipAndClosedState(test *testing.T) {
 	}
 }
 
+func TestPreferenceRecoveryRejectsUnsupportedFiles(test *testing.T) {
+	test.Parallel()
+	for _, content := range [][]byte{
+		[]byte(`{"format":"nspark.preferences","version":2}`),
+		[]byte(`{"format":"other.product","version":1}`),
+		bytes.Repeat([]byte("x"), maxPreferenceFile+1),
+	} {
+		directory := test.TempDir()
+		path := filepath.Join(directory, preferenceFilename)
+		if err := os.WriteFile(path, content, 0o600); err != nil {
+			test.Fatal(err)
+		}
+		store, err := openPreferenceStore(test.Context(), directory, true)
+		if store != nil || !errors.Is(err, ErrPreferenceStore) {
+			store.Close()
+			test.Fatal("不支持的文档进入了可覆盖的恢复模式")
+		}
+		if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, content) {
+			test.Fatal("原文档发生变化")
+		}
+	}
+}
+
+func TestPreferenceRecoveryChecksOriginalAndKeepsBackup(test *testing.T) {
+	test.Parallel()
+	for _, scenario := range []string{"empty", "changed", "removed", "canceled", "uncertain"} {
+		test.Run(scenario, func(test *testing.T) {
+			directory := test.TempDir()
+			path := filepath.Join(directory, preferenceFilename)
+			if err := os.WriteFile(path, nil, 0o600); err != nil {
+				test.Fatal(err)
+			}
+			store, err := openPreferenceStore(test.Context(), directory, true)
+			if err != nil {
+				test.Fatal(err)
+			}
+			defer store.Close()
+			if _, err := store.Snapshot(); !errors.Is(err, ErrPreferenceStore) {
+				test.Fatal("损坏文件被当成正常的空配置")
+			}
+			ctx, cancel := context.WithCancel(test.Context())
+			defer cancel()
+			var want error
+			switch scenario {
+			case "changed":
+				if err := os.WriteFile(path, []byte("external"), 0o600); err != nil {
+					test.Fatal(err)
+				}
+				want = ErrPreferenceConflict
+			case "removed":
+				if err := os.Remove(path); err != nil {
+					test.Fatal(err)
+				}
+				want = ErrPreferenceConflict
+			case "canceled":
+				cancel()
+				want = context.Canceled
+			case "uncertain":
+				store.replace = func(string, string) error { return errors.New("replace failed") }
+				want = ErrPreferenceUncertain
+			}
+			state, err := store.recoverDefaults(ctx)
+			if !errors.Is(err, want) {
+				test.Fatalf("恢复返回 %v，期望 %v", err, want)
+			}
+			backups, err := filepath.Glob(filepath.Join(directory, "preferences-damaged-*.bak"))
+			wantBackups := 0
+			if want == nil || want == ErrPreferenceUncertain {
+				wantBackups = 1
+			}
+			if err != nil || len(backups) != wantBackups {
+				test.Fatalf("备份不符合预期 %v，错误 %v", backups, err)
+			}
+			if want != nil {
+				if _, err := store.Snapshot(); err == nil {
+					test.Fatal("失败后错误发布了新偏好")
+				}
+				return
+			}
+			if err := store.Close(); err != nil {
+				test.Fatal(err)
+			}
+			reopened := openTestPreferenceStore(test, directory)
+			got, err := reopened.Snapshot()
+			if err != nil || state.Revision == "" || !reflect.DeepEqual(got, state) || len(got.Values) != 0 {
+				test.Fatalf("重启后偏好 = %+v，错误 %v", got, err)
+			}
+		})
+	}
+}
+
 func TestPreferenceStoreRejectsDirectoryEntries(test *testing.T) {
 	test.Parallel()
 	for _, name := range []string{preferenceFilename, preferenceLockname} {

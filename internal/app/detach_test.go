@@ -362,7 +362,7 @@ func TestNativeDetachedWindowControls(t *testing.T) {
 	}
 	h.app.WaitUntil(2*time.Second, func() bool {
 		bar, transparent, _, _ := read()
-		return !transparent && bar.Top >= launcher.HeaderHeight && bar.Right >= 120
+		return !transparent && bar.Top >= launcher.DetachedHeaderHeight && bar.Right >= 120
 	})
 	bar, _, _, _ := read()
 	restored := surface.WindowState().Frame

@@ -3,6 +3,7 @@ package app
 import (
 	"image"
 	"image/color"
+	"image/draw"
 	"math"
 	"testing"
 	"time"
@@ -463,12 +464,9 @@ func TestNativeWindowMaterialSwitchesWithoutRemount(t *testing.T) {
 	requireSessionClosed(t, session)
 }
 
-// TestNativeEmbeddedMaterialFitsClientArea 同时验证客户区合同和实际可见像素。
 // 假正文在右缘及底缘放置纯色标记，不读取或执行真实插件包。
-func TestNativeEmbeddedMaterialFitsClientArea(t *testing.T) {
-	if nsgotest.Target() != "windows" {
-		t.Skip("需要 Windows 原生外框与客户区尺寸")
-	}
+func checkEmbeddedMaterial(t *testing.T, disconnected bool) {
+	t.Helper()
 	// 共用同一窗口验证动态切换，避免把多个原生应用的退出/启动叠在同一进程内。
 	h := startDetachHarness(t, nsgotest.Environment(core.Environment{ReduceMotion: true}))
 	session, surface := h.openPlugin(t, materialEdgeBody())
@@ -534,7 +532,6 @@ func TestNativeEmbeddedMaterialFitsClientArea(t *testing.T) {
 			}
 			card, body := panel.Bounds(), panel.Children[1].Bounds()
 			pixels := surface.Capture()
-			surface.Screenshot("material/client-" + tc.name)
 			t.Logf("外框=%+v，客户区=%+v，卡片=%+v，正文=%+v，DPI 比例=%v，截图=%v",
 				frame, client, card, body, ratio, pixels.Bounds().Size())
 			// 截图以客户区为原点；使用窗口自己的 DPI 比例把 pt 换成像素。
@@ -542,22 +539,9 @@ func TestNativeEmbeddedMaterialFitsClientArea(t *testing.T) {
 				math.Abs(float64(pixels.Bounds().Dy())-float64(client.Height)*float64(ratio)) > 1 {
 				t.Fatal("截图与客户区不是相同坐标口径")
 			}
-			for _, marker := range []struct {
-				id    string
-				color color.NRGBA
-			}{
-				{id: "material-right-edge", color: color.NRGBA{G: 0xB0, B: 0x50, A: 0xFF}},
-				{id: "material-bottom-edge", color: color.NRGBA{R: 0xD0, B: 0xD0, A: 0xFF}},
-			} {
-				// Find 只匹配可见节点；越界标记仍需读其已挂载的布局以诊断裁切。
-				bounds := surface.FindMounted("id:" + marker.id).Bounds()
-				count := countMaterialMarkerPixels(pixels, marker.color)
-				minimum := int(float64(bounds.Size.Width*bounds.Size.Height) * float64(ratio*ratio) / 2)
-				t.Logf("%s：布局=%+v，可见纯色像素=%d，至少=%d", marker.id, bounds, count, minimum)
-				if count < max(1, minimum) {
-					t.Errorf("%s 在原生客户区被裁切或未完整绘制", marker.id)
-				}
-			}
+			t.Run("pixels", func(test *testing.T) {
+				checkMaterialMarkers(test, surface, pixels, ratio, "client-"+tc.name, disconnected)
+			})
 			insideX := card.Origin.X >= -1 && card.Origin.X+card.Size.Width <= client.Width+1
 			insideY := card.Origin.Y >= -1 && card.Origin.Y+card.Size.Height <= client.Height+1
 			if !insideX || !insideY || body.Size.Height < pluginBodyHeight-1 {
@@ -571,12 +555,41 @@ func TestNativeEmbeddedMaterialFitsClientArea(t *testing.T) {
 	}
 }
 
-// countMaterialMarkerPixels 仅统计测试标记的原生像素，容许合成后的少量色差。
-func countMaterialMarkerPixels(img image.Image, want color.NRGBA) int {
+func checkMaterialMarkers(test *testing.T, surface *nsgotest.Surface, pixels image.Image, ratio float32,
+	name string, disconnected bool,
+) {
+	test.Helper()
+	if disconnected {
+		test.Skip("Windows 会话已断开，截图可能保留旧帧，需在已连接桌面验收边缘像素")
+	}
+	surface.Screenshot("material/" + name)
+	for _, marker := range []struct {
+		id    string
+		color color.NRGBA
+	}{
+		{id: "material-right-edge", color: color.NRGBA{G: 0xB0, B: 0x50, A: 0xFF}},
+		{id: "material-bottom-edge", color: color.NRGBA{R: 0xD0, B: 0xD0, A: 0xFF}},
+	} {
+		bounds := surface.FindMounted("id:" + marker.id).Bounds()
+		minimum := max(1, int(float64(bounds.Size.Width*bounds.Size.Height)*float64(ratio*ratio)/2))
+		count := countMaterialMarkerPixels(pixels, marker.color, bounds, ratio)
+		if count < minimum {
+			test.Errorf("%s 边缘像素=%d，至少=%d，布局=%+v，DPI 比例=%v", marker.id, count, minimum, bounds, ratio)
+		}
+	}
+}
+
+// 只统计当前布局覆盖的像素，防止窗口放大后旧帧中的同色标记误通过。
+func countMaterialMarkerPixels(img image.Image, want color.NRGBA, bounds core.Bounds, ratio float32) int {
+	scale := func(value core.Points) float64 { return float64(value) * float64(ratio) }
+	region := image.Rect(
+		int(math.Floor(scale(bounds.Origin.X))), int(math.Floor(scale(bounds.Origin.Y))),
+		int(math.Ceil(scale(bounds.Origin.X+bounds.Size.Width))), int(math.Ceil(scale(bounds.Origin.Y+bounds.Size.Height))),
+	).Intersect(img.Bounds())
 	count := 0
-	for y := img.Bounds().Min.Y; y < img.Bounds().Max.Y; y++ {
-		for x := img.Bounds().Min.X; x < img.Bounds().Max.X; x++ {
-			got := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+	for row := region.Min.Y; row < region.Max.Y; row++ {
+		for column := region.Min.X; column < region.Max.X; column++ {
+			got := color.NRGBAModel.Convert(img.At(column, row)).(color.NRGBA)
 			if absPoints(core.Points(got.R), core.Points(want.R)) <= 8 &&
 				absPoints(core.Points(got.G), core.Points(want.G)) <= 8 &&
 				absPoints(core.Points(got.B), core.Points(want.B)) <= 8 {
@@ -585,6 +598,20 @@ func countMaterialMarkerPixels(img image.Image, want color.NRGBA) int {
 		}
 	}
 	return count
+}
+
+func TestMaterialMarkerRejectsStaleFrame(test *testing.T) {
+	pixels := image.NewNRGBA(image.Rect(0, 0, 1200, 800))
+	marker := color.NRGBA{G: 0xB0, B: 0x50, A: 0xFF}
+	bounds := core.Bounds{Origin: core.Point{X: 955, Y: 98}, Size: core.Size{Width: 4, Height: 24}}
+	draw.Draw(pixels, image.Rect(994, 123, 999, 153), image.NewUniform(marker), image.Point{}, draw.Src)
+	if count := countMaterialMarkerPixels(pixels, marker, bounds, 1.25); count != 0 {
+		test.Fatalf("误计入旧尺寸标记的 %d 个像素", count)
+	}
+	draw.Draw(pixels, image.Rect(1194, 123, 1199, 153), image.NewUniform(marker), image.Point{}, draw.Src)
+	if count := countMaterialMarkerPixels(pixels, marker, bounds, 1.25); count != 150 {
+		test.Fatalf("125%% 缩放后的标记像素=%d，期望 150", count)
+	}
 }
 
 // assertMaterialCommands 检查窗口创建时公开的材质与装饰策略请求。

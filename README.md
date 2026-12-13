@@ -451,6 +451,8 @@ nsgo test -target windows -run 'TestNativeLauncher|TestNativePluginRunner|TestNa
 nsgo test -target windows ./internal/settings
 ```
 
+在已连接的 Windows 桌面进入 `internal/app`，运行 `nsgo test -target windows -run '^TestNative(DetachedPluginFitsClientAfterResizeAndMaximize|EmbeddedMaterialFitsClientArea)$'` 验证窗口边缘。NSGo 0.5.0 的截图在会话断开时可能保留旧画面。测试进程所在会话为 `WTSDisconnected` 时，仍检查客户区、DPI、布局及输入保留，仅跳过像素子测试。此时需在桌面重新连接后复测，跳过不计入视觉验收。
+
 官方 CLI 为每个顶层测试启动独立进程。应用面板测试的多个交互阶段共用同一个宿主，避免在同进程重复创建实际应用、让不同窗口线程共享 Windows 绘制设备。文件选择器 hook 用例只在无头模式运行，不替代系统文件选择器实测。`TestNativePluginRunnerRecoversAcrossRealHide` 用真实原生窗口的隐藏与显示验证恢复期内保留同一会话、期限届满后关闭；NSGo 测试时钟需显式推进，不等同于真实系统前台切换、墙钟时长或多显示器验收。
 
 真实 TSX 插件 UI 与诊断预览的原生用例需合并 `integration` 标签运行；TSX 测试执行文件内自制的插件入口，不读取或运行真实用户包：

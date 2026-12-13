@@ -1,7 +1,6 @@
 package app
 
 import (
-	"image/color"
 	"math"
 	"testing"
 	"time"
@@ -60,13 +59,9 @@ func TestEmbeddedPluginFitsSmallWorkArea(t *testing.T) {
 	requireNotClosed(t, session)
 }
 
-// TestNativeDetachedPluginFitsClientAfterResizeAndMaximize 使用边缘像素验证独立窗口
-// 分离、API 调整尺寸及最大化/还原后铺满实际客户区，自动适配不回写独立尺寸。
-// 不把 API 步骤当作鼠标拖动边缘或非客户区最大化按钮的实机验收。
-func TestNativeDetachedPluginFitsClientAfterResizeAndMaximize(t *testing.T) {
-	if nsgotest.Target() != "windows" {
-		t.Skip("需要 Windows 原生尺寸与客户区截图")
-	}
+// 调整尺寸及最大化/还原后核对实际客户区，自动适配不能回写独立尺寸。
+func checkDetachedPluginResize(t *testing.T, disconnected bool) {
+	t.Helper()
 	h := startDetachHarness(t, nsgotest.Environment(core.Environment{ReduceMotion: true}))
 	session, surface := h.openPlugin(t, materialEdgeBody())
 	inst := h.host.current
@@ -107,7 +102,7 @@ func TestNativeDetachedPluginFitsClientAfterResizeAndMaximize(t *testing.T) {
 					desktop.SetWindowFrame(inst.panel.view, frame)
 				})
 				h.app.Settle()
-				requireNativeMaterialEdges(t, h, surface, inst.panel.view, tc.name+"-"+resize.name, resize.size)
+				requireNativeMaterialEdges(t, h, surface, inst.panel.view, tc.name+"-"+resize.name, resize.size, disconnected)
 			}
 			for _, maximized := range []bool{true, false} {
 				h.app.Post(func() { desktop.SetMaximized(inst.panel.view, maximized) })
@@ -121,7 +116,7 @@ func TestNativeDetachedPluginFitsClientAfterResizeAndMaximize(t *testing.T) {
 				if !maximized {
 					phase, wantClient = "restored", core.Size{Width: 960, Height: 640}
 				}
-				requireNativeMaterialEdges(t, h, surface, inst.panel.view, tc.name+"-"+phase, wantClient)
+				requireNativeMaterialEdges(t, h, surface, inst.panel.view, tc.name+"-"+phase, wantClient, disconnected)
 			}
 			if input := surface.Find("id:material-input"); input.ID != inputID || input.Text != "独立缩放保留输入" ||
 				surface.Config().ID != windowID {
@@ -133,7 +128,9 @@ func TestNativeDetachedPluginFitsClientAfterResizeAndMaximize(t *testing.T) {
 }
 
 // requireNativeMaterialEdges 等待同一原生窗口报告稳定，然后核对布局与可见像素。
-func requireNativeMaterialEdges(t *testing.T, h *detachHarness, surface *nsgotest.Surface, view *core.Scope, name string, wantClient core.Size) {
+func requireNativeMaterialEdges(t *testing.T, h *detachHarness, surface *nsgotest.Surface, view *core.Scope,
+	name string, wantClient core.Size, disconnected bool,
+) {
 	t.Helper()
 	var client, lastClient core.Size
 	var frame, lastFrame core.WindowFrame
@@ -168,21 +165,15 @@ func requireNativeMaterialEdges(t *testing.T, h *detachHarness, surface *nsgotes
 		body.Origin.X+body.Size.Width > client.Width+1 || body.Origin.Y+body.Size.Height > client.Height+1 {
 		t.Fatalf("独立内容不在客户区内：frame=%+v client=%+v card=%+v body=%+v", frame, client, card, body)
 	}
-	for _, marker := range []struct {
-		id    string
-		color color.NRGBA
-	}{
-		{id: "material-right-edge", color: color.NRGBA{G: 0xB0, B: 0x50, A: 0xFF}},
-		{id: "material-bottom-edge", color: color.NRGBA{R: 0xD0, B: 0xD0, A: 0xFF}},
-	} {
-		bounds := surface.FindMounted("id:" + marker.id).Bounds()
-		minimum := int(float64(bounds.Size.Width*bounds.Size.Height) * float64(ratio*ratio) / 2)
-		count := countMaterialMarkerPixels(pixels, marker.color)
-		if count < max(1, minimum) {
-			t.Fatalf("%s：%s 边缘像素=%d，至少=%d，布局=%+v，客户区=%+v", name, marker.id, count, minimum, bounds, client)
-		}
+	right := surface.FindMounted("id:material-right-edge").Bounds()
+	bottom := surface.FindMounted("id:material-bottom-edge").Bounds()
+	if absPoints(right.Origin.X+right.Size.Width, client.Width-1) > 1 ||
+		absPoints(bottom.Origin.Y+bottom.Size.Height, client.Height-1) > 1 {
+		t.Fatalf("%s 标记未随客户区移动：右=%+v，底=%+v，客户区=%+v", name, right, bottom, client)
 	}
-	surface.Screenshot("material/detached-client-" + name)
+	t.Run(name+"-pixels", func(test *testing.T) {
+		checkMaterialMarkers(test, surface, pixels, ratio, "detached-client-"+name, disconnected)
+	})
 }
 
 // materialEdgeBody 只创建测试节点，用两侧纯色标记暴露原生客户区裁切。

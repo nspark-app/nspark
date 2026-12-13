@@ -18,6 +18,39 @@ import (
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
 
+// TestNativeDetachedPluginFitsClientAfterResizeAndMaximize 使用窗口 API 验证缩放，
+// 不把 API 步骤当作鼠标拖边或非客户区最大化按钮的实机验收。
+func TestNativeDetachedPluginFitsClientAfterResizeAndMaximize(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生尺寸与客户区截图")
+	}
+	checkDetachedPluginResize(test, disconnectedDesktop())
+}
+
+func TestNativeEmbeddedMaterialFitsClientArea(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生外框与客户区尺寸")
+	}
+	checkEmbeddedMaterial(test, disconnectedDesktop())
+}
+
+// 只有测试进程所在会话明确断开时才跳过像素断言。查询失败仍需验收。
+func disconnectedDesktop() bool {
+	var current, count uint32
+	var sessions *windows.WTS_SESSION_INFO
+	if windows.ProcessIdToSessionId(windows.GetCurrentProcessId(), &current) != nil ||
+		windows.WTSEnumerateSessions(0, 0, 1, &sessions, &count) != nil {
+		return false
+	}
+	defer windows.WTSFreeMemory(uintptr(unsafe.Pointer(sessions)))
+	for _, session := range unsafe.Slice(sessions, count) {
+		if session.SessionID == current {
+			return session.State == windows.WTSDisconnected
+		}
+	}
+	return false
+}
+
 // TestNativeMaterialCardPointerRegion 验证 framed 窗口以原生客户区接收指针，
 // 不再依赖透明卡片的 Painted 命中或客户区外的软件阴影留白。保存并恢复光标，
 // 不向桌面或其它应用发送点击；控件点击另由 NSGo 脚本输入验证。

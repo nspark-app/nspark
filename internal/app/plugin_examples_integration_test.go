@@ -1,0 +1,140 @@
+//go:build integration
+
+package app
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/nsgo-dev/nsgo/nsgotest"
+
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	"github.com/nspark-dev/nspark/internal/plugin/project"
+	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
+)
+
+// CLI 新生成的权限示例先打包并安装到临时 Store，再以正式 Session 运行。
+func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
+	requireWindowsStore(test)
+	if nsgotest.Target() != "" {
+		test.Skip("使用隔离测试时钟运行隐藏恢复权限示例")
+	}
+
+	for _, example := range []struct {
+		name       string
+		permission string
+	}{
+		{name: "file-write", permission: capability.FilesystemWrite},
+		{name: "background", permission: capability.BackgroundRunning},
+	} {
+		test.Run(example.name, func(test *testing.T) {
+			projectDir := filepath.Join(test.TempDir(), "project")
+			manifest, err := project.Create(test.Context(), projectDir, project.CreateOptions{
+				ID: runnerTestID, Name: "开发示例", HostAPIVersion: project.SupportedHostAPIVersion,
+				NSGoVersion: project.SupportedNSGoVersion, Version: "0.1.0", Example: example.name,
+			})
+			if err != nil {
+				test.Fatal(err)
+			}
+			policy := installflow.DefaultPolicy()
+			policy.Host.Capabilities = capability.Supported()
+			archive := filepath.Join(test.TempDir(), "example.nspp")
+			if _, err := project.Pack(test.Context(), projectDir, archive, project.PackOptions{Policy: policy}); err != nil {
+				test.Fatal(err)
+			}
+			root := test.TempDir()
+			store, err := install.OpenStore(test.Context(), root)
+			if err != nil {
+				test.Fatal(err)
+			}
+			test.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					test.Error(err)
+				}
+			})
+			installSession, err := install.PrepareSession(test.Context(), store, archive, policy)
+			if err != nil {
+				test.Fatal(err)
+			}
+			installed, err := installSession.Confirm(test.Context())
+			if err != nil {
+				test.Fatal(err)
+			}
+			if err := installSession.Close(); err != nil {
+				test.Fatal(err)
+			}
+			if len(manifest.Capabilities) != 1 || manifest.Capabilities[0] != example.permission {
+				test.Fatalf("生成清单 capabilities = %v", manifest.Capabilities)
+			}
+			grants := []string{example.permission}
+			session, err := pluginruntime.New(test.Context(), store, installed.Record.Manifest.ID,
+				installed.Record.TransactionID, pluginruntime.Options{
+					ManifestBytes: policy.ManifestBytes, BundleBytes: policy.Limits.FileBytes,
+					GrantedCapabilities: grants, Storage: store,
+				})
+			if err != nil {
+				test.Fatal(err)
+			}
+			test.Cleanup(session.Close)
+
+			harness := startRunnerHarness(test, time.Minute, nil)
+			harness.sessions <- session
+			harness.open(test)
+			if example.name == "file-write" {
+				verifyGeneratedFileWrite(test, harness)
+				return
+			}
+			verifyGeneratedBackgroundTimer(test, harness)
+		})
+	}
+}
+
+func verifyGeneratedFileWrite(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	outputDir := test.TempDir()
+	harness.surface.Type("id:example-directory", outputDir)
+	harness.surface.Press("id:example-action")
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return strings.Contains(harness.surface.Find("id:example-status").Text, "已写入 nspark-example-")
+	})
+	fields := strings.Fields(harness.surface.Find("id:example-status").Text)
+	if len(fields) != 4 {
+		test.Fatalf("文件写入示例状态 = %q", harness.surface.Find("id:example-status").Text)
+	}
+	filename := strings.TrimSuffix(fields[1], "，共")
+	if !strings.HasSuffix(filename, ".txt") {
+		test.Fatalf("文件写入示例状态 = %q", harness.surface.Find("id:example-status").Text)
+	}
+	data, err := os.ReadFile(filepath.Join(outputDir, filename))
+	if err != nil || string(data) != "NSpark 写入示例\n" {
+		test.Fatalf("生成的测试文件 = %q, %v", data, err)
+	}
+}
+
+func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	harness.surface.Press("id:example-action")
+	harness.app.Advance(1100 * time.Millisecond)
+	beforeHide := harness.surface.Find("id:example-status").Text
+	if !strings.HasPrefix(beforeHide, "计时次数 ") || beforeHide == "计时次数 0" {
+		test.Fatalf("计时器启动后未变化：%q", beforeHide)
+	}
+	previous := beforeHide
+	harness.setVisible(test, false)
+	harness.app.Advance(2100 * time.Millisecond)
+	duringHide := harness.surface.Find("id:example-status").Text
+	if duringHide == previous {
+		test.Fatalf("已授权的后台计时未在隐藏期继续：%q", duringHide)
+	}
+	harness.setVisible(test, true)
+	harness.surface.Press("id:example-action")
+	harness.app.Advance(2 * time.Second)
+	if got := harness.surface.Find("id:example-status").Text; got != duringHide {
+		test.Fatalf("停止按钮后计时仍在运行：%q → %q", duringHide, got)
+	}
+}

@@ -235,11 +235,11 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspp
 - 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件及大小写冲突会被拒绝。已有普通输出会被同目录 rename 替换；替换失败时旧包保持不变。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
 - 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用。
 
-这是本地项目创建、热预览、类型提示、编译、资源检查、包校验、安装演练、日志查看和目录校验工具；插件模板已包含发布 CI 工作流，先运行 `test-install` 再发布 `.nspp` Release 资产。图形宿主已接入安装确认、能力授权、内容匹配和内嵌运行。专用 `run` 命令与完整公开 SDK 尚未实现；TSX 编译通过不等于原生插件 UI 运行通过。
+这是本地项目创建、运行/热重载、类型提示、编译、资源检查、包校验、安装演练、日志查看和目录校验工具；模板包含发布 CI 工作流，先运行 `test-install` 再发布 `.nspp` Release 资产。图形宿主已接入安装确认、能力授权、内容匹配和正式内嵌运行。完整公开 SDK 尚未定稿；`nspark-dev run` 是带有受限 Host 的本地开发窗口，不替代正式宿主运行、授权或安装验收。TSX 编译通过不等于原生插件 UI 运行通过。
 
 ### 插件内置图标
 
-插件运行时和 `nspark-dev preview` 共用 `internal/plugin/tsxicons` 注册表，内置 `github.com/ayangweb/nsgo-iconify/icons/lucide v0.1.0` 的完整 Lucide 图标集。TSX 组件接收 `icon` 属性时可直接使用 Iconify 的 kebab-case 名称：
+插件运行时和 `nspark-dev run` / `preview` 共用 `internal/plugin/tsxicons` 注册表，内置 `github.com/ayangweb/nsgo-iconify/icons/lucide v0.1.0` 的完整 Lucide 图标集。TSX 组件接收 `icon` 属性时可直接使用 Iconify 的 kebab-case 名称：
 
 ```tsx
 <Button text="首页" icon="house" />
@@ -250,7 +250,7 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspp
 
 ### 编辑器类型提示
 
-插件项目包含 `tsconfig.json`，`nspark-dev create` 和 `nspark-dev preview` 会生成 `.nsgo/types` 下的 NSGo / `nsgo/ui` 类型声明，也可手动刷新：
+插件项目包含 `tsconfig.json`，`nspark-dev create`、`run` 和 `preview` 会生成 `.nsgo/types` 下的 NSGo / `nsgo/ui` 类型声明，也可手动刷新：
 
 ```powershell
 go run ./cmd/nspark-dev types .\minimal

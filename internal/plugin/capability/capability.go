@@ -24,6 +24,8 @@ const (
 	ProcessLaunch = "process.launch"
 	// ProcessQuery 允许插件通过固定进程登记项发起有界辅助程序调用并读取退出结果。
 	ProcessQuery = "process.query"
+	// BackgroundRunning 允许内嵌页面在隐藏恢复期继续调度，不延长会话寿命。
+	BackgroundRunning = "backgroundRunning"
 )
 
 // Supported 返回当前宿主实现并可在安装时接受声明的能力集合。
@@ -31,7 +33,10 @@ const (
 // 它不表示用户已授权：安装预览仍需展示声明并要求确认，运行时只在能力被
 // 声明且对应模块启用时放行。
 func Supported() []string {
-	return []string{Storage, Network, OpenURL, FilesystemRead, FilesystemWrite, WindowCreateManage, ProcessLaunch, ProcessQuery}
+	return []string{
+		Storage, Network, OpenURL, FilesystemRead, FilesystemWrite,
+		WindowCreateManage, ProcessLaunch, ProcessQuery, BackgroundRunning,
+	}
 }
 
 // NeedsConfirmation 标识能直接访问用户文件或运行原生程序的 Host 能力。

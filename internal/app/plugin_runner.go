@@ -515,6 +515,10 @@ func (r *pluginRunner) opened(generation uint64, session pluginSession, err erro
 		}
 		r.pendingEntry = nil
 	}
+	// 异步读取期间面板可能已隐藏，正文首次渲染即采用当前调度状态。
+	if r.recoverStop != nil {
+		setEmbeddedHidden(session, true)
+	}
 	node, mountErr := session.Mount(r.searchOwner)
 	if mountErr != nil {
 		session.Close()
@@ -666,6 +670,7 @@ func (r *pluginRunner) hidden() {
 	if r.recoverStop != nil {
 		return
 	}
+	setEmbeddedHidden(r.session, true)
 	r.recoverStop = r.cx.AfterFunc(recovery, func() {
 		r.recoverStop = nil
 		if r.detachedNow() || r.mode.GetUntracked() != panelModePlugin || r.lastVisible {
@@ -675,11 +680,19 @@ func (r *pluginRunner) hidden() {
 	})
 }
 
+// 一次性任务与动态搜索共用 pluginSession 接口，只有内嵌正文参与恢复期调度。
+func setEmbeddedHidden(session pluginSession, hidden bool) {
+	if embedded, ok := session.(interface{ SetEmbeddedHidden(bool) }); ok {
+		embedded.SetEmbeddedHidden(hidden)
+	}
+}
+
 // stopRecovery 取消尚未到期的恢复期限；没有期限时不做任何事。
 func (r *pluginRunner) stopRecovery() {
 	if r.recoverStop != nil {
 		r.recoverStop()
 		r.recoverStop = nil
+		setEmbeddedHidden(r.session, false)
 	}
 }
 

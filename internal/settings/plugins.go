@@ -1409,6 +1409,9 @@ func pluginCapabilityNotice(declared []string) string {
 	if slices.Contains(declared, capability.ProcessLaunch) || slices.Contains(declared, capability.ProcessQuery) {
 		notes = append(notes, "随包辅助程序以当前用户权限运行。撤销插件授权无法收回辅助程序已取得的系统权限。")
 	}
+	if slices.Contains(declared, capability.BackgroundRunning) {
+		notes = append(notes, "内嵌页面隐藏后可继续运行定时任务，恢复期结束时仍会关闭。")
+	}
 	return strings.Join(notes, "\n")
 }
 
@@ -1432,6 +1435,8 @@ func pluginCapabilityLabel(name string) string {
 		return "启动辅助程序"
 	case capability.ProcessQuery:
 		return "查询辅助程序（含主搜索联想）"
+	case capability.BackgroundRunning:
+		return "隐藏期间后台运行"
 	default:
 		return name
 	}

@@ -106,6 +106,7 @@ func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
 		{name: "未声明", want: "未声明能力"},
 		{name: "空字符串忽略", capabilities: []string{"", "  "}, want: "未声明能力"},
 		{name: "单个能力", capabilities: []string{"clipboard.read"}, want: "clipboard.read"},
+		{name: "后台运行", capabilities: []string{capability.BackgroundRunning}, want: "隐藏期间后台运行"},
 		{name: "多个能力", capabilities: []string{"clipboard.read", "file.write"}, want: "clipboard.read、file.write"},
 		{name: "已知能力使用中文名称", capabilities: []string{
 			capability.Storage, capability.Network, capability.OpenURL,

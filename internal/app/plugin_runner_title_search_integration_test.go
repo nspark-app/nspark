@@ -14,12 +14,121 @@ import (
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 	pluginruntime "github.com/nspark-dev/nspark/internal/plugin/runtime"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
+
+// 模拟真实面板可见性，运行从安装目录读取的 TSX，并用同一图时钟核对恢复期限。
+func TestPluginRunnerEmbeddedTimers(t *testing.T) {
+	requireWindowsStore(t)
+	if nsgotest.Target() != "" {
+		t.Skip("使用合成可见性和手动时钟")
+	}
+	code, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(`
+import { mount, signal, Text, View } from "nsgo";
+const ticks = signal(0), result = signal("waiting"), frames = signal(0);
+const interval = setInterval((step) => ticks.set(ticks() + step), 1000, 1);
+setTimeout((value) => result.set(value), 1500, "done");
+const canceled = setTimeout(() => result.set("canceled"), 1600);
+function frame() { frames.set(frames() + 1); requestAnimationFrame(frame); }
+requestAnimationFrame(frame);
+mount(() => <View>
+  <Text testID="ticks">{String(ticks())}</Text>
+  <Text testID="frames">{String(frames())}</Text>
+  <Text testID="result">{result}</Text>
+  <Text testID="clear" onPress={() => { clearInterval(interval); clearTimeout(canceled); }}>取消</Text>
+</View>);`)}}, "main.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		name              string
+		declared, granted bool
+		hideBeforeMount   bool
+	}{
+		{name: "未声明", granted: true},
+		{name: "已撤销", declared: true},
+		{name: "加载时隐藏", hideBeforeMount: true},
+		{name: "已授权", declared: true, granted: true},
+	} {
+		t.Run(scenario.name, func(test *testing.T) {
+			root := test.TempDir()
+			record := pluginSearchRecord(test, runnerTestID, true)
+			if scenario.declared {
+				record.Manifest.Capabilities = []string{capability.BackgroundRunning}
+			}
+			writeUIPluginInstallation(test, root, record, code)
+			store, err := install.OpenStore(test.Context(), root)
+			if err != nil {
+				test.Fatal(err)
+			}
+			test.Cleanup(func() {
+				if err := store.Close(); err != nil {
+					test.Error(err)
+				}
+			})
+			granted := []string{}
+			if scenario.granted {
+				granted = append(granted, capability.BackgroundRunning)
+			}
+			session, err := pluginruntime.New(test.Context(), store, runnerTestID, record.TransactionID,
+				pluginruntime.Options{ManifestBytes: 64 << 10, BundleBytes: 4 << 20, GrantedCapabilities: granted})
+			if err != nil {
+				test.Fatal(err)
+			}
+			test.Cleanup(session.Close)
+			const recovery = 20 * time.Second
+			harness := startRunnerHarness(test, recovery, nil)
+			harness.open(test)
+			if scenario.hideBeforeMount {
+				harness.setVisible(test, false)
+			}
+			harness.sessions <- session
+			harness.surface.WaitFor("id:ticks", 3*time.Second)
+			read := func(id string) string { return harness.surface.Find("id:" + id).Text }
+			if !scenario.hideBeforeMount {
+				harness.app.Advance(400 * time.Millisecond)
+				harness.setVisible(test, false)
+			}
+			frames := read("frames")
+			harness.app.Advance(3 * time.Second)
+			if scenario.declared && scenario.granted {
+				if read("ticks") == "0" || read("result") != "canceled" {
+					test.Fatalf("授权后未继续调度，计数 %s，结果 %s", read("ticks"), read("result"))
+				}
+			} else {
+				if read("ticks") != "0" || read("result") != "waiting" || read("frames") != frames {
+					test.Fatalf("隐藏时发生调度，计数 %s，结果 %s，帧 %s → %s", read("ticks"), read("result"), frames, read("frames"))
+				}
+				harness.setVisible(test, true)
+				if scenario.hideBeforeMount {
+					harness.app.Advance(400 * time.Millisecond)
+				}
+				harness.app.Advance(350 * time.Millisecond)
+				if read("ticks") != "0" || read("frames") == frames {
+					test.Fatal("恢复时补跑了定时器或动画帧未恢复")
+				}
+				harness.app.Advance(450 * time.Millisecond)
+				if read("ticks") != "1" || read("result") != "waiting" {
+					test.Fatal("恢复后未按剩余延迟运行")
+				}
+				harness.surface.Press("id:clear")
+				harness.app.Advance(2 * time.Second)
+				if read("ticks") != "1" || read("result") != "done" {
+					test.Fatal("恢复后定时器原句柄或回调参数丢失")
+				}
+				harness.setVisible(test, false)
+			}
+			harness.app.Advance(recovery + time.Second)
+			harness.surface.WaitFor("id:launcher-query", time.Second)
+			harness.app.WaitUntil(time.Second, func() bool { return session.State().Phase == pluginruntime.PhaseClosed })
+		})
+	}
+}
 
 // 自制原生 TSX 同时提供正文输入和标题栏搜索，避免用假会话证明桥接可用。
 const titleSearchPluginFixture = `import { mount, signal, Text, View, host } from "nsgo";

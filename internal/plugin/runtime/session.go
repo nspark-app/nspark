@@ -1,8 +1,8 @@
 // Package runtime 为已安装的 .nspp bundle 提供宿主内部的原生 TSX 会话。
 //
 // 只接收已启用、固定事务的版本；支持清单声明并经用户授予的 plugin.storage、
-// network、system.openURL、filesystem.read、filesystem.write 和
-// window.create/manage，其余能力仍拒绝。
+// network、system.openURL、filesystem.read、filesystem.write、window.create/manage、
+// process.launch、process.query 和 backgroundRunning，其余能力仍拒绝。
 // 标题栏搜索 UI 桥按需绑定，不允许继承宿主的其它 Host 方法。
 // 不提供启用或敏感授权。进程内运行与受限 capability 不是 OS 沙箱：NSGo 0.5.0 仍向
 // 沙箱包暴露 WebView（宿主与下载受限，但仍允许 data:/blob:/about: 页面）、
@@ -185,6 +185,8 @@ type Session struct {
 	owner       *core.Scope
 	view        *tsx.ViewRuntime
 	titleSearch *titleSearchBridge
+	// embeddedHidden 在首次渲染前也可能为真，例如安装目录读取期间面板已隐藏。
+	embeddedHidden bool
 	// dynamicSearch 只用于 mainPush 隐藏会话；与 titleSearch 互斥。
 	dynamicSearch *dynamicSearchBridge
 	// entry 持有当前入口信息，并在单例重入时向插件发送更新事件。
@@ -578,6 +580,7 @@ func (s *Session) render(cx *core.Scope) core.Node {
 		return nil
 	}
 	source, life, windows := s.source, s.life, s.windows
+	manageTimers, hidden := s.managesEmbeddedTimers(), s.embeddedHidden
 	s.source = ""
 	s.mu.Unlock()
 
@@ -588,6 +591,9 @@ func (s *Session) render(cx *core.Scope) core.Node {
 		}
 	}
 	sandbox := s.sandbox()
+	if manageTimers {
+		source = withEmbeddedTimers(source, hidden, sandbox.Limits.Timers)
+	}
 	if windows != nil {
 		windows.attach(sandbox.Host, cx, desktop.CurrentWindow(cx))
 	}

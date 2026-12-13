@@ -191,7 +191,8 @@ func TestSyncWritesEntryDTO(t *testing.T) {
 	}
 	for _, want := range []string{
 		`"plugin.entry"`, `"plugin.entry.complete"`, `"plugin.entry.update"`, "version: 1", "PluginEntryInfo",
-		"PluginEntryCompleteReply", "PluginEntryUpdate", "EntryDynamicSelection", "mode=none",
+		"PluginEntryCompleteReply", "PluginEntryUpdate", "dynamic?: EntryDynamicSelection", "mode=none",
+		`import type { EntryDynamicSelection } from "./dynamic-search";`,
 		"加载期间重复重入只发送最新载荷",
 	} {
 		if !strings.Contains(string(data), want) {

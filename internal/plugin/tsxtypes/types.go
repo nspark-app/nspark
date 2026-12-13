@@ -109,6 +109,8 @@ export interface EntryDynamicSelection {
 
 // EntryDeclarations 描述插件入口查询、单例重入和无界面任务完成的 raw Host 协议。
 const EntryDeclarations = `// NSpark 插件入口 v1，仅类型声明；调用与监听仍使用 nsgo 的 host。
+import type { EntryDynamicSelection } from "./dynamic-search";
+
 export type EntryMethod = "plugin.entry" | "plugin.entry.complete";
 export type EntryUpdateEventName = "plugin.entry.update";
 /** 仅 mode=none 的一次性入口可调用；必须在任务完成后最后调用。 */

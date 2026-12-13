@@ -59,9 +59,11 @@ type syncTargetHost struct {
 	githubCancel     context.CancelFunc
 	githubGeneration uint64
 	state            *core.Signal[settingsview.SyncTargetState]
+	customDataState  *core.Signal[*settingsview.CustomDataState]
 	workers          sync.WaitGroup
 	profile          *syncprofile.Profile
 	customDataStore  *syncdata.Store
+	customDataRepo   *syncdata.Repository
 	recoveryJob      *syncPreviewJob
 	installer        *installflow.Installer
 	previewJob       *syncPreviewJob
@@ -78,8 +80,9 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 	}
 	host := &syncTargetHost{
 		owner: owner, ctx: ctx, cancel: cancel, dataDir: owner.DataDir(), credentials: credentials,
-		state:       core.NewSignal(owner, settingsview.SyncTargetState{}),
-		githubState: core.NewSignal(owner, &settingsview.GitHubAccountState{}),
+		state:           core.NewSignal(owner, settingsview.SyncTargetState{}),
+		customDataState: core.NewSignal(owner, &settingsview.CustomDataState{}),
+		githubState:     core.NewSignal(owner, &settingsview.GitHubAccountState{}),
 	}
 	owner.Cleanup(host.Close)
 	host.run(ctx, host.load, nil)
@@ -98,6 +101,163 @@ func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 		Preview: host.preview, SetPreviewChoice: host.setPreviewChoice,
 		CommitPreview: host.commitPreview, InspectRecovery: host.inspectRecovery,
 		ApplyRecovery: host.applyRecovery, CancelPreview: host.cancelPreview,
+	}
+}
+
+func (host *syncTargetHost) customDataOptions() settingsview.CustomDataOptions {
+	return settingsview.CustomDataOptions{
+		State: host.customDataSnapshot,
+		Load: func(ctx context.Context, done func(error)) {
+			host.runCustomData(ctx, func(context.Context, *syncdata.Repository) error { return nil }, done)
+		},
+		CreateCommand: func(ctx context.Context, revision string, command syncdata.Command, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.CreateCommand(operation, revision, command)
+				return err
+			}, done)
+		},
+		UpdateCommand: func(ctx context.Context, revision string, command syncdata.Command, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.UpdateCommand(operation, revision, command)
+				return err
+			}, done)
+		},
+		DeleteCommand: func(ctx context.Context, revision, id string, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.DeleteCommand(operation, revision, id)
+				return err
+			}, done)
+		},
+		CreateAlias: func(ctx context.Context, revision string, alias syncdata.Alias, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.CreateAlias(operation, revision, alias)
+				return err
+			}, done)
+		},
+		UpdateAlias: func(ctx context.Context, revision string, alias syncdata.Alias, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.UpdateAlias(operation, revision, alias)
+				return err
+			}, done)
+		},
+		DeleteAlias: func(ctx context.Context, revision, id string, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.DeleteAlias(operation, revision, id)
+				return err
+			}, done)
+		},
+		CreateSecret: func(ctx context.Context, revision string, secret syncdata.Secret, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.CreateSecret(operation, revision, secret)
+				return err
+			}, done)
+		},
+		UpdateSecret: func(ctx context.Context, revision string, secret syncdata.Secret, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.UpdateSecret(operation, revision, secret)
+				return err
+			}, done)
+		},
+		DeleteSecret: func(ctx context.Context, revision, id string, done func(error)) {
+			host.runCustomData(ctx, func(operation context.Context, repository *syncdata.Repository) error {
+				_, err := repository.DeleteSecret(operation, revision, id)
+				return err
+			}, done)
+		},
+	}
+}
+
+func (host *syncTargetHost) customDataSnapshot() settingsview.CustomDataState {
+	if host == nil || host.customDataState == nil {
+		return settingsview.CustomDataState{}
+	}
+	state := host.customDataState.Get()
+	if state == nil {
+		return settingsview.CustomDataState{}
+	}
+	return state.Clone()
+}
+
+func (host *syncTargetHost) runCustomData(
+	ctx context.Context,
+	work func(context.Context, *syncdata.Repository) error,
+	done func(error),
+) {
+	if done == nil || host == nil || host.closed {
+		return
+	}
+	if ctx == nil {
+		done(syncdata.ErrInvalidContext)
+		return
+	}
+	if err := ctx.Err(); err != nil {
+		done(err)
+		return
+	}
+	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	host.busy = true
+	targetState := host.state.GetUntracked()
+	targetState.Busy = true
+	host.state.Set(targetState)
+	customState := host.customDataSnapshot()
+	customState.Busy, customState.Problem = true, ""
+	host.customDataState.Set(&customState)
+	operation, cancel := context.WithCancel(ctx)
+	stop := context.AfterFunc(host.ctx, cancel)
+	host.workers.Go(func() {
+		defer cancel()
+		defer stop()
+		err := host.ensureCustomDataStore(operation)
+		if err == nil {
+			err = work(operation, host.customDataRepo)
+		}
+		var view syncdata.View
+		if host.customDataRepo != nil {
+			var viewErr error
+			view, viewErr = host.customDataRepo.View()
+			if err == nil {
+				err = viewErr
+			}
+		}
+		host.owner.Post(func() {
+			if host.closed {
+				return
+			}
+			host.busy = false
+			targetState := host.state.GetUntracked()
+			targetState.Busy = false
+			host.state.Set(targetState)
+			current := host.customDataSnapshot()
+			current.Busy = false
+			if host.customDataRepo != nil && (view.Revision != "" || err == nil) {
+				current.Ready, current.View = true, view
+			}
+			current.Problem = customDataProblem(err)
+			host.customDataState.Set(&current)
+			done(err)
+		})
+	})
+}
+
+func customDataProblem(err error) string {
+	switch {
+	case err == nil:
+		return ""
+	case errors.Is(err, context.Canceled):
+		return "操作已取消；本机数据未确认修改"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "操作超时；请刷新并核对本机数据"
+	case errors.Is(err, syncdata.ErrStoreConflict), errors.Is(err, syncdata.ErrRecordNotFound):
+		return "数据已变化或记录不存在，请刷新后重试"
+	case errors.Is(err, syncdata.ErrDuplicateID):
+		return "记录 ID 已存在，请刷新后重试"
+	case errors.Is(err, syncdata.ErrInvalidData), errors.Is(err, syncdata.ErrInvalidSecret):
+		return "输入不符合数据格式或长度要求"
+	default:
+		return "本机数据不可用；未确认本次操作结果，请重新打开或刷新"
 	}
 }
 
@@ -347,15 +507,21 @@ func (host *syncTargetHost) ensureCustomDataStore(ctx context.Context) error {
 	if host.customDataStore != nil {
 		return nil
 	}
-	if host.profile == nil {
-		return syncprofile.ErrNotConfigured
+	directory, err := syncprofile.EnsureDirectory(ctx, host.dataDir, "sync")
+	if err != nil {
+		return err
 	}
 	keyID := customDataCredentialID()
 	key, err := host.credentials.Get(keyID)
 	if errors.Is(err, synccredential.ErrNotFound) {
-		legacyKey, legacyErr := host.credentials.Get(legacyCustomDataCredentialID(host.profile.ID()))
+		var legacyKey []byte
+		legacyErr := synccredential.ErrNotFound
+		if host.profile != nil {
+			legacyKey, legacyErr = host.credentials.Get(legacyCustomDataCredentialID(host.profile.ID()))
+		}
 		if legacyErr == nil {
-			key, err = legacyKey, nil
+			key, err = bytes.Clone(legacyKey), nil
+			clear(legacyKey)
 		} else if !errors.Is(legacyErr, synccredential.ErrNotFound) {
 			err = legacyErr
 		} else {
@@ -384,12 +550,13 @@ func (host *syncTargetHost) ensureCustomDataStore(ctx context.Context) error {
 		clear(key)
 		return syncprofile.ErrCredential
 	}
-	store, err := syncdata.OpenStore(ctx, filepath.Join(host.dataDir, "sync"), key)
+	store, err := syncdata.OpenStore(ctx, directory, key)
 	clear(key)
 	if err != nil {
 		return err
 	}
 	host.customDataStore = store
+	host.customDataRepo = syncdata.NewRepository(store)
 	return nil
 }
 

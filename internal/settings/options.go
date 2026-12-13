@@ -9,6 +9,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
+	"github.com/nspark-dev/nspark/internal/syncdata"
 	"github.com/nspark-dev/nspark/internal/syncprofile"
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
@@ -213,6 +214,36 @@ type SyncTargetOptions struct {
 	CancelPreview func()
 }
 
+// CustomDataState 是自定义数据页的脱敏本机快照。
+type CustomDataState struct {
+	Ready   bool
+	Busy    bool
+	Problem string
+	View    syncdata.View
+}
+
+// Clone 返回与宿主状态不共享可变切片的副本。
+func (state CustomDataState) Clone() CustomDataState {
+	state.View = state.View.Clone()
+	return state
+}
+
+// CustomDataOptions 将自定义数据管理动作交给应用级 Store 所有者。
+// State 只暴露秘密元数据，Secret 值只通过明确的 Create/Update 操作传入。
+type CustomDataOptions struct {
+	State         func() CustomDataState
+	Load          func(context.Context, func(error))
+	CreateCommand func(context.Context, string, syncdata.Command, func(error))
+	UpdateCommand func(context.Context, string, syncdata.Command, func(error))
+	DeleteCommand func(context.Context, string, string, func(error))
+	CreateAlias   func(context.Context, string, syncdata.Alias, func(error))
+	UpdateAlias   func(context.Context, string, syncdata.Alias, func(error))
+	DeleteAlias   func(context.Context, string, string, func(error))
+	CreateSecret  func(context.Context, string, syncdata.Secret, func(error))
+	UpdateSecret  func(context.Context, string, syncdata.Secret, func(error))
+	DeleteSecret  func(context.Context, string, string, func(error))
+}
+
 // InstallViewOptions 只传递安装展示快照和用户动作，不向窗口交付资源所有权。
 // Import 使用内容首次创建的稳定 Scope，不能绑定到主题重绘的短命 Scope。
 type InstallViewOptions struct {
@@ -308,6 +339,7 @@ type Options struct {
 	PluginUpdates  PluginUpdateOptions
 	Telemetry      TelemetryOptions
 	SyncTarget     SyncTargetOptions
+	CustomData     CustomDataOptions
 	Plugins        InstallViewOptions
 	Market         MarketViewOptions
 	About          AboutOptions

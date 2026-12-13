@@ -188,6 +188,16 @@ func waitSyncTargetIdle(app *nsgotest.App, host *syncTargetHost) {
 	app.WaitUntil(5*time.Second, func() bool { return !syncHostState(app, host).Busy })
 }
 
+func waitCustomDataIdle(app *nsgotest.App, host *syncTargetHost) settingsview.CustomDataState {
+	var state settingsview.CustomDataState
+	app.WaitUntil(5*time.Second, func() bool {
+		app.Post(func() { state = host.customDataSnapshot() })
+		app.Settle()
+		return !state.Busy
+	})
+	return state
+}
+
 func fixtureSyncTarget() syncprofile.Target {
 	return syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/nspark.enc", Username: "test-user"}
 }
@@ -625,6 +635,58 @@ func TestSyncTargetCustomDataStoreUsesIndependentCredential(test *testing.T) {
 	if !bytes.Equal(vault.values[customID], legacyKey) || len(vault.values[customID]) != 32 {
 		test.Fatal("custom data key was not stored under an independent credential")
 	}
+}
+
+func TestCustomDataManagementWorksWithoutSyncProfile(test *testing.T) {
+	t := test
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	options := host.customDataOptions()
+	loaded := make(chan error, 1)
+	app.Post(func() { options.Load(test.Context(), func(err error) { loaded <- err }) })
+	waitCustomDataIdle(app, host)
+	if err := <-loaded; err != nil {
+		t.Fatalf("Load() without sync profile = %v", err)
+	}
+	if host.profile != nil {
+		t.Fatal("opening custom data unexpectedly created a sync profile")
+	}
+	state := waitCustomDataIdle(app, host)
+	if !state.Ready || state.View.Revision != "" {
+		t.Fatalf("initial custom data state = %+v", state)
+	}
+
+	command := syncdata.Command{ID: "open-terminal", Name: "打开终端", Trigger: "term", Action: "wt.exe", Enabled: true}
+	created := make(chan error, 1)
+	app.Post(func() {
+		options.CreateCommand(test.Context(), state.View.Revision, command, func(err error) { created <- err })
+	})
+	waitCustomDataIdle(app, host)
+	if err := <-created; err != nil {
+		t.Fatalf("CreateCommand() = %v", err)
+	}
+
+	secret := syncdata.Secret{ID: "api-token", Kind: "token", Value: "local-secret-value"}
+	createdSecret := make(chan error, 1)
+	current := waitCustomDataIdle(app, host)
+	app.Post(func() {
+		options.CreateSecret(test.Context(), current.View.Revision, secret, func(err error) { createdSecret <- err })
+	})
+	waitCustomDataIdle(app, host)
+	if err := <-createdSecret; err != nil {
+		t.Fatalf("CreateSecret() = %v", err)
+	}
+
+	state = waitCustomDataIdle(app, host)
+	if !state.Ready || len(state.View.Commands) != 1 || len(state.View.Secrets) != 1 {
+		t.Fatalf("custom data state = %+v", state)
+	}
+	if strings.Contains(strings.Join([]string{state.View.Secrets[0].ID, state.View.Secrets[0].Kind}, " "), secret.Value) {
+		t.Fatal("custom data state exposed secret value")
+	}
+	app.Post(host.Close)
+	app.Settle()
 }
 
 func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {

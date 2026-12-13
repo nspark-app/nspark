@@ -1018,8 +1018,26 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 			test.Error("远端插件意图丢失或被误记为本机安装")
 		}
 	})
-	app.Post(host.cancelPreview)
 	app.Settle()
+	// 应用仍在运行时文件发生变化，提交必须在创建待恢复日志和上传之前停止。
+	if err := os.WriteFile(filepath.Join(host.dataDir, "sync", "data.json"), []byte("invalid"), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	if err := perform(func(done func(error)) { host.commitPreview(ctx, passphrase, nil, done) }); !errors.Is(err, syncdata.ErrStoreUncertain) {
+		test.Fatalf("本机文件变化后提交返回 %v", err)
+	}
+	if state := syncHostState(app, host); state.PreviewReady || state.RecoveryRequired || state.Busy || state.Problem == "" {
+		test.Fatal("上传前失败未清除预览或误报需要恢复")
+	}
+	if pending, err := host.profile.HasPendingRecovery(ctx); pending || err != nil {
+		test.Fatalf("上传前失败不应写入待恢复日志: %v", err)
+	}
+	if state := waitCustomDataIdle(app, host); state.Ready || len(state.View.Aliases) != 0 {
+		test.Fatal("文件失效后仍发布旧的自定义数据")
+	}
+	if err := perform(preview); !errors.Is(err, syncdata.ErrStoreUncertain) {
+		test.Fatalf("失效缓存仍可生成预览: %v", err)
+	}
 
 	// 保留已认证的检查点，换用空目录模拟本机数据文件丢失。
 	key, err := syncdata.NewKey()

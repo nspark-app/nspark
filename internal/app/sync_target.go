@@ -721,6 +721,13 @@ func (host *syncTargetHost) previewReadRemote(job *syncPreviewJob) {
 		err = host.ensureCustomDataStore(ctx)
 	}
 	if err == nil {
+		var local syncdata.StoreState
+		local, err = host.customDataStore.VerifiedSnapshot(ctx)
+		if err == nil {
+			job.customRevision, job.customData = local.Revision, local.Records
+		}
+	}
+	if err == nil {
 		var connection *syncprofile.Connection
 		connection, err = host.profile.Connect(ctx, syncprofile.ConnectOptions{
 			Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
@@ -771,20 +778,12 @@ func (host *syncTargetHost) capturePreview(job *syncPreviewJob) {
 	if err == nil {
 		var preferences syncmerge.Snapshot
 		preferences, err = settingsview.CaptureSyncPreferencesWithGuard(host.owner, guard)
-		var customState syncdata.StoreState
-		if err == nil && host.customDataStore == nil {
-			err = syncdata.ErrStore
-		}
-		if err == nil {
-			customState, err = host.customDataStore.Snapshot()
-		}
-		if err == nil && job.checkpoint != nil && job.checkpoint.DataRevision() != "" && customState.Revision == "" {
+		if err == nil && job.checkpoint.DataRevision() != "" && job.customRevision == "" {
 			err = syncdata.ErrDataUnavailable
 		}
 		if err == nil {
 			job.mu.Lock()
 			job.preferences, job.records, job.guard, job.lease = preferences, lease.Records(), guard, lease
-			job.customRevision, job.customData = customState.Revision, customState.Records
 			job.mu.Unlock()
 		}
 	}
@@ -1004,6 +1003,14 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 		committed := syncCommitResult{}
 		if err == nil {
 			committed, err = job.prepareCommit(codec, host.profile.ID(), resolved)
+		}
+		if err == nil {
+			var local syncdata.StoreState
+			local, err = host.customDataStore.VerifiedSnapshot(operation)
+			if err == nil && local.Revision != job.customRevision {
+				err = syncdata.ErrStoreConflict
+			}
+			clearSyncData(&local.Records)
 		}
 		if err == nil {
 			committed.result, err = plan.Commit(operation, value, previewChoices)
@@ -1524,8 +1531,9 @@ func (host *syncTargetHost) applyCommitted(job *syncPreviewJob, committed syncCo
 						checkpointErr = syncdata.ErrStore
 					} else {
 						var dataState syncdata.StoreState
-						dataState, checkpointErr = host.customDataStore.Snapshot()
+						dataState, checkpointErr = host.customDataStore.VerifiedSnapshot(operation)
 						dataRevision = dataState.Revision
+						clearSyncData(&dataState.Records)
 					}
 					if checkpointErr == nil {
 						var localCheckpoint *syncinventory.Checkpoint
@@ -1668,6 +1676,9 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 		host.releasePreviewResources(job)
 		host.previewJob = nil
 		host.busy = false
+		if errors.Is(err, syncdata.ErrStoreUncertain) {
+			host.publishCustomData(err)
+		}
 		current := host.state.GetUntracked()
 		current.Busy, current.PreviewBusy, current.PreviewReady = false, false, false
 		current.PreviewConflicts, current.PreviewGeneration = nil, ""

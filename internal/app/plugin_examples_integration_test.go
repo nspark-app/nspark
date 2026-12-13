@@ -5,6 +5,7 @@ package app
 import (
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -29,6 +30,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		name       string
 		permission string
 	}{
+		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
 	} {
@@ -85,13 +87,31 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			harness := startRunnerHarness(test, time.Minute, nil)
 			harness.sessions <- session
 			harness.open(test)
-			if example.name == "file-write" {
+			switch example.name {
+			case "file-read":
+				verifyGeneratedFileRead(test, harness)
+			case "file-write":
 				verifyGeneratedFileWrite(test, harness)
-				return
+			case "background":
+				verifyGeneratedBackgroundTimer(test, harness)
 			}
-			verifyGeneratedBackgroundTimer(test, harness)
 		})
 	}
+}
+
+func verifyGeneratedFileRead(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	inputPath := filepath.Join(test.TempDir(), "read-example.txt")
+	content := "NSpark 读取示例\n"
+	if err := os.WriteFile(inputPath, []byte(content), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	harness.surface.Type("label:测试文件路径", inputPath)
+	harness.surface.Press("id:example-action")
+	want := "读取完成，共 " + strconv.Itoa(len(content)) + " 字节"
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return harness.surface.Find("id:example-status").Text == want
+	})
 }
 
 func verifyGeneratedFileWrite(test *testing.T, harness *runnerHarness) {

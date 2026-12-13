@@ -75,11 +75,11 @@ jobs:
       - name: Prepare output directory
         run: New-Item -ItemType Directory -Path dist -Force | Out-Null
       - name: Pack plugin
-        run: nspark-dev pack -output dist/plugin.nspp .
+        run: nspark-dev pack%[1]s -output dist/plugin.nspp .
       - name: Check package
-        run: nspark-dev check -host-api 1 -nsgo 0.5.0 dist/plugin.nspp
+        run: nspark-dev check -host-api 1 -nsgo 0.5.0%[1]s dist/plugin.nspp
       - name: Test installation
-        run: nspark-dev test-install -host-api 1 -nsgo 0.5.0 dist/plugin.nspp
+        run: nspark-dev test-install -host-api 1 -nsgo 0.5.0%[1]s dist/plugin.nspp
       - name: Publish release asset
         uses: softprops/action-gh-release@v2
         with:
@@ -94,14 +94,16 @@ const tsconfigTemplate = `{
 `
 
 // readmeFormat 说明本地命令与当前未实现边界。
-const readmeFormat = `# %s
+const readmeFormat = `# %[1]s
 
-NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %d。
+NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %[2]d。
+
+%[3]s
 
 ## 文件
 
-- manifest.json：插件清单，entry 为 bundle.js，默认不申请 capability。
-- src/main.tsx：最小原生 TSX 界面源码。
+- manifest.json：插件清单，entry 为 bundle.js。
+- src/main.tsx：原生 TSX 界面源码。
 - tsconfig.json：TypeScript 工程配置，继承 .nsgo/tsconfig.json。
 - .github/workflows/release.yml：打 v* 标签时构建并上传 .nspp 的 CI 工作流。
 - bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
@@ -138,11 +140,10 @@ mainPush: true 时参与动态搜索：
 可在设置中查看、撤销或重新授权，重启插件后生效。未声明或已撤销时运行时拒绝
 对应调用，但这不构成操作系统级隔离。
 
-nspark-dev check 与 test-install 默认不声明任何能力；清单新增能力后，需要为
+nspark-dev pack、check 与 test-install 默认不声明任何能力。清单新增能力后，需要为
 每项重复传递 -capability <名称>，例如 -capability network，否则校验会按主机
 不支持该能力拒绝。例如，声明 filesystem.read 与 filesystem.write 时，校验需
-重复传入对应的 -capability 参数。CI 工作流中的 check 与 test-install 步骤也要
-同步补充这些参数。
+重复传入对应的 -capability 参数。请同步更新 CI 命令和下方的市场权限摘要。
 
 ## 编辑器类型提示
 
@@ -154,13 +155,13 @@ nspark-dev check 与 test-install 默认不声明任何能力；清单新增能�
 ## 本地命令
 
     nspark-dev run .
-    nspark-dev run -entry <code> .
-    nspark-dev preview .
     nspark-dev types .
-    nspark-dev pack -output <package>.nspp .
-    nspark-dev check -host-api %d -nsgo 0.5.0 <package>.nspp
-    nspark-dev test-install -host-api %d -nsgo 0.5.0 <package>.nspp
+    nspark-dev pack%[4]s -output plugin.nspp .
+    nspark-dev check -host-api %[2]d -nsgo 0.5.0%[4]s plugin.nspp
+    nspark-dev test-install -host-api %[2]d -nsgo 0.5.0%[4]s plugin.nspp
 
+nspark-dev preview . 仅适用于未声明能力的项目。声明普通文本界面入口后，
+可用 nspark-dev run -entry <code> . 选择入口。开发窗口不授予插件能力。
 pack 固定使用本轮支持的 Host API 1 与 NSGo 0.5.0。
 需要显式携带辅助文件时，重复使用 -resource <根内规范相对路径>；图标会被
 pack 自动收集。
@@ -249,7 +250,7 @@ mainPush: true 组合会被拒绝。用户选择搜索结果后，宿主在不�
 
 符合以下条件的仓库可由 NSpark 插件市场发现：添加 GitHub topic nspark-plugin、在仓库根 README.md 添加唯一的 nspark-plugin 元数据 fence，并发布包含 .nspp 资产的正式 GitHub Release。
 
-` + "```nspark-plugin\n%s\n```\n" + `
+` + "```nspark-plugin\n%[5]s\n```\n" + `
 id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定精确资产名，省略时选最新正式 Release 中首个 .nspp 资产。发现结果标为“第三方 · 未验证”；安装仍由 NSpark 本地校验包内容和清单，不代表代码通过安全审查。
 
 ## CI 发布
@@ -261,7 +262,7 @@ releaseAsset 一致，可在工作流中改名后再上传。
 
 ## 当前边界
 
-- 默认入口不申请任何能力。本文的调用示例须按需声明并取得授权。
+- 本文的调用示例须按需声明并取得授权。声明能力的示例请打包并在正式宿主中安装验证。
 - run 直接加载本地目录并支持热更新；-entry 只支持普通文本界面入口。
   开发窗口会明确标记开发模式，不授予文件、网络、存储、子窗口或辅助程序能力。
   入口 ID 或静态参数发生变化后需重启开发窗口。
@@ -293,7 +294,14 @@ func Create(ctx context.Context, directory string, options CreateOptions) (_ man
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
-	data, parsed, err := createManifest(options)
+	example, err := selectExample(options.Example)
+	if err != nil {
+		return manifest.Manifest{}, err
+	}
+	if example.permission != "" && options.HostAPIVersion != SupportedHostAPIVersion {
+		return manifest.Manifest{}, fmt.Errorf("%w: 权限示例仅支持 Host API %d", ErrInvalidOptions, SupportedHostAPIVersion)
+	}
+	data, parsed, err := createManifest(options, example)
 	if err != nil {
 		return manifest.Manifest{}, err
 	}
@@ -367,7 +375,7 @@ func Create(ctx context.Context, directory string, options CreateOptions) (_ man
 		}
 	}()
 
-	if err := writeProject(root, data, parsed); err != nil {
+	if err := writeProject(root, data, parsed, example); err != nil {
 		return manifest.Manifest{}, err
 	}
 	if err := ctx.Err(); err != nil {
@@ -422,7 +430,7 @@ func requireExistingDir(path string) error {
 }
 
 // writeProject 在新建根内写入模板文件。
-func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest) error {
+func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest, example projectExample) error {
 	if err := root.Mkdir("src", 0o755); err != nil {
 		return fmt.Errorf("%w: create src directory: %w", ErrInvalidTarget, err)
 	}
@@ -435,12 +443,16 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest) 
 	if err != nil {
 		return fmt.Errorf("%w: encode discovery metadata: %w", ErrInvalidOptions, err)
 	}
+	var capabilityFlag string
+	if example.permission != "" {
+		capabilityFlag = " -capability " + example.permission
+	}
 	// 市场用 Markdown 围栏定位元数据，用户文本中的反引号不能提前结束或伪造围栏。
 	readme := fmt.Sprintf(readmeFormat,
 		strings.ReplaceAll(plugin.Name, "`", "&#96;"),
 		plugin.HostAPIVersion,
-		plugin.HostAPIVersion,
-		plugin.HostAPIVersion,
+		example.description,
+		capabilityFlag,
 		strings.ReplaceAll(string(metadata), "`", `\u0060`),
 	)
 
@@ -450,7 +462,12 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest) 
 	if err != nil {
 		return fmt.Errorf("%w: encode plugin name: %w", ErrInvalidOptions, err)
 	}
-	tsx := fmt.Sprintf(tsxFormat, nameLiteral)
+	var tsx string
+	if example.permission == "" {
+		tsx = fmt.Sprintf(example.source, nameLiteral)
+	} else {
+		tsx = fmt.Sprintf(exampleHeader, nameLiteral, example.description) + example.source
+	}
 	files := []struct {
 		name string
 		data []byte
@@ -460,7 +477,7 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest) 
 		{"tsconfig.json", []byte(tsconfigTemplate)},
 		{"README.md", []byte(readme)},
 		{".gitignore", []byte(gitignoreTemplate)},
-		{".github/workflows/release.yml", []byte(ciWorkflowTemplate)},
+		{".github/workflows/release.yml", []byte(fmt.Sprintf(ciWorkflowTemplate, capabilityFlag))},
 	}
 	for _, file := range files {
 		if err := writeExclusiveFile(root, file.name, file.data); err != nil {

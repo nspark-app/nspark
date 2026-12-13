@@ -212,6 +212,10 @@ try {
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明、发布工作流和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
+可用 `-example` 选择 `minimal`（默认无权限）、`storage`（保存计数）、`file-read`（读取小文件并显示大小）、`network`（请求 example.com）、`open-url`（浏览器打开 example.com）或 `window`（创建并聚焦子窗口）。例如运行 `nspark-dev create -id dev.example.counter -name 计数器 -host-api 1 -nsgo 0.5.0 -example storage counter`。
+
+权限示例只声明一项能力，点击按钮才发起操作。生成的 README 和 Windows 发布工作流已为打包、校验、安装演练填写对应的 `-capability` 参数，市场说明也沿用项目的 ID、名称和权限。执行 `run` 可以检查界面，实际调用需要在宿主安装并授权。
+
 `nspark-dev pack` 使用 NSGo 0.5.0 的公开 `tsx/bundler.Compile` 编译源码，生成标准 ZIP `.nspp`，再调用正式包准备流程复核。它不执行源码、bundle 或辅助程序，不运行 npm/shell，不联网，也不需要签名密钥。
 
 `nspark-dev run <项目目录>` 直接加载本地 TSX 项目，适合快速开发，不需要先打 `.nspp` 或安装。使用 `-entry <code>` 可选择清单中普通文本界面入口，并通过 `plugin.entry` 获取静态 `params`；保存源码或清单后自动热更新。窗口标记为“开发模式”，关闭时释放运行会话，绝不写正式安装目录。能力声明仅参与兼容性校验，不表示用户授权；开发窗口不开放文件系统、网络、插件存储、原生子窗口或辅助程序 Host。只运行自己信任的本地代码。变更插件 ID、所选入口 code 或静态参数后，请重新启动开发窗口。

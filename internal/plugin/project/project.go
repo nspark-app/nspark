@@ -1,6 +1,6 @@
 // Package project 创建最小 NSpark 插件项目，并把本地项目打包成 .nspp。
 //
-// 本包只处理开发者本地目录：创建不含能力声明的最小 TSX 项目，读取根
+// 本包只处理开发者本地目录：创建默认无能力或按权限选择的 TSX 项目，读取根
 // manifest.json，用 NSGo v0.5.0 的公开 tsx/bundler 编译源入口，显式收集
 // 图标与资源，最后复用正式 install.Prepare 复核并发布专用 ZIP 包。
 //
@@ -54,6 +54,7 @@ type CreateOptions struct {
 	Name           string
 	Version        string
 	Category       string
+	Example        string
 	HostAPIVersion uint32
 	NSGoVersion    string
 }
@@ -109,7 +110,7 @@ var (
 // createManifest 生成模板清单并交给 manifest.Parse 复核。
 //
 // 复用现有 schema 与语义检查，不另写清单规则；返回值是独立解析结果。
-func createManifest(options CreateOptions) ([]byte, manifest.Manifest, error) {
+func createManifest(options CreateOptions, example projectExample) ([]byte, manifest.Manifest, error) {
 	if options.NSGoVersion != SupportedNSGoVersion {
 		return nil, manifest.Manifest{}, fmtUnsupportedNSGo(options.NSGoVersion)
 	}
@@ -125,6 +126,9 @@ func createManifest(options CreateOptions) ([]byte, manifest.Manifest, error) {
 		Entry:          defaultEntry,
 		HostAPIVersion: options.HostAPIVersion,
 		Runtime:        manifest.Runtime{NSGo: options.NSGoVersion},
+	}
+	if example.permission != "" {
+		m.Capabilities = []string{example.permission}
 	}
 
 	data, err := marshalManifest(m)

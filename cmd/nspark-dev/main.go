@@ -74,7 +74,7 @@ func printRootUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev <命令> [参数]
 
 命令:
-  create         创建最小 NSpark 插件项目，默认不申请能力
+  create         创建 NSpark 插件项目，可按权限选择示例，默认不申请能力
   run            直接运行本地项目，可指定界面入口，支持热更新，不授予能力
   pack           编译 TSX 项目并打包为 .nspp，不执行、不联网
   preview        编译项目并打开独立热预览窗，不安装、不改版本

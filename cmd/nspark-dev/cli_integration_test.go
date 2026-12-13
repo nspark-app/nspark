@@ -6,15 +6,19 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
+	"slices"
 	"strings"
 	"testing"
 
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
+	"github.com/nspark-dev/nspark/internal/plugin/market"
 	"github.com/nspark-dev/nspark/internal/plugin/project"
 )
 
@@ -28,6 +32,68 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 	code := run(context.Background(), args, &stdout, &stderr)
 
 	return code, stdout.String(), stderr.String()
+}
+
+func TestCLIExampleProjects(t *testing.T) {
+	for _, test := range []struct{ name, permission, operation string }{
+		{"minimal", "", "mount(App)"},
+		{"storage", "plugin.storage", "plugin.storage.setItem"},
+		{"file-read", "filesystem.read", "filesystem.read"},
+		{"network", "network", "fetch("},
+		{"open-url", "system.openURL", "openUrl("},
+		{"window", "window.create/manage", "window.create"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			base := t.TempDir()
+			directory := filepath.Join(base, test.name)
+			output := filepath.Join(base, "plugin.nspp")
+			invoke := func(args ...string) {
+				t.Helper()
+				if code, _, stderr := runCLI(t, args...); code != exitOK {
+					t.Fatalf("%v failed (%d): %s", args, code, stderr)
+				}
+			}
+			invoke("create", "-id", "dev.example.cli", "-name", `测试 "示例"`, "-host-api", "1",
+				"-nsgo", "0.5.0", "-example", test.name, directory)
+			var permissions, flags []string
+			if test.permission != "" {
+				permissions = []string{test.permission}
+				flags = []string{"-capability", test.permission}
+			}
+			compiled, err := project.CompileDevelopment(t.Context(), directory, project.DefaultSource)
+			if err != nil || !slices.Equal(compiled.Manifest.Capabilities, permissions) {
+				t.Fatalf("development build capabilities=%v, err=%v", compiled.Manifest.Capabilities, err)
+			}
+			source := readCLIFile(t, filepath.Join(directory, project.DefaultSource))
+			if !strings.Contains(source, test.operation) || strings.Contains(source, "%!") {
+				t.Fatalf("unexpected example source: %s", source)
+			}
+			readme := readCLIFile(t, filepath.Join(directory, "README.md"))
+			_, block, _ := strings.Cut(readme, "```nspark-plugin\n")
+			block, _, _ = strings.Cut(block, "\n```")
+			var metadata market.ThirdPartyManifest
+			if err := json.Unmarshal([]byte(block), &metadata); err != nil || !slices.Equal(metadata.Permissions, permissions) {
+				t.Fatalf("discovery permissions=%v, err=%v", metadata.Permissions, err)
+			}
+			workflow := readCLIFile(t, filepath.Join(directory, ".github", "workflows", "release.yml"))
+			for _, command := range []string{"pack", "check", "test-install"} {
+				args := []string{command}
+				if command != "pack" {
+					args = append(args, "-host-api", "1", "-nsgo", "0.5.0")
+				}
+				args = append(args, flags...)
+				prefix := "nspark-dev " + strings.Join(args, " ") + " "
+				if !strings.Contains(readme, prefix) || !strings.Contains(workflow, prefix) {
+					t.Fatalf("missing generated command %q", prefix)
+				}
+				if command == "pack" {
+					invoke(append(args, "-output", output, directory)...)
+				} else if command == "check" || runtime.GOOS == "windows" {
+					invoke(append(args, output)...)
+				}
+			}
+		})
+	}
 }
 
 // readCLIFile 读取文件并返回文本。

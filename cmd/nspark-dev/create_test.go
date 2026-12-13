@@ -39,11 +39,34 @@ func TestRunCreateHelp(t *testing.T) {
 			combined := stdout.String() + stderr.String()
 			for _, want := range []string{
 				"-id", "-name", "-version", "-category", "其他工具", "32 个 Unicode 字符",
-				"-host-api", "-nsgo", "退出码",
+				"-host-api", "-nsgo", "退出码", "-example", "storage", "file-read", "network", "open-url", "window",
 			} {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("帮助缺少 %q: %q", want, combined)
 				}
+			}
+		})
+	}
+}
+
+func TestCreateRejectsInvalidExample(t *testing.T) {
+	for _, test := range []struct{ name, example, api string }{
+		{"unknown", "../../other", "1"},
+		{"empty", "", "1"},
+		{"unsupported API", "storage", "2"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			directory := filepath.Join(t.TempDir(), "example")
+			var stdout, stderr bytes.Buffer
+			code := run(t.Context(), []string{
+				"create", "-id", "dev.example.cli", "-name", "测试", "-host-api", test.api,
+				"-nsgo", "0.5.0", "-example", test.example, directory,
+			}, &stdout, &stderr)
+			if code != exitUsage || stdout.Len() != 0 || stderr.Len() == 0 {
+				t.Fatalf("invalid example: code=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+			}
+			if _, err := os.Stat(directory); !errors.Is(err, os.ErrNotExist) {
+				t.Fatalf("invalid example created directory: %v", err)
 			}
 		})
 	}

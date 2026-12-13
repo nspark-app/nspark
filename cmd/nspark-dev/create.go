@@ -32,6 +32,7 @@ type createOptions struct {
 	name           string
 	version        string
 	category       string
+	example        string
 	hostAPIVersion uint32
 	nsgoVersion    string
 }
@@ -83,6 +84,7 @@ func runCreateConfigured(
 		Name:           opts.name,
 		Version:        opts.version,
 		Category:       opts.category,
+		Example:        opts.example,
 		HostAPIVersion: opts.hostAPIVersion,
 		NSGoVersion:    opts.nsgoVersion,
 	}); err != nil {
@@ -146,6 +148,7 @@ func parseCreateFlags(args []string, stdout, stderr io.Writer) (createOptions, e
 		name     = fs.String("name", "", "插件显示名称（必填）")
 		version  = fs.String("version", defaultPluginVersion, "插件语义化版本")
 		category = fs.String("category", defaultPluginCategory, "插件分类（可选，最多 32 个 Unicode 字符，可留空或自定义）")
+		example  = fs.String("example", "minimal", "按权限选择示例")
 		hostAPI  = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
 		nsgo     = fs.String("nsgo", "", "调用方提供的宿主 NSGo 编译器版本（必填，本轮必须是 0.5.0）")
 	)
@@ -181,6 +184,9 @@ func parseCreateFlags(args []string, stdout, stderr io.Writer) (createOptions, e
 	if strings.TrimSpace(*version) == "" {
 		return fail("-version 不能为空")
 	}
+	if *example == "" {
+		return fail("-example 不能为空")
+	}
 	// 正整数要求同时保证参数被显式提供，示例值不能成为隐含宿主版本。
 	if *hostAPI == 0 || *hostAPI > math.MaxUint32 {
 		return fail(fmt.Sprintf("-host-api 必须是 1..%d 的整数", uint64(math.MaxUint32)))
@@ -199,6 +205,7 @@ func parseCreateFlags(args []string, stdout, stderr io.Writer) (createOptions, e
 		name:           *name,
 		version:        *version,
 		category:       *category,
+		example:        *example,
 		hostAPIVersion: uint32(*hostAPI),
 		nsgoVersion:    *nsgo,
 	}, nil
@@ -221,6 +228,9 @@ func printCreateUsage(w io.Writer) {
         插件语义化版本，默认 0.1.0
   -category string
         插件分类，可选，默认“其他工具”；最多 32 个 Unicode 字符，可留空或自定义
+  -example string
+        默认 minimal（无权限）。可选 storage、file-read、network、open-url、window
+        每个示例仅声明对应能力，须安装并授权才能使用
   -host-api uint
         调用方提供的宿主 Host API 版本，必填正整数；示例值不代表宿主已发布该版本
   -nsgo string

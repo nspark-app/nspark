@@ -172,7 +172,7 @@ func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	}
 }
 
-// TestPluginPreviewSourceLabel 确认来源只显示本地包文件名，不暴露路径。
+// TestPluginPreviewSourceLabel 确认来源只显示安全标识，不暴露路径或 URL。
 func TestPluginPreviewSourceLabel(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -181,6 +181,8 @@ func TestPluginPreviewSourceLabel(t *testing.T) {
 	}{
 		{name: "缺失来源", want: "本地文件"},
 		{name: "本地包", source: catalog.Source{Kind: catalog.SourceLocal, Name: "demo.nspp"}, want: "本地文件 · demo.nspp"},
+		{name: "官方仓库", source: catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"}, want: "官方目录 · nspark-app/plugins"},
+		{name: "第三方仓库", source: catalog.Source{Kind: catalog.SourceThirdParty, Name: "community/example"}, want: "第三方 · 未验证 · community/example"},
 	}
 
 	for _, tc := range cases {

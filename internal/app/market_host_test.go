@@ -17,6 +17,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
@@ -164,6 +165,29 @@ func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	})
 	if state := marketSessionState(t, app, session); state.err != marketMessageDownloadFailed {
 		t.Fatalf("下载失败提示 = %q，期望 %q", state.err, marketMessageDownloadFailed)
+	}
+}
+
+func TestMarketEntrySourcePreservesOrigin(t *testing.T) {
+	for _, test := range []struct {
+		name   string
+		origin string
+		want   catalog.Source
+	}{
+		{name: "official", origin: market.SourceOfficial, want: catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"}},
+		{name: "third-party", origin: market.SourceThirdParty, want: catalog.Source{Kind: catalog.SourceThirdParty, Name: "community/example"}},
+		{name: "unknown is unverified", origin: "", want: catalog.Source{Kind: catalog.SourceThirdParty, Name: "community/example"}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			repository := test.want.Name
+			got := marketEntrySource(market.Entry{
+				Repository: repository,
+				Source:     test.origin,
+			})
+			if got != test.want {
+				t.Fatalf("marketEntrySource() = %+v, want %+v", got, test.want)
+			}
+		})
 	}
 }
 

@@ -1306,14 +1306,26 @@ func pluginPreviewSameVersion(preview install.Preview) bool {
 	return false
 }
 
-// pluginPreviewSourceLabel 只显示本地来源与包文件名，不暴露完整路径。
+// pluginPreviewSourceLabel 显示受检来源标识，不暴露本地路径或远程 URL。
 func pluginPreviewSourceLabel(source catalog.Source) string {
 	name := strings.TrimSpace(source.Name)
-	if name == "" {
-		return "本地文件"
+	switch source.Kind {
+	case catalog.SourceOfficial:
+		if name == "" {
+			return "官方目录"
+		}
+		return "官方目录 · " + name
+	case catalog.SourceThirdParty:
+		if name == "" {
+			return "第三方 · 未验证"
+		}
+		return "第三方 · 未验证 · " + name
+	default:
+		if name == "" {
+			return "本地文件"
+		}
+		return "本地文件 · " + name
 	}
-
-	return "本地文件 · " + name
 }
 
 // pluginCapabilityLabel 返回已知能力的中文展示名；未知名称原样返回，

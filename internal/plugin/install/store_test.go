@@ -342,6 +342,39 @@ func TestStoreFirstInstall(t *testing.T) {
 	}
 }
 
+func TestStoreMarketSourceSurvivesCommitAndReopen(t *testing.T) {
+	t.Parallel()
+
+	root := t.TempDir()
+	sourceDir := t.TempDir()
+	packagePath := storePackage(t, sourceDir, "download.nspp", "1.0.0")
+	store := openStore(t, root)
+
+	policy := testPolicy()
+	policy.Source = catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"}
+	prepared, err := store.Prepare(t.Context(), packagePath, policy)
+	if err != nil {
+		t.Fatalf("Prepare() error = %v", err)
+	}
+	result := mustCommit(t, store, prepared, "")
+	if result.Record.Source != policy.Source {
+		t.Fatalf("committed source = %+v, want %+v", result.Record.Source, policy.Source)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatalf("Close() error = %v", err)
+	}
+
+	reopened := openStore(t, root)
+	t.Cleanup(func() { _ = reopened.Close() })
+	got, ok := reopened.Lookup(storeTestID)
+	if !ok {
+		t.Fatal("reopened store lost the installed plugin")
+	}
+	if got.Source != policy.Source {
+		t.Fatalf("reopened source = %+v, want %+v", got.Source, policy.Source)
+	}
+}
+
 // TestStoreReopenAcceptsExplicitEmptyManifestArrays 确认落盘清单中的空数组
 // 不会在重开时被误判为记录篡改。
 func TestStoreReopenAcceptsExplicitEmptyManifestArrays(t *testing.T) {

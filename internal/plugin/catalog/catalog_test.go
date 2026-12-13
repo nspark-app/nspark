@@ -177,6 +177,36 @@ func TestParseUnsupportedSource(t *testing.T) {
 	}
 }
 
+func TestParseMarketSources(t *testing.T) {
+	for _, kind := range []string{SourceOfficial, SourceThirdParty} {
+		record := testRecord("dev.example.minimal", "0.1.0", validTx, false)
+		record.Source = Source{Kind: kind, Name: "owner/repository"}
+		data, err := Encode(record)
+		if err != nil {
+			t.Fatalf("Encode(%q) error = %v", kind, err)
+		}
+		parsed, err := Parse(data)
+		if err != nil {
+			t.Fatalf("Parse(%q) error = %v", kind, err)
+		}
+		if parsed.Source != record.Source {
+			t.Fatalf("Parse(%q) source = %+v, want %+v", kind, parsed.Source, record.Source)
+		}
+	}
+}
+
+func TestValidateMarketSourceRejectsURLsAndPaths(t *testing.T) {
+	for _, source := range []Source{
+		{Kind: SourceOfficial, Name: "https://github.com/owner/repository"},
+		{Kind: SourceThirdParty, Name: `C:\\plugins\\package.nspp`},
+		{Kind: SourceOfficial, Name: "owner/repository?ref=main"},
+	} {
+		if err := ValidateSource(source); !errors.Is(err, ErrInvalidSourceName) {
+			t.Errorf("ValidateSource(%+v) error = %v, want ErrInvalidSourceName", source, err)
+		}
+	}
+}
+
 func TestParseInvalidSourceName(t *testing.T) {
 	t.Parallel()
 

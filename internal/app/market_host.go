@@ -10,6 +10,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
@@ -38,6 +39,7 @@ type marketSession struct {
 	client          *market.Client
 	thirdPartyCache *market.Cache
 	prepare         func(filename, expectedID, expectedVersion string) error
+	prepareSource   func(filename, expectedID, expectedVersion string, source catalog.Source) error
 	notice          *core.Signal[string]
 	state           *core.Signal[*settingsview.MarketState]
 
@@ -207,7 +209,7 @@ func (session *marketSession) refresh() {
 
 // install 下载用户选择的条目并交给现有安装器预览；失败使用固定中文提示。
 func (session *marketSession) install(entry market.Entry) {
-	if session == nil || session.prepare == nil || !session.installing.CompareAndSwap(false, true) {
+	if session == nil || (session.prepare == nil && session.prepareSource == nil) || !session.installing.CompareAndSwap(false, true) {
 		return
 	}
 	session.updateState(func(state *settingsview.MarketState) {
@@ -226,7 +228,11 @@ func (session *marketSession) install(entry market.Entry) {
 				downloadErr = err
 			} else {
 				// 目录条目的 ID/版本必须与包内清单一致，安装器在预览发布前核对。
-				prepareErr = session.prepare(path, entry.ID, entry.Version)
+				if session.prepareSource != nil {
+					prepareErr = session.prepareSource(path, entry.ID, entry.Version, marketEntrySource(entry))
+				} else {
+					prepareErr = session.prepare(path, entry.ID, entry.Version)
+				}
 			}
 		}
 		session.cx.Post(func() {
@@ -246,6 +252,16 @@ func (session *marketSession) install(entry market.Entry) {
 			}
 		})
 	}()
+}
+
+// marketEntrySource 把客户端已确认的市场来源转换为安装记录来源。
+// 仓库地址来自受检目录/发现结果，包内清单不能覆盖这个值。
+func marketEntrySource(entry market.Entry) catalog.Source {
+	kind := catalog.SourceThirdParty
+	if entry.Source == market.SourceOfficial {
+		kind = catalog.SourceOfficial
+	}
+	return catalog.Source{Kind: kind, Name: entry.Repository}
 }
 
 // marketSnapshotState 把目录快照与刷新错误转换成界面状态。

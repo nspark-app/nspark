@@ -97,6 +97,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		notice.Set("")
 	}
 	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
+	market.prepareSource = installer.PrepareExpectedFromSource
 	settings := settingsview.Options{
 		Section: section,
 		Market:  market.options(),

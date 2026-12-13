@@ -44,6 +44,7 @@ type pluginWorkerCommand struct {
 	// 市场安装的期望身份；为空表示本地导入，不核对目录条目。
 	expectedID      string
 	expectedVersion string
+	source          catalog.Source
 }
 
 // pluginWorkerCancel 只标识要清理的操作代次，不传递 Session 或其它资源 owner。
@@ -229,22 +230,32 @@ func (p *Installer) Refresh() error {
 
 // Prepare 请求准备一个本地 .nspp 包；忙碌或已有预览时立即拒绝。
 func (p *Installer) Prepare(filename string) error {
-	return p.prepare(filename, "", "")
+	return p.prepare(filename, "", "", catalog.Source{})
 }
 
 // PrepareExpected 只准备与市场目录条目 ID/版本一致的包。
 //
 // 身份在清单解析完成后、预览发布前核对；不一致时关闭本次会话并拒绝预览。
 func (p *Installer) PrepareExpected(filename, expectedID, expectedVersion string) error {
+	return p.PrepareExpectedFromSource(filename, expectedID, expectedVersion, catalog.Source{})
+}
+
+// PrepareExpectedFromSource 准备与市场条目身份一致且来源已由宿主确认的包。
+//
+// source 为空时按本地导入处理；非空来源必须是官方或第三方仓库，提交记录
+// 会持久化该来源。来源不从包内清单推断，避免伪造清单改变信任标签。
+func (p *Installer) PrepareExpectedFromSource(filename, expectedID, expectedVersion string,
+	source catalog.Source,
+) error {
 	if expectedID == "" || expectedVersion == "" {
 		return ErrIdentityMismatch
 	}
 
-	return p.prepare(filename, expectedID, expectedVersion)
+	return p.prepare(filename, expectedID, expectedVersion, source)
 }
 
 // prepare 是本地导入与市场安装共用的预留与排队路径。
-func (p *Installer) prepare(filename, expectedID, expectedVersion string) error {
+func (p *Installer) prepare(filename, expectedID, expectedVersion string, source catalog.Source) error {
 	p.mu.Lock()
 	if err := p.admitLocked(); err != nil {
 		p.mu.Unlock()
@@ -271,6 +282,7 @@ func (p *Installer) prepare(filename, expectedID, expectedVersion string) error 
 		epoch:           p.cancelEpoch,
 		expectedID:      expectedID,
 		expectedVersion: expectedVersion,
+		source:          source,
 	}
 	p.mu.Unlock()
 
@@ -830,7 +842,9 @@ func (p *Installer) handlePrepare(ctx context.Context, command pluginWorkerComma
 	p.mu.Unlock()
 	p.publishState()
 
-	session, err := install.PrepareSession(ctx, p.store, filename, p.options.Policy)
+	policy := p.options.Policy
+	policy.Source = command.source
+	session, err := install.PrepareSession(ctx, p.store, filename, policy)
 	if err != nil {
 		p.finishPrepareFailure(session, err, epoch)
 

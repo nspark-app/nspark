@@ -27,6 +27,10 @@ const (
 	RecordFormatVersion uint32 = 1
 	// SourceLocal 表示记录来源为调用方提供的本地插件包。
 	SourceLocal = "local"
+	// SourceOfficial 表示记录来源为官方市场目录登记的 GitHub 仓库。
+	SourceOfficial = "official"
+	// SourceThirdParty 表示记录来源为第三方市场发现的 GitHub 仓库。
+	SourceThirdParty = "third-party"
 )
 
 // 记录字段的首发边界。
@@ -51,6 +55,9 @@ const idPattern = `^[a-z]([a-z0-9_-]*[a-z0-9_])?(\.[a-z]([a-z0-9_-]*[a-z0-9_])?)
 
 var idRegexp = regexp.MustCompile(idPattern)
 
+// sourceRepositoryRegexp 只接受 GitHub owner/repository 形式，不接受 URL 或路径。
+var sourceRepositoryRegexp = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
+
 var (
 	// ErrInvalidRecord 表示记录 JSON 语法、结构或字段类型不合法。
 	ErrInvalidRecord = errors.New("catalog: invalid record")
@@ -58,7 +65,7 @@ var (
 	ErrUnsupportedFormatVersion = errors.New("catalog: unsupported record format version")
 	// ErrInvalidTransactionID 表示事务 ID 不是 26 位大写 Base32 文本。
 	ErrInvalidTransactionID = errors.New("catalog: invalid transaction id")
-	// ErrUnsupportedSource 表示记录来源类型不是本地来源。
+	// ErrUnsupportedSource 表示记录来源类型不是已知的来源类型。
 	ErrUnsupportedSource = errors.New("catalog: unsupported source kind")
 	// ErrInvalidSourceName 表示来源名称不是单个本地包文件名。
 	ErrInvalidSourceName = errors.New("catalog: invalid source name")
@@ -73,8 +80,8 @@ var (
 
 // Source 描述插件安装包的来源。
 //
-// 本轮只登记本地来源；Name 是调用方提供的单个包文件名，不保存绝对路径或
-// 目录信息。
+// 本地来源的 Name 是调用方提供的单个包文件名；市场来源的 Name 是 GitHub
+// owner/repository 标识。两者都不保存绝对路径、URL 或本地目录信息。
 type Source struct {
 	Kind string `json:"kind"`
 	Name string `json:"name"`
@@ -314,10 +321,7 @@ func validateFields(record Record) error {
 	if err := validateTransactionID(record.TransactionID); err != nil {
 		return err
 	}
-	if record.Source.Kind != SourceLocal {
-		return fmt.Errorf("%w: %q", ErrUnsupportedSource, record.Source.Kind)
-	}
-	if err := validateSourceName(record.Source.Name); err != nil {
+	if err := ValidateSource(record.Source); err != nil {
 		return err
 	}
 
@@ -327,6 +331,27 @@ func validateFields(record Record) error {
 	}
 	if record.Directory != expected {
 		return fmt.Errorf("%w: got %q, want %q", ErrInvalidDirectory, record.Directory, expected)
+	}
+
+	return nil
+}
+
+// ValidateSource 校验安装记录使用的来源类型与名称。
+//
+// 这是安装器接收市场来源前的边界检查；远程来源只接受仓库标识，不接受
+// URL、查询参数或本地路径，避免把敏感路径或未经约束的地址写入持久化记录。
+func ValidateSource(source Source) error {
+	switch source.Kind {
+	case SourceLocal:
+		if err := validateSourceName(source.Name); err != nil {
+			return err
+		}
+	case SourceOfficial, SourceThirdParty:
+		if !sourceRepositoryRegexp.MatchString(source.Name) {
+			return fmt.Errorf("%w: %q", ErrInvalidSourceName, source.Name)
+		}
+	default:
+		return fmt.Errorf("%w: %q", ErrUnsupportedSource, source.Kind)
 	}
 
 	return nil

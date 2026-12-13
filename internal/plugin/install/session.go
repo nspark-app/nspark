@@ -3,7 +3,6 @@ package install
 import (
 	"context"
 	"errors"
-	"path/filepath"
 	"sync"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -113,11 +112,7 @@ func prepareSessionWithIcon(ctx context.Context, store *Store, filename string, 
 		}, err
 	}
 
-	preview := Preview{
-		Manifest: prepared.Manifest(),
-		// 来源只登记本地包文件名，不保存或显示完整源路径。
-		Source: catalog.Source{Kind: catalog.SourceLocal, Name: filepath.Base(filename)},
-	}
+	preview := Preview{Manifest: prepared.Manifest(), Source: prepared.source}
 	if current, ok := store.Lookup(preview.Manifest.ID); ok {
 		record := current.Clone()
 		preview.Current = &record

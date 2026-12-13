@@ -18,6 +18,7 @@ import (
 	"sync"
 
 	"github.com/nspark-dev/nspark/internal/plugin/archive"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
@@ -38,6 +39,9 @@ type Policy struct {
 	ManifestBytes int64
 	// Host 是调用方声明的当前宿主 API、NSGo 版本与支持能力。
 	Host manifest.Host
+	// Source 是安装包的实际来源；为空时由 Store.Prepare 按本地包处理。
+	// 市场安装应传入官方或第三方仓库，不能从包内清单推断来源。
+	Source catalog.Source
 }
 
 // Stage 标识安装准备失败发生的阶段，便于调用方分类展示。
@@ -130,10 +134,10 @@ type Prepared struct {
 	value  manifest.Manifest
 
 	// 以下字段只由 Store 管理：owner 标识暂存目录所属的写入 Store，
-	// staging 是安装根内的逻辑暂存路径，source 是本地包文件名。
+	// staging 是安装根内的逻辑暂存路径，source 是安装来源。
 	owner   *Store
 	staging string
-	source  string
+	source  catalog.Source
 
 	// state、result 与 commitErr 记录提交所有权状态；Close 与 Commit 都通过
 	// mu 串行。重复提交已成功的 Prepared 返回原结果与原错误。

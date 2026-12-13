@@ -258,6 +258,11 @@ func (s *Store) Prepare(ctx context.Context, filename string, policy Policy) (*P
 	if err := s.checkWritable(); err != nil {
 		return nil, err
 	}
+	if policy.Source.Kind != "" || policy.Source.Name != "" {
+		if err := catalog.ValidateSource(policy.Source); err != nil {
+			return nil, err
+		}
+	}
 	if err := s.ensureStagingDir(); err != nil {
 		return nil, err
 	}
@@ -270,7 +275,20 @@ func (s *Store) Prepare(ctx context.Context, filename string, policy Policy) (*P
 
 	// 错误返回也必须绑定同一 owner；cleanup-only 状态仍由 Commit 明确拒绝。
 	prepared.owner = s
-	prepared.source = filepath.Base(filename)
+	prepared.source = policy.Source
+	if prepared.source.Kind == "" && prepared.source.Name == "" {
+		prepared.source = catalog.Source{Kind: catalog.SourceLocal, Name: filepath.Base(filename)}
+	}
+	if err := catalog.ValidateSource(prepared.source); err != nil {
+		prepared.state = preparedCleanupOnly
+		prepared.value = manifest.Manifest{}
+		closeErr := prepared.Close()
+		if closeErr == nil {
+			return nil, errors.Join(prepareErr, err)
+		}
+
+		return prepared, errors.Join(prepareErr, err, closeErr)
+	}
 	rel, err := filepath.Rel(s.rootPath, prepared.Directory())
 	if err == nil {
 		prepared.staging = filepath.ToSlash(rel)
@@ -469,7 +487,7 @@ func (s *Store) commit(ctx context.Context, prepared *Prepared, expectedTransact
 		TransactionID: tx,
 		Directory:     directory,
 		Enabled:       enabled,
-		Source:        catalog.Source{Kind: catalog.SourceLocal, Name: prepared.source},
+		Source:        prepared.source,
 		Manifest:      parsed.Clone(),
 	}
 	if _, err := catalog.Encode(record); err != nil {

@@ -1,15 +1,24 @@
 package settings
 
 import (
+	"slices"
 	"strings"
 
 	"github.com/ayangweb/nsgo-iconify/icons/lucide"
 	"github.com/nsgo-dev/nsgo/base"
 	"github.com/nsgo-dev/nsgo/core"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
+
+type marketCapabilityChangeSet struct {
+	Added     []string
+	Removed   []string
+	Unchanged []string
+}
 
 func marketEntryByID(entries []market.Entry, id string) (market.Entry, bool) {
 	for _, entry := range entries {
@@ -34,7 +43,9 @@ func pluginMarketDetailView(settings Options, pluginState installflow.State, col
 		marketDetailHero(entry, source, asset, colors, settings.Market.OpenURL),
 		marketDetailTabs(page, colors),
 		core.Show{When: func() bool { return page.detailTab.Get() == "details" }, Then: func(*core.Scope) core.Node { return marketDetailDescription(entry, source, colors) }},
-		core.Show{When: func() bool { return page.detailTab.Get() == "updates" }, Then: func(*core.Scope) core.Node { return marketDetailUpdates(entry, colors) }},
+		core.Show{When: func() bool { return page.detailTab.Get() == "updates" }, Then: func(*core.Scope) core.Node {
+			return marketDetailUpdates(pluginState, entry, colors)
+		}},
 		core.Show{When: func() bool { return page.detailTab.Get() == "comments" }, Then: func(*core.Scope) core.Node { return pluginMarketStatusView(colors, "评论功能尚未开放", false) }},
 	}}
 	return detailFrame(colors, detailFrameOptions{TestID: "plugin-market-detail", Title: "插件详情", Back: page.closeDetail,
@@ -122,12 +133,109 @@ func marketDetailDescription(entry market.Entry, source string, colors settingsT
 	}}
 }
 
-func marketDetailUpdates(entry market.Entry, colors settingsTheme) core.Node {
-	return core.View{TestID: "plugin-market-detail-updates", Style: core.Style{Direction: core.Column, Gap: 12, Padding: core.Edges{Top: 24}}, Children: []core.Node{
-		core.Text{Content: "v" + entry.Version, Style: core.Style{Color: colors.text, FontSize: 18, FontWeight: core.FontWeightSemibold}},
+func marketDetailUpdates(state installflow.State, entry market.Entry, colors settingsTheme) core.Node {
+	record, installed := marketInstalledRecord(state, entry.ID)
+	children := []core.Node{
+		core.Text{TestID: "plugin-market-detail-update-version", Content: "市场版本 v" + entry.Version,
+			Style: core.Style{Color: colors.text, FontSize: 18, FontWeight: core.FontWeightSemibold}},
 		core.Text{Content: "发布于 " + marketFetchedLabel(entry.UpdatedAt), Style: core.Style{Color: colors.subtle, FontSize: 12}},
+	}
+	if !installed {
+		children = append(children,
+			core.Text{TestID: "plugin-market-detail-update-state", Content: "首次安装，当前没有已安装版本。",
+				Style: core.Style{Color: colors.text, FontSize: 13}},
+			pluginMarketPermissionRow(colors, "首次请求权限", entry.Permissions, "plugin-market-detail-requested-permissions"),
+		)
+	} else {
+		changes := marketCapabilityChanges(&record, entry)
+		children = append(children,
+			pluginMarketPermissionRow(colors, "当前版本", []string{record.Manifest.Version}, "plugin-market-detail-installed-version"),
+			pluginMarketPermissionRow(colors, "新增权限", changes.Added, "plugin-market-detail-added-permissions"),
+			pluginMarketPermissionRow(colors, "移除权限", changes.Removed, "plugin-market-detail-removed-permissions"),
+		)
+		if len(changes.Unchanged) > 0 {
+			children = append(children, pluginMarketPermissionRow(colors, "保持权限", changes.Unchanged, "plugin-market-detail-unchanged-permissions"))
+		}
+		if len(changes.Added) > 0 {
+			notice := "新增权限将在更新确认时重新确认。"
+			if marketAddedSensitiveCapability(changes.Added) {
+				notice += "其中敏感权限首次调用时仍需再次确认。"
+			}
+			children = append(children, core.Text{TestID: "plugin-market-detail-reauthorize-notice",
+				Content: notice,
+				Style:   core.Style{Color: colors.subtle, FontSize: 12}})
+		} else {
+			children = append(children, core.Text{TestID: "plugin-market-detail-reauthorize-notice",
+				Content: "未发现新增权限；更新仍需通过安装预览确认。",
+				Style:   core.Style{Color: colors.subtle, FontSize: 12}})
+		}
+	}
+	children = append(children,
 		core.Text{Content: "发布者尚未提供详细更新日志。", Style: core.Style{Color: colors.text, FontSize: 13}},
-	}}
+		pluginMarketStatusView(colors, "权限来自市场目录摘要；安装预览会以包内 manifest 为准。请只安装可信来源的插件。", false),
+	)
+	return core.View{TestID: "plugin-market-detail-updates", Style: core.Style{Direction: core.Column, Gap: 12, Padding: core.Edges{Top: 24}}, Children: children}
+}
+
+func pluginMarketPermissionRow(colors settingsTheme, label string, capabilities []string, testID string) core.Node {
+	value := pluginPreviewCapabilitiesLabel(capabilities)
+	return pluginPreviewInfoRow(colors, label, value, testID)
+}
+
+func marketInstalledRecord(state installflow.State, id string) (catalog.Record, bool) {
+	for _, record := range state.Records {
+		if record.Manifest.ID == id {
+			return record.Clone(), true
+		}
+	}
+
+	return catalog.Record{}, false
+}
+
+// marketCapabilityChanges 比较已安装清单与市场目录摘要，结果按能力名称稳定排序。
+// 目录权限只用于更新前提示，安装预览仍会以下载包内的 manifest 为最终依据。
+func marketCapabilityChanges(record *catalog.Record, entry market.Entry) marketCapabilityChangeSet {
+	current := []string(nil)
+	if record != nil {
+		current = record.Manifest.Capabilities
+	}
+	current = sortedMarketCapabilities(current)
+	next := sortedMarketCapabilities(entry.Permissions)
+	currentSet := make(map[string]struct{}, len(current))
+	nextSet := make(map[string]struct{}, len(next))
+	for _, name := range current {
+		currentSet[name] = struct{}{}
+	}
+	for _, name := range next {
+		nextSet[name] = struct{}{}
+	}
+
+	changes := marketCapabilityChangeSet{}
+	for _, name := range next {
+		if _, ok := currentSet[name]; ok {
+			changes.Unchanged = append(changes.Unchanged, name)
+			continue
+		}
+		changes.Added = append(changes.Added, name)
+	}
+	for _, name := range current {
+		if _, ok := nextSet[name]; !ok {
+			changes.Removed = append(changes.Removed, name)
+		}
+	}
+
+	return changes
+}
+
+func sortedMarketCapabilities(capabilities []string) []string {
+	cleaned := uniqueCapabilities(capabilities)
+	slices.Sort(cleaned)
+
+	return cleaned
+}
+
+func marketAddedSensitiveCapability(capabilities []string) bool {
+	return slices.ContainsFunc(capabilities, capability.NeedsConfirmation)
 }
 
 func pluginMarketDetailInstallButton(settings Options, colors settingsTheme, entry market.Entry, label string, enabled bool) core.Node {

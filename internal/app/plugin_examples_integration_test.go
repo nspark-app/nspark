@@ -28,6 +28,11 @@ import (
 // CLI 新生成的权限示例先打包并安装到临时 Store，再以正式 Session 运行。
 func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 	requireWindowsStore(test)
+	// 同一原生测试进程只启动一次窗口宿主，避免跨窗口线程复用绘制设备。
+	var native *runnerHarness
+	if nsgotest.Target() != "" {
+		native = startRunnerHarness(test, time.Minute, nil)
+	}
 
 	for _, example := range []struct {
 		name       string
@@ -49,8 +54,8 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			if source == "" {
 				source = example.name
 			}
-			if source == "background" && nsgotest.Target() != "" {
-				test.Skip("后台计时示例需要隔离测试时钟")
+			if source == "open-url" && nsgotest.Target() != "" {
+				test.Skip("仅无头模式拦截链接，原生模式会启动系统浏览器")
 			}
 			if source == "window" && nsgotest.Target() != "windows" {
 				test.Skip("需要 NSGo Windows 原生窗口")
@@ -125,9 +130,20 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 					},
 				}
 			}
-			harness := startRunnerHarness(test, time.Minute, nil)
+			harness := native
+			if harness == nil {
+				// 无头图的所有者是当前子测试所在的 goroutine。
+				harness = startRunnerHarness(test, time.Minute, nil)
+			}
 			harness.sessions <- runnerSession
 			harness.open(test)
+			// 在子测试上下文取消前释放正文和子窗口，断言失败也要清理共享宿主。
+			defer func() {
+				harness.app.Post(harness.runner.Exit)
+				harness.surface.WaitFor("id:launcher-query", 3*time.Second)
+				harness.app.WaitUntil(3*time.Second, func() bool { return session.State().Phase == pluginruntime.PhaseClosed })
+			}()
+			harness.surface.WaitFor("id:example-action", 5*time.Second)
 			switch source {
 			case "storage":
 				verifyGeneratedStorage(test, harness)

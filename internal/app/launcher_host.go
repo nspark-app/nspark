@@ -53,6 +53,9 @@ type launcherHost struct {
 	// clipboard 保存最近一次显示的剪贴板内容；contextEntries 是据此匹配的插件入口。
 	clipboard      *core.Signal[*launcherClipboard]
 	contextEntries *core.Signal[*[]search.Entry]
+	// cancelClipboard 使上一轮异步读取、文件检查和图片转换失效，只在图线程调用。
+	cancelClipboard    context.CancelFunc
+	clipboardImageSlot chan struct{}
 	// autoPaste 返回自动粘贴窗口；nil 或 0 表示关闭。
 	autoPaste func() time.Duration
 	// lastClipboardChange 是轮询观察到的最近一次剪贴板变化时间，仅图线程读写。
@@ -75,6 +78,7 @@ type launcherHost struct {
 // launcherClipboard 是启动器用于内容匹配的剪贴板快照。
 // 图片或文件存在时优先于文本；Text 用于 over/regex 入口匹配和搜索栏文字预览。
 type launcherClipboard struct {
+	Pending  bool
 	Text     string
 	ImagePNG []byte
 	Files    []search.InputFile
@@ -89,6 +93,7 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		h.cx.Run(func() { h.lastPluginError = core.NewSignal(h.cx, "") })
 	}
 	if h.clipboard == nil {
+		h.clipboardImageSlot = make(chan struct{}, 1)
 		h.cx.Run(func() {
 			h.clipboard = core.NewSignal(h.cx, &launcherClipboard{})
 			empty := []search.Entry(nil)
@@ -102,22 +107,24 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		return nil
 	}
 	h.app.queryEntries = h.queryEntries
-	h.app.launcherShown = h.refreshClipboard
 	h.app.clipboardPreview = h.clipboardPreview
-	h.app.clipboardActive = func() bool {
-		if h.clipboard == nil {
-			return false
+	h.app.clipboardActive = func() bool { return h.clipboard.Get().active() }
+	h.app.clipboardPending = func() bool { return h.clipboard.Get().Pending }
+	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
+	h.app.launcherShown = func() {
+		if h.current == inst && inst.mode.GetUntracked() == panelModeLauncher {
+			h.refreshClipboard()
 		}
-		snapshot := h.clipboard.Get()
-		return snapshot != nil && (len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0 || strings.TrimSpace(snapshot.Text) != "")
 	}
 	h.app.dismissClipboard = func() {
-		h.setClipboardContext(launcherClipboard{})
+		if h.current == inst {
+			h.setClipboardContext(launcherClipboard{})
+		}
 	}
-	inst := &launcherInstance{mode: core.NewSignal(h.cx, panelModeLauncher)}
+	h.app.pasteClipboard = h.pasteClipboard
 	// 只有当前启动器的输入驱动动态搜索；分离或旧窗口的隐藏复位不覆盖结果。
 	h.app.dynamicQuery = func(text string) {
-		if h.current != inst || h.dynamicSearch == nil {
+		if h.current != inst || h.dynamicSearch == nil || h.clipboard.GetUntracked().active() {
 			return
 		}
 		h.dynamicSearch.SetQuery(text)
@@ -591,6 +598,7 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.dynamicSearch.SetQuery("")
+		h.setClipboardContext(launcherClipboard{})
 		h.current = nil
 	}
 }
@@ -611,6 +619,7 @@ func (h *launcherHost) remove(inst *launcherInstance) {
 	})
 	if h.current == inst {
 		h.dynamicSearch.SetQuery("")
+		h.setClipboardContext(launcherClipboard{})
 		h.current = nil
 	}
 }
@@ -631,44 +640,37 @@ func (h *launcherHost) refreshClipboard() {
 		h.setClipboardContext(launcherClipboard{})
 		return
 	}
-	cx := h.cx
 	fresh := !h.lastClipboardChange.IsZero() && time.Since(h.lastClipboardChange) <= window
 	if !fresh {
 		h.setClipboardContext(launcherClipboard{})
 		return
 	}
-	ctx := cx.Context()
-	cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
+	ctx := h.beginClipboardRead()
+	h.cx.ReadClipboardFiles(func(uris []string) {
 		if ctx.Err() != nil {
 			return
 		}
-		var imagePNG []byte
-		if ok && err == nil {
-			imagePNG = slices.Clone(img.PNG)
+		if len(uris) != 0 {
+			h.readClipboardFiles(ctx, uris)
+			return
 		}
-		cx.ReadClipboardFiles(func(uris []string) {
-			go func() {
-				files := clipboardFiles(ctx, uris)
-				cx.Post(func() {
-					if ctx.Err() != nil {
-						return
-					}
-					if len(imagePNG) > 0 || len(uris) > 0 {
-						h.setClipboardContext(launcherClipboard{ImagePNG: imagePNG, Files: files})
-						return
-					}
-					cx.ReadClipboard(func(text string) {
-						if ctx.Err() != nil {
-							return
-						}
-						if strings.TrimSpace(text) == "" {
-							h.setClipboardContext(launcherClipboard{})
-							return
-						}
-						h.setClipboardContext(launcherClipboard{Text: text})
-					})
-				})
-			}()
+		h.cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
+			if ctx.Err() != nil {
+				return
+			}
+			if err != nil {
+				h.setClipboardContext(launcherClipboard{})
+				return
+			}
+			if ok {
+				h.readClipboardImage(ctx, img.PNG)
+				return
+			}
+			h.cx.ReadClipboard(func(text string) {
+				if ctx.Err() == nil {
+					h.setClipboardContext(launcherClipboard{Text: text})
+				}
+			})
 		})
 	})
 }
@@ -708,7 +710,15 @@ func (h *launcherHost) watchClipboard() {
 
 // setClipboardContext 保存快照并按当前已安装记录重算内容入口。
 func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
+	if h.cancelClipboard != nil {
+		h.cancelClipboard()
+		h.cancelClipboard = nil
+	}
 	h.clipboard.Set(&snapshot)
+	if !snapshot.hasContent() {
+		h.contextEntries.Set(nil)
+		return
+	}
 	var records []catalog.Record
 	if h.settings.Plugins.State != nil {
 		records = h.settings.Plugins.State().Records
@@ -762,8 +772,7 @@ func (h *launcherHost) queryEntries(query string) []search.Entry {
 		return nil
 	}
 	if h.clipboard != nil {
-		if snapshot := h.clipboard.Get(); snapshot != nil &&
-			(len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0 || strings.TrimSpace(snapshot.Text) != "") {
+		if h.clipboard.Get().active() {
 			return nil
 		}
 	}
@@ -810,13 +819,21 @@ func fileInfos(files []search.InputFile) []manifest.FileInfo {
 	return infos
 }
 
-// clipboardPreview 返回搜索栏展示所需的剪贴板图片或文件；无内容时为 nil。
+func (snapshot *launcherClipboard) active() bool {
+	return snapshot.Pending || snapshot.hasContent()
+}
+
+func (snapshot *launcherClipboard) hasContent() bool {
+	return len(snapshot.ImagePNG) > 0 || len(snapshot.Files) > 0 || strings.TrimSpace(snapshot.Text) != ""
+}
+
+// clipboardPreview 返回搜索栏展示所需的剪贴板内容；无内容时为 nil。
 func (h *launcherHost) clipboardPreview() *search.Input {
 	if h == nil || h.clipboard == nil {
 		return nil
 	}
 	snapshot := h.clipboard.Get()
-	if snapshot == nil || (len(snapshot.ImagePNG) == 0 && len(snapshot.Files) == 0 && strings.TrimSpace(snapshot.Text) == "") {
+	if !snapshot.hasContent() {
 		return nil
 	}
 	return &search.Input{Text: snapshot.Text, ImagePNG: snapshot.ImagePNG, Files: snapshot.Files}

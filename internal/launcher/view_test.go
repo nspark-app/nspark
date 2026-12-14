@@ -1432,6 +1432,40 @@ func requireSelected(t *testing.T, app *nsgotest.App, want string) {
 	}
 }
 
+func TestViewPastesIntoCurrentEdit(test *testing.T) {
+	var pasted []core.PasteEvent
+	app := startView(test, launcher.Options{
+		Index:          staticIndex(nil),
+		PasteClipboard: func(event core.PasteEvent) { pasted = append(pasted, event) },
+	})
+	app.Type(queryField, "前😀旧后")
+	app.Select(queryField, 3, 4)
+	app.Paste(queryField, core.PasteEvent{Text: "新🌟\r\n行\n"})
+	requireQuery(test, app, "前😀新🌟 行后")
+	if got := app.Find(queryField).Selection; got != (core.TextRange{Start: 8, End: 8}) {
+		test.Fatalf("粘贴后光标 = %+v", got)
+	}
+	app.Paste(queryField, core.PasteEvent{Text: "!"})
+	requireQuery(test, app, "前😀新🌟 行!后")
+	app.Select(queryField, 0, 10)
+	app.Paste(queryField, core.PasteEvent{Text: " "})
+	app.Paste(queryField, core.PasteEvent{Text: "补充"})
+	requireQuery(test, app, " 补充")
+	app.Compose(queryField, "shuru")
+	app.Paste(queryField, core.PasteEvent{Text: "候选期间"})
+	app.Compose(queryField, "")
+	requireQuery(test, app, " 补充")
+	if len(pasted) != 0 {
+		test.Fatal("普通编辑进入了剪贴板匹配")
+	}
+	app.Clear(queryField)
+	app.Paste(queryField, core.PasteEvent{Text: "  原文\r\n保留 "})
+	requireQuery(test, app, "")
+	if len(pasted) != 1 || pasted[0].Text != "  原文\r\n保留 " {
+		test.Fatal("空输入粘贴未保留文本原文")
+	}
+}
+
 // TestViewShowsClipboardContextEntries 验证剪贴板内容匹配入口在空查询下优先展示，
 // 并把输入上下文随打开请求交给宿主。
 func TestViewShowsClipboardContextEntries(t *testing.T) {
@@ -1490,7 +1524,7 @@ func TestViewClipboardWithoutPluginsShowsEmptyHint(t *testing.T) {
 	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
 		recent := core.NewSignalFunc(cx, []search.Entry{{ID: "recent-entry", Title: "最近使用项", Kind: search.Application}}, nil)
 		return launcher.View(cx, launcher.Options{
-			Index:           staticIndex(nil),
+			Index:           staticIndex(recent.GetUntracked()),
 			Recent:          recent,
 			ContextEntries:  func() []search.Entry { return nil },
 			ClipboardActive: func() bool { return true },
@@ -1503,6 +1537,11 @@ func TestViewClipboardWithoutPluginsShowsEmptyHint(t *testing.T) {
 	}
 	if app.Exists(`role:option "最近使用项"`) {
 		t.Fatal("剪贴板内容存在时仍回落到最近使用")
+	}
+	app.Type(queryField, "最近")
+	app.WaitFor(emptyState, time.Second)
+	if app.Exists(resultOptions) {
+		t.Fatal("无可用插件时，二次筛选不应退回普通结果")
 	}
 }
 

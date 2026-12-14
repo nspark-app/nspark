@@ -72,10 +72,16 @@ type Options struct {
 	// ClipboardActive 报告剪贴板是否持有可匹配的文字、图片或文件；为真时即使
 	// 没有匹配插件也不回落到最近使用。
 	ClipboardActive func() bool
+	// ClipboardPending 在后台检查文件或转换图片期间暂缓展示空结果提示。
+	ClipboardPending func() bool
+	// PasteClipboard 接收手动粘贴的内容快照，已有查询时的纯文本由输入框直接编辑。
+	PasteClipboard func(core.PasteEvent)
 	// DismissClipboard 清除当前剪贴板粘贴态，回到普通搜索/最近使用。
 	DismissClipboard func()
 	// OnShown 在窗口从隐藏转为可见时调用，用于重新读取剪贴板内容。
 	OnShown func()
+	// OnHidden 在窗口隐藏时清理本次唤起的剪贴板快照与待处理任务。
+	OnHidden func()
 	// OnQuery 在已提交查询变化时调用（空查询包含隐藏复位），宿主据此驱动
 	// 主搜索之外的异步动态搜索；视图不等待动态结果，也不阻塞静态匹配。
 	OnQuery func(string)
@@ -369,6 +375,9 @@ func (s *state) watchVisibility() {
 		s.inputGeneration.Set(s.inputGeneration.GetUntracked() + 1)
 		if !visible {
 			s.resetForHide()
+			if s.opts.OnHidden != nil {
+				s.opts.OnHidden()
+			}
 		} else if s.opts.OnShown != nil {
 			s.opts.OnShown()
 		}
@@ -403,6 +412,48 @@ func (s *state) resetForHide() {
 func (s *state) inputChanged(cx *core.Scope, text string) {
 	s.editing.Set(text)
 	s.scheduleQueryUpdate(cx)
+}
+
+// bindPaste 在当前输入节点内跟踪 UTF-16 选区，不让旧窗口的光标影响新会话。
+func (s *state) bindPaste(field *core.Input) {
+	if s.opts.PasteClipboard == nil {
+		return
+	}
+	end := core.UTF16Len(s.editing.GetUntracked())
+	selection := core.TextRange{Start: end, End: end}
+	field.OnSelectionChange = func(value core.TextRange) { selection = value }
+	// Windows 同一次粘贴可能同时报告路径文本和文件，统一接管以免重复插入。
+	field.PasteBehavior = core.PasteReport
+	field.OnPaste = func(event core.PasteEvent) {
+		if s.composition.GetUntracked().Composing {
+			return
+		}
+		text := s.editing.GetUntracked()
+		hasAttachment := len(event.URIs) > 0 || len(event.Files) > 0
+		if !hasAttachment && text == "" && strings.TrimSpace(event.Text) == "" {
+			return
+		}
+		if hasAttachment || text == "" {
+			s.opts.PasteClipboard(event)
+			s.errMsg.Set("")
+			s.expanded.Set(false)
+			s.selected.Set(firstItemID(s.items.GetUntracked()))
+			return
+		}
+
+		// 与 NSGo 的 Windows 单行编辑一致，去掉末尾换行并把其余换行替换为空格。
+		insert := strings.TrimRight(event.Text, "\r\n")
+		if insert == "" {
+			return
+		}
+		insert = strings.NewReplacer("\r\n", " ", "\r", " ", "\n", " ").Replace(insert)
+		left := core.UTF16Offset(text, min(selection.Start, selection.End))
+		right := core.UTF16Offset(text, max(selection.Start, selection.End))
+		field.OnChange(text[:left] + insert + text[right:])
+		caret := core.UTF16Len(text[:left]) + core.UTF16Len(insert)
+		selection = core.TextRange{Start: caret, End: caret}
+		field.Ref.SetSelection(caret, caret)
+	}
 }
 
 // compositionChanged 只跟随公开组合状态；最终文本始终取自 OnChange，不猜测候选内容。
@@ -577,7 +628,7 @@ func (s *state) matchItems() []search.Entry {
 			return search.NewIndex(entries).Match(query)
 		}
 		// 有内容但没有声明该类型的插件：保持粘贴态，不退回最近使用。
-		if strings.TrimSpace(query) == "" && s.clipboardActive() {
+		if s.clipboardActive() {
 			return nil
 		}
 	}

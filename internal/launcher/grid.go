@@ -160,7 +160,7 @@ func (s *state) searchBar(colors palette) core.Node {
 				})
 				// 旧 Scope 的帧已随销毁取消；视觉重建后由新 Scope 继续发布普通编辑。
 				s.scheduleQueryUpdate(input)
-				return core.Input{
+				field := core.Input{
 					TestID: "launcher-query",
 					Role:   core.RoleSearchField,
 					Label:  "搜索应用和设置",
@@ -188,6 +188,8 @@ func (s *state) searchBar(colors palette) core.Node {
 						PlaceholderColor: colors.placeholder,
 					},
 				}
+				s.bindPaste(&field)
+				return field
 			})},
 		},
 		core.View{TestID: "launcher-drag-space", Style: core.Style{FlexGrow: 1, Height: core.Pct(100)}},
@@ -356,6 +358,9 @@ func (s *state) results(cx *core.Scope) core.Node {
 	})
 
 	if len(visible) == 0 {
+		if s.opts.ClipboardPending != nil && s.opts.ClipboardPending() {
+			return nil
+		}
 		// 无历史时只显示搜索栏，不伪造最近记录。
 		if idle {
 			if s.opts.ClipboardActive != nil && s.opts.ClipboardActive() {

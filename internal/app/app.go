@@ -86,8 +86,10 @@ type Application struct {
 	// 上下文时由启动器调用。
 	queryEntries     func(string) []search.Entry
 	launcherShown    func()
+	pasteClipboard   func(core.PasteEvent)
 	clipboardPreview func() *search.Input
 	clipboardActive  func() bool
+	clipboardPending func() bool
 	dismissClipboard func()
 	// dynamicQuery 在已提交查询变化时驱动隐藏会话的动态搜索；nil 时禁用。
 	dynamicQuery func(string)
@@ -456,7 +458,9 @@ func (a *Application) launcherContent(
 				}
 				return a.dynamicEntries()
 			},
-			OnShown: a.launcherShown,
+			OnShown:        a.launcherShown,
+			OnHidden:       a.dismissClipboard,
+			PasteClipboard: a.pasteClipboard,
 			ClipboardPreview: func() *search.Input {
 				if a.clipboardPreview == nil {
 					return nil
@@ -469,14 +473,11 @@ func (a *Application) launcherContent(
 				}
 				return a.clipboardActive()
 			},
-			DismissClipboard: func() {
-				if a.dismissClipboard != nil {
-					a.dismissClipboard()
-				}
-			},
-			Detached:      func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
-			Hide:          window.Hide,
-			WindowVisible: window.Visible,
+			DismissClipboard: a.dismissClipboard,
+			ClipboardPending: a.clipboardPending,
+			Detached:         func() bool { return mainPanel() != nil && mainPanel().detached.Get() },
+			Hide:             window.Hide,
+			WindowVisible:    window.Visible,
 			Open: func(entry search.Entry) error {
 				// 动态结果先交给产生它的隐藏会话；插件决定是否进入页面。
 				if entry.Dynamic != nil {

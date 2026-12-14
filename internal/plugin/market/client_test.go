@@ -3,10 +3,12 @@ package market
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -304,5 +306,48 @@ func TestDownloadHonorsCancellation(t *testing.T) {
 	client := &Client{ReleaseBaseURL: server.URL}
 	if _, err := client.Download(ctx, testEntry(), t.TempDir()); !errors.Is(err, ErrDownload) {
 		t.Fatalf("Download() error = %v, want ErrDownload", err)
+	}
+}
+
+// 模拟响应正文已被缓冲，取消时最后一次读取仍能正常完成。
+type cancelOnRead struct {
+	reader io.Reader
+	cancel context.CancelFunc
+}
+
+func (body cancelOnRead) Read(data []byte) (int, error) {
+	count, err := body.reader.Read(data)
+	body.cancel()
+	return count, err
+}
+
+func TestMarketCancellationBeforePublish(test *testing.T) {
+	for _, scenario := range []string{"catalog", "asset"} {
+		test.Run(scenario, func(test *testing.T) {
+			directory := test.TempDir()
+			ctx, cancel := context.WithCancel(test.Context())
+			defer cancel()
+			client := &Client{
+				CatalogURL: "https://market.example.test/catalog.json", Cache: &Cache{Path: filepath.Join(directory, "catalog.json")},
+				HTTPClient: marketIconRoundTripFunc(func(*http.Request) (*http.Response, error) {
+					body := cancelOnRead{reader: strings.NewReader(validCatalogJSON), cancel: cancel}
+					return &http.Response{StatusCode: http.StatusOK, Body: io.NopCloser(body)}, nil
+				}),
+			}
+			if scenario == "catalog" {
+				snapshot, err := client.Refresh(ctx)
+				if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrFetch) || snapshot.FetchedAt != "" {
+					test.Errorf("取消后仍发布目录: %v", err)
+				}
+			} else {
+				path, err := client.Download(ctx, testEntry(), directory)
+				if !errors.Is(err, context.Canceled) || !errors.Is(err, ErrDownload) || path != "" {
+					test.Errorf("取消后仍发布安装包: %v", err)
+				}
+			}
+			if entries, err := os.ReadDir(directory); err != nil || len(entries) != 0 {
+				test.Fatalf("取消后留下文件: %v, %v", entries, err)
+			}
+		})
 	}
 }

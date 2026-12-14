@@ -80,6 +80,9 @@ func (client *Client) Refresh(ctx context.Context) (Snapshot, error) {
 		Source:    SourceOfficial,
 		FetchedAt: client.now().UTC().Format(time.RFC3339),
 	}
+	if err := ctx.Err(); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: %w", ErrFetch, err)
+	}
 	// 缓存写失败不影响本次已校验的目录；下次刷新会继续尝试。
 	if client.Cache != nil {
 		_ = client.Cache.Save(snapshot)
@@ -173,6 +176,10 @@ func (client *Client) Download(ctx context.Context, entry Entry, dir string) (st
 	if err := temp.Close(); err != nil {
 		return "", fmt.Errorf("%w: close asset: %w", ErrDownload, err)
 	}
+	// 响应可能已全部缓冲，读取成功后仍要在发布前核对取消状态。
+	if err := ctx.Err(); err != nil {
+		return "", fmt.Errorf("%w: %w", ErrDownload, err)
+	}
 	if err := os.Rename(tempName, final); err != nil {
 		return "", fmt.Errorf("%w: publish asset: %w", ErrDownload, err)
 	}
@@ -195,6 +202,9 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 	}
 	var lastErr error
 	for attempt := 0; attempt < requestAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		attemptCtx, cancel := context.WithTimeout(ctx, timeout)
 		request, err := http.NewRequestWithContext(attemptCtx, http.MethodGet, endpoint, nil)
 		if err != nil {

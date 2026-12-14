@@ -152,11 +152,19 @@ func TestClipboardPasteAfterAutoRead(test *testing.T) {
 	}
 	directory := test.TempDir()
 	harness := startDetachHarness(test)
+	harness.app.Post(harness.host.watchClipboard)
+	harness.app.Settle()
+	var observed bool
+	harness.app.Post(func() { observed = harness.host.clipboardCountKnown })
+	harness.app.Settle()
+	if !observed {
+		test.Fatal("启动时没有读取剪贴板序号")
+	}
 	surface := windowSurfaces(harness.app)[0]
 	harness.app.ClipboardFiles = []string{clipboardTestURI(directory)}
+	harness.app.ClipboardChangeCount++
 	harness.app.Post(func() {
 		harness.host.autoPaste = func() time.Duration { return time.Minute }
-		harness.host.lastClipboardChange = time.Now()
 		harness.host.current.panel.Hide()
 	})
 	harness.app.Settle()
@@ -168,6 +176,16 @@ func TestClipboardPasteAfterAutoRead(test *testing.T) {
 	surface.Paste("id:launcher-query", core.PasteEvent{Text: "替换目录"})
 	if surface.Exists("id:launcher-clipboard-file") || surface.Find("id:launcher-clipboard-text-value").Text != "替换目录" {
 		test.Fatal("手动粘贴没有替换自动带入的目录")
+	}
+	harness.app.Post(func() {
+		harness.host.lastClipboardChange = time.Now().Add(-2 * time.Minute)
+		harness.host.current.panel.Hide()
+	})
+	harness.app.Settle()
+	harness.app.Post(harness.host.focus)
+	surface.WaitFor("id:launcher-query", time.Second)
+	if surface.Exists("id:launcher-clipboard-file") || surface.Exists("id:launcher-clipboard-text") {
+		test.Fatal("超出自动粘贴时间窗的旧剪贴板仍被带入")
 	}
 }
 

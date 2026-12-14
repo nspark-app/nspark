@@ -58,7 +58,9 @@ type launcherHost struct {
 	// autoPaste 返回自动粘贴窗口；nil 或 0 表示关闭。
 	autoPaste func() time.Duration
 	// lastClipboardChange 是轮询观察到的最近一次剪贴板变化时间，仅图线程读写。
-	lastClipboardChange time.Time
+	lastClipboardChange  time.Time
+	clipboardChangeCount int64
+	clipboardCountKnown  bool
 	// dynamicSearch 管理 mainPush 隐藏会话；未接线时为 nil。
 	dynamicSearch *dynamicSearchHost
 	// noUIEntries 管理显式触发、限时运行的一次性无界面入口。
@@ -632,12 +634,23 @@ func (h *launcherHost) refreshClipboard() {
 		h.setClipboardContext(launcherClipboard{})
 		return
 	}
-	fresh := !h.lastClipboardChange.IsZero() && time.Since(h.lastClipboardChange) <= window
-	if !fresh {
-		h.setClipboardContext(launcherClipboard{})
-		return
-	}
-	ctx := h.beginClipboardRead()
+	h.setClipboardContext(launcherClipboard{})
+	ctx := h.beginClipboardRequest()
+	h.cx.ClipboardChangeCount(func(count int64) {
+		if ctx.Err() != nil {
+			return
+		}
+		h.observeClipboardChangeCount(count)
+		if h.lastClipboardChange.IsZero() || time.Since(h.lastClipboardChange) > window {
+			h.setClipboardContext(launcherClipboard{})
+			return
+		}
+		h.clipboard.Set(&launcherClipboard{Pending: true})
+		h.readClipboardContext(ctx)
+	})
+}
+
+func (h *launcherHost) readClipboardContext(ctx context.Context) {
 	h.cx.ReadClipboardFiles(func(uris []string) {
 		if ctx.Err() != nil {
 			return
@@ -669,35 +682,36 @@ func (h *launcherHost) refreshClipboard() {
 
 // watchClipboard 每秒轮询剪贴板序列号，记录最近一次复制的时间。
 //
-// NSGo 0.5.0 没有剪贴板变更订阅，只能轮询；计数相同表示内容未变。轮询归
+// NSGo 0.5.0 没有剪贴板变更订阅，只能轮询；计数相同表示内容未变。启动时先
+// 建立基线，后续每秒检查一次；窗口显示时也会主动读取计数以降低轮询竞态。轮询归
 // 应用根作用域，退出时随 owner 停止。序列号不可用时不清空已有时间。
 func (h *launcherHost) watchClipboard() {
 	if h == nil || h.cx == nil {
 		return
 	}
 	cx := h.cx
-	observed := int64(-2)
 	var tick func()
 	tick = func() {
-		cx.AfterFunc(time.Second, func() {
+		cx.ClipboardChangeCount(func(count int64) {
 			if cx.Disposed() {
 				return
 			}
-			cx.ClipboardChangeCount(func(count int64) {
-				if cx.Disposed() {
-					return
-				}
-				if count >= 0 && observed >= 0 && count != observed {
-					h.lastClipboardChange = time.Now()
-				}
-				if count >= 0 {
-					observed = count
-				}
-				tick()
-			})
+			h.observeClipboardChangeCount(count)
+			cx.AfterFunc(time.Second, tick)
 		})
 	}
 	tick()
+}
+
+func (h *launcherHost) observeClipboardChangeCount(count int64) {
+	if count < 0 {
+		return
+	}
+	if h.clipboardCountKnown && count != h.clipboardChangeCount {
+		h.lastClipboardChange = time.Now()
+	}
+	h.clipboardChangeCount = count
+	h.clipboardCountKnown = true
 }
 
 // setClipboardContext 发布新快照并取消上一轮读取。

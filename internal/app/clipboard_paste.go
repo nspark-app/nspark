@@ -35,6 +35,13 @@ func (h *launcherHost) pasteClipboard(event core.PasteEvent) {
 func (h *launcherHost) beginClipboardRead() context.Context {
 	h.dynamicSearch.SetQuery("")
 	h.setClipboardContext(launcherClipboard{Pending: true})
+	return h.beginClipboardRequest()
+}
+
+func (h *launcherHost) beginClipboardRequest() context.Context {
+	if h.cancelClipboard != nil {
+		h.cancelClipboard()
+	}
 	var ctx context.Context
 	h.cx.Run(func() { ctx, h.cancelClipboard = context.WithCancel(h.cx.Context()) })
 	return ctx

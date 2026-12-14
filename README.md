@@ -231,6 +231,8 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 
 2026-12-14 的 Windows 原生集成回归进一步通过正式宿主分离三个隔离假会话，并直接读取其实际 HWND 属性：内嵌和新建启动器没有插件身份，同一插件的两个不同窗口取得相同身份，不同插件身份不同，设置新窗口不会改写已有窗口，分离前后复用同一 HWND。该属性测试不等同于任务栏视觉分组、参考软件行为或真实插件端到端验收。
 
+同日的 Windows 平台集成测试还验证 PNG 转换得到的大、小图标都可从真实 HWND 读回，强制 GC 后仍有效，并在清理时先解绑再调用图标释放函数。它不验证最终像素观感或任务栏显示。
+
 ## 插件临时目录
 
 已声明并获授 `plugin.storage` 的普通插件会话，可用 `host.call("plugin.storage.getTempDirectory", {version: 1})` 查询自身的临时目录，返回 `{version: 1, path: string}`。请求不接受路径、插件 ID 或其他字段；方法沿用存储桥的 25 秒协作式超时和每会话 4 个并发操作上限，并随会话关闭撤除。类型声明包含在 `nspark/storage` 的 DTO 中，不新增运行时 JS 模块。

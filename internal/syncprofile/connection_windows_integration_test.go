@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -65,7 +66,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			var mutex sync.Mutex
 			var payload []byte
 			writes, reads := 0, 0
-			const version = "0123456789abcdef0123456789abcdef01234567"
+			version := func() string { return fmt.Sprintf("%040x", writes) }
 			server := httptest.NewTLSServer(http.HandlerFunc(func(response http.ResponseWriter, request *http.Request) {
 				mutex.Lock()
 				defer mutex.Unlock()
@@ -76,7 +77,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						response.WriteHeader(http.StatusUnauthorized)
 						return
 					}
-					response.Header().Set("ETag", `"`+version+`"`)
+					response.Header().Set("ETag", `"`+version()+`"`)
 				} else if request.Header.Get("Authorization") != "Bearer test-only-access-secret" ||
 					request.URL.Path != "/api/v3/repos/example/config/contents/sync/nspark.enc" {
 					test.Error("GitHub target or credential mismatch")
@@ -94,7 +95,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						_, _ = response.Write(payload)
 					} else {
 						data, err := json.Marshal(map[string]any{
-							"type": "file", "encoding": "base64", "sha": version,
+							"type": "file", "encoding": "base64", "sha": version(),
 							"size": len(payload), "content": base64.StdEncoding.EncodeToString(payload),
 						})
 						if err != nil {
@@ -103,6 +104,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						_, _ = response.Write(data)
 					}
 				case http.MethodPut:
+					previous := version()
 					writes++
 					body, err := io.ReadAll(request.Body)
 					if err != nil {
@@ -110,10 +112,11 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 					}
 					if kind == syncprofile.WebDAV {
 						if writes == 1 && request.Header.Get("If-None-Match") != "*" ||
-							writes == 2 && request.Header.Get("If-Match") != `"`+version+`"` {
+							writes > 1 && request.Header.Get("If-Match") != `"`+previous+`"` {
 							test.Error("missing WebDAV create or update condition")
 						}
 						payload = body
+						response.Header().Set("ETag", `"`+version()+`"`)
 						response.WriteHeader(http.StatusCreated)
 					} else {
 						var put struct {
@@ -123,7 +126,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						if err := json.Unmarshal(body, &put); err != nil {
 							test.Error(err)
 						}
-						if writes == 1 && put.SHA != "" || writes == 2 && put.SHA != version {
+						if writes == 1 && put.SHA != "" || writes > 1 && put.SHA != previous {
 							test.Error("incorrect GitHub create or update SHA")
 						}
 						payload, err = base64.StdEncoding.DecodeString(put.Content)
@@ -131,7 +134,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 							test.Error(err)
 						}
 						response.WriteHeader(http.StatusCreated)
-						_, _ = response.Write([]byte(`{"content":{"sha":"` + version + `"}}`))
+						_, _ = response.Write([]byte(`{"content":{"sha":"` + version() + `"}}`))
 					}
 				default:
 					test.Error("unexpected request method")
@@ -211,6 +214,35 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			if err != nil || !reflect.DeepEqual(restored, completed) {
 				test.Fatalf("applied readback: %v", err)
 			}
+			// 独立目录模拟第二台设备，不共享 profile 身份、修订号或应用检查点。
+			otherDirectory := test.TempDir()
+			other, err := syncprofile.Create(test.Context(), otherDirectory, target)
+			if err != nil {
+				test.Fatal(err)
+			}
+			defer other.Close()
+			peer, err := other.Connect(test.Context(), connectionOptions(test, other, server.Client()))
+			if err != nil {
+				test.Fatal(err)
+			}
+			peerPlan, err := peer.Prepare(test.Context(), []byte(passphrase), syncflow.RecordedRequest{
+				Enabled: true, Local: localSnapshot(test),
+			})
+			if err != nil {
+				test.Fatal(err)
+			}
+			defer peerPlan.Discard()
+			peerCommit, err := peerPlan.Commit(test.Context(), []byte(passphrase), nil)
+			if err != nil {
+				test.Fatal(err)
+			}
+			peerApplied, err := peer.CompleteApplied(test.Context(), []byte(passphrase), peerCommit.RecoveryRevision, data)
+			if err != nil || peerApplied.JournalRevision == completed.JournalRevision {
+				test.Fatalf("第二台设备未建立独立基线: %v", err)
+			}
+			if err := other.Close(); err != nil {
+				test.Fatal(err)
+			}
 			const next = "replacement-sync-passphrase"
 			rotated, err := connection.RotatePassphrase(test.Context(), []byte(passphrase), []byte(next))
 			if err != nil || rotated.Generation != result.Generation || rotated.RemoteVersion == "" {
@@ -219,6 +251,36 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			restored, err = connection.ReadApplied(test.Context(), []byte(next))
 			if err != nil || !reflect.DeepEqual(restored.Baseline, completed.Baseline) || !bytes.Equal(restored.Checkpoint, completed.Checkpoint) {
 				test.Fatalf("换钥后无法读取配对状态: %v", err)
+			}
+			other, err = syncprofile.Open(test.Context(), otherDirectory)
+			if err != nil {
+				test.Fatal(err)
+			}
+			defer other.Close()
+			peer, err = other.Connect(test.Context(), connectionOptions(test, other, server.Client()))
+			if err != nil {
+				test.Fatal(err)
+			}
+			reconciled, err := peer.RotatePassphrase(test.Context(), []byte(passphrase), []byte(next))
+			if err != nil || reconciled != rotated {
+				test.Fatalf("第二台设备未复用已确认的远端版本: %v", err)
+			}
+			paired, err := peer.ReadApplied(test.Context(), []byte(next))
+			if err != nil || paired.JournalRevision == peerApplied.JournalRevision || !reflect.DeepEqual(paired.Baseline, peerApplied.Baseline) {
+				test.Fatalf("第二台设备的基线未保留: %v", err)
+			}
+			local := paired.Baseline.Snapshot.Clone()
+			local["preferences"].Fields["appearance"] = []byte(`"light"`)
+			preview, err := peer.Prepare(test.Context(), []byte(next), syncflow.RecordedRequest{
+				Enabled: true, Local: local, AppliedRevision: paired.JournalRevision,
+			})
+			if err != nil {
+				test.Fatal(err)
+			}
+			defer preview.Discard()
+			merged, err := preview.Resolve(nil)
+			if err != nil || !reflect.DeepEqual(merged, local) {
+				test.Fatalf("换钥后的预览丢失本机修改: %v", err)
 			}
 			journalBytes, err := os.ReadFile(filepath.Join(directory, "state.json"))
 			if err != nil {
@@ -230,7 +292,7 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			}
 			mutex.Lock()
 			defer mutex.Unlock()
-			if reads != 3 || writes != 2 {
+			if reads != 6 || writes != 3 {
 				test.Fatalf("unexpected remote operations: reads=%d writes=%d", reads, writes)
 			}
 			for _, secret := range []string{passphrase, next, "test-only-access-secret"} {

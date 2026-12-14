@@ -184,9 +184,10 @@ host.call("titleSearch.configure", {version:1, placeholder:"输入法验证"}).t
 	}
 	app.Commit("id:title-search", "你")
 	app.WaitUntil(time.Second, func() bool {
-		state, _ = search.Read()
-		return !state.Composing && state.Query == "你"
+		return strings.Contains(app.Find("id:search-events").Text, `"query":"你"`)
 	})
+	app.Post(func() { state, _ = search.Read() })
+	app.Settle()
 	if state.Composing || state.Text != "你" || state.Query != "你" {
 		t.Fatalf("原生 IME 完成没有发布最终输入：%+v", state)
 	}

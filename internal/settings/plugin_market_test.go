@@ -181,6 +181,25 @@ func TestPluginMarketListDistinguishesThirdPartySource(t *testing.T) {
 	}
 }
 
+func TestPluginMarketDetailScopesDownloadFailure(test *testing.T) {
+	harness := startMarketTest(test)
+	harness.openMarket(test)
+	first, second := marketTestEntry(), marketTestEntry()
+	second.ID = "dev.example.another"
+	const message = "下载请求已达频率上限"
+	harness.publish(test, MarketState{Entries: []market.Entry{first, second}, DownloadErrorID: first.ID, DownloadError: message})
+	for _, entry := range []market.Entry{first, second} {
+		if !harness.surface.Exists("text:" + message) {
+			test.Fatal("市场列表未展示下载错误")
+		}
+		harness.surface.Press("id:plugin-market-entry-latest-" + entry.ID)
+		if harness.surface.Exists("text:"+message) != (entry.ID == first.ID) {
+			test.Fatalf("下载错误未按插件区分：%s", entry.ID)
+		}
+		harness.surface.Press("id:plugin-market-detail-back")
+	}
+}
+
 func TestPluginMarketUnknownSourceIsUnverified(test *testing.T) {
 	harness := startMarketTest(test)
 	harness.openMarket(test)

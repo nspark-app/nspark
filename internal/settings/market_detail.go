@@ -40,6 +40,9 @@ func pluginMarketDetailView(settings Options, pluginState installflow.State, col
 	}
 	label, enabled := pluginMarketInstallLabel(settings, pluginState, snapshot, entry)
 	body := core.View{Style: core.Style{Direction: core.Column, Padding: core.Edges{Top: 16, Right: 20, Bottom: 32, Left: 20}}, Children: []core.Node{
+		core.Show{When: func() bool { return snapshot.DownloadErrorID == entry.ID && snapshot.DownloadError != "" }, Then: func(*core.Scope) core.Node {
+			return pluginMarketStatusView(colors, snapshot.DownloadError, true)
+		}},
 		marketDetailHero(entry, source, asset, colors, settings.Market.OpenURL),
 		marketDetailTabs(page, colors),
 		core.Show{When: func() bool { return page.detailTab.Get() == "details" }, Then: func(*core.Scope) core.Node { return marketDetailDescription(entry, source, colors) }},

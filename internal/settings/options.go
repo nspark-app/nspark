@@ -318,6 +318,8 @@ type MarketState struct {
 	ThirdPartyFetchedAt string
 	ThirdPartyError     string
 	Error               string
+	DownloadError       string
+	DownloadErrorID     string
 	Installing          string
 }
 

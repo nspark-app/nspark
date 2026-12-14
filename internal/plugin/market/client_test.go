@@ -8,7 +8,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -143,6 +145,79 @@ func TestRefreshRetriesTransientServerError(t *testing.T) {
 	}
 	if attempts != 2 {
 		t.Fatalf("attempts = %d, want 2", attempts)
+	}
+}
+
+func TestMarketRateLimitCooldown(test *testing.T) {
+	start := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	for _, fixture := range []struct {
+		name                    string
+		status                  int
+		retry, remaining, reset string
+		wait                    time.Duration
+	}{
+		{name: "请求过多", status: 429, retry: "12", wait: 12 * time.Second},
+		{name: "重试日期", status: 403, retry: start.Add(45 * time.Second).Format(http.TimeFormat), wait: 45 * time.Second},
+		{name: "配额用尽", status: 403, remaining: "0", reset: strconv.FormatInt(start.Unix()+90, 10), wait: 90 * time.Second},
+		{name: "最后一次成功请求", status: 200, remaining: "0", reset: strconv.FormatInt(start.Unix()+30, 10), wait: 30 * time.Second},
+		{name: "无期限", status: 429, wait: time.Minute},
+		{name: "无效期限", status: 429, retry: "invalid", wait: time.Minute},
+		{name: "普通禁止访问", status: 403},
+	} {
+		test.Run(fixture.name, func(test *testing.T) {
+			var calls atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if calls.Add(1) == 1 {
+					writer.Header().Set("Retry-After", fixture.retry)
+					writer.Header().Set("X-RateLimit-Remaining", fixture.remaining)
+					writer.Header().Set("X-RateLimit-Reset", fixture.reset)
+					writer.WriteHeader(fixture.status)
+				}
+				writer.Write([]byte(validCatalogJSON))
+			}))
+			defer server.Close()
+			now := start
+			client := &Client{CatalogURL: server.URL, Now: func() time.Time { return now }}
+			_, err := client.Refresh(test.Context())
+			if errors.Is(err, ErrRateLimited) != (fixture.wait > 0 && fixture.status != 200) ||
+				errors.Is(err, ErrFetch) != (fixture.status != 200) {
+				test.Fatalf("首次请求错误分类不正确：%v", err)
+			}
+			if fixture.wait > 0 {
+				now = start.Add(fixture.wait - time.Millisecond)
+				if _, err := client.Refresh(test.Context()); !errors.Is(err, ErrRateLimited) || calls.Load() != 1 {
+					test.Fatalf("冷却期间重复请求：%v，调用 %d 次", err, calls.Load())
+				}
+			}
+			now = start.Add(fixture.wait)
+			if _, err := client.Refresh(test.Context()); err != nil || calls.Load() != 2 {
+				test.Fatalf("未按时恢复请求：%v，调用 %d 次", err, calls.Load())
+			}
+		})
+	}
+}
+
+func TestMarketRateLimitPreservesCacheAndOtherHosts(test *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	other := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		writer.Write([]byte(validCatalogJSON))
+	}))
+	defer other.Close()
+	client := &Client{CatalogURL: other.URL, ReleaseBaseURL: server.URL, Cache: &Cache{Path: filepath.Join(test.TempDir(), "catalog.json")}}
+	if _, err := client.Download(test.Context(), testEntry(), test.TempDir()); !errors.Is(err, ErrDownload) || !errors.Is(err, ErrRateLimited) {
+		test.Fatalf("未识别下载限流：%v", err)
+	}
+	seed, err := client.Refresh(test.Context())
+	if err != nil {
+		test.Fatalf("其他来源被错误限流：%v", err)
+	}
+	client.CatalogURL = server.URL
+	stale, err := client.Refresh(test.Context())
+	if !errors.Is(err, ErrRateLimited) || stale.FetchedAt != seed.FetchedAt || len(stale.Plugins) != 1 {
+		test.Fatalf("限流时未保留目录缓存：%v %+v", err, stale)
 	}
 }
 

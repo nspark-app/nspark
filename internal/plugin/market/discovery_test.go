@@ -186,8 +186,8 @@ func TestDiscoverThirdPartyPreservesCacheOnRepositoryRequestFailure(t *testing.T
 		GitHubAPIBaseURL:     server.URL,
 		ThirdPartyCache:      cache,
 	}
-	if _, err := client.DiscoverThirdParty(t.Context()); !errors.Is(err, ErrDiscovery) {
-		t.Fatalf("DiscoverThirdParty() error = %v, want ErrDiscovery", err)
+	if _, err := client.DiscoverThirdParty(t.Context()); !errors.Is(err, ErrDiscovery) || !errors.Is(err, ErrRateLimited) {
+		t.Fatalf("未识别第三方 Release 限流：%v", err)
 	}
 	got, err := cache.Load()
 	if err != nil || !reflect.DeepEqual(got, want) {
@@ -238,7 +238,7 @@ func TestDiscoverThirdPartyReplacesCacheOnlyWithCompleteResults(test *testing.T)
 				if err != nil || len(snapshot.Plugins) != 0 || !reflect.DeepEqual(snapshot, cached) {
 					test.Fatalf("合法空列表未更新缓存: %v", err)
 				}
-			} else if !errors.Is(err, ErrDiscovery) || snapshot.FetchedAt != "" || !reflect.DeepEqual(previous, cached) {
+			} else if !errors.Is(err, ErrDiscovery) || !errors.Is(err, ErrInvalidCatalog) || snapshot.FetchedAt != "" || !reflect.DeepEqual(previous, cached) {
 				test.Fatalf("不完整结果被接受或覆盖缓存: %v", err)
 			}
 		})

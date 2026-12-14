@@ -10,7 +10,9 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,6 +21,9 @@ const defaultRequestTimeout = 30 * time.Second
 
 // requestAttempts 是单个请求的最大尝试次数；只对临时网络错误和 5xx 重试一次。
 const requestAttempts = 2
+
+// ErrRateLimited 表示服务端明确限流，或同一来源仍在等待重试。
+var ErrRateLimited = errors.New("market: request rate limited")
 
 // HTTPClient 是目录与资产请求所需的最小 HTTP 接口，便于测试注入。
 type HTTPClient interface {
@@ -46,6 +51,8 @@ type Client struct {
 	ThirdPartyRawBaseURL      string
 	GitHubAPIBaseURL          string
 	MaxThirdPartyRepositories int
+	limitMu                   sync.Mutex
+	retryAt                   map[string]time.Time
 }
 
 // Refresh 拉取并校验官方目录，成功后写入本地缓存。
@@ -214,6 +221,14 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 		}
 		request.Header.Set("Accept", accept)
 		request.Header.Set("User-Agent", "NSpark")
+		host := strings.ToLower(request.URL.Host)
+		client.limitMu.Lock()
+		retryAt := client.retryAt[host]
+		client.limitMu.Unlock()
+		if !retryAt.IsZero() && client.now().Before(retryAt) {
+			cancel()
+			return nil, ErrRateLimited
+		}
 		response, err := client.httpClient().Do(request)
 		if err != nil {
 			cancel()
@@ -223,7 +238,12 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 			lastErr = err
 			continue
 		}
-		if response.StatusCode >= 500 && attempt+1 < requestAttempts {
+		if client.recordRateLimit(host, response) {
+			response.Body.Close()
+			cancel()
+			return nil, ErrRateLimited
+		}
+		if response.StatusCode >= 500 && response.Header.Get("Retry-After") == "" && attempt+1 < requestAttempts {
 			response.Body.Close()
 			cancel()
 			lastErr = fmt.Errorf("status %s", response.Status)
@@ -235,6 +255,47 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 	}
 
 	return nil, lastErr
+}
+
+// recordRateLimit 按请求来源记住冷却期，避免反复刷新耗尽 GitHub 配额。普通 403 不推断为限流。
+func (client *Client) recordRateLimit(host string, response *http.Response) bool {
+	remaining := response.Header.Get("X-RateLimit-Remaining")
+	retry := response.Header.Get("Retry-After")
+	limited := response.StatusCode == http.StatusTooManyRequests ||
+		(response.StatusCode == http.StatusForbidden && (remaining == "0" || retry != ""))
+	if !limited && !(response.StatusCode == http.StatusOK && remaining == "0") {
+		return false
+	}
+	now := client.now()
+	var until time.Time
+	if seconds, err := strconv.ParseUint(retry, 10, 32); err == nil {
+		until = now.Add(time.Duration(seconds) * time.Second)
+	} else if date, err := http.ParseTime(retry); err == nil {
+		until = date
+	}
+	if remaining == "0" {
+		if reset, err := strconv.ParseInt(response.Header.Get("X-RateLimit-Reset"), 10, 64); err == nil {
+			if deadline := time.Unix(reset, 0); deadline.After(until) {
+				until = deadline
+			}
+		}
+	}
+	if !until.After(now) {
+		until = now.Add(time.Minute)
+	}
+	// 限制异常响应头的影响范围，过期后由下一次正常请求重新核对。
+	if maximum := now.Add(24 * time.Hour); until.After(maximum) {
+		until = maximum
+	}
+	client.limitMu.Lock()
+	defer client.limitMu.Unlock()
+	if client.retryAt == nil {
+		client.retryAt = make(map[string]time.Time)
+	}
+	if until.After(client.retryAt[host]) {
+		client.retryAt[host] = until
+	}
+	return limited
 }
 
 // cancelReadCloser 在响应体关闭后释放请求超时 context。

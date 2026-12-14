@@ -78,6 +78,7 @@ func marketSessionState(t *testing.T, app *nsgotest.App, session *marketSession)
 		state.entries = len(current.Entries)
 		state.installing = current.Installing
 		state.err = current.Error
+		state.downloadErr = current.DownloadError
 		state.fetchedAt = current.FetchedAt
 	})
 	app.Settle()
@@ -87,10 +88,11 @@ func marketSessionState(t *testing.T, app *nsgotest.App, session *marketSession)
 
 // marketSnapshot 是测试侧的最小只读拷贝，避免持有信号内部指针。
 type marketSnapshot struct {
-	entries    int
-	installing string
-	err        string
-	fetchedAt  string
+	entries     int
+	installing  string
+	err         string
+	downloadErr string
+	fetchedAt   string
 }
 
 func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
@@ -183,10 +185,10 @@ func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	})
 	app.WaitUntil(3*time.Second, func() bool {
 		state := marketSessionState(t, app, session)
-		return state.installing == "" && state.err != ""
+		return state.installing == "" && state.downloadErr != ""
 	})
-	if state := marketSessionState(t, app, session); state.err != marketMessageDownloadFailed {
-		t.Fatalf("下载失败提示 = %q，期望 %q", state.err, marketMessageDownloadFailed)
+	if state := marketSessionState(t, app, session); state.downloadErr != marketMessageDownloadFailed || state.err != "" {
+		t.Fatalf("下载失败提示 = %q，目录错误 = %q", state.downloadErr, state.err)
 	}
 }
 
@@ -225,6 +227,42 @@ func TestMarketSessionDownloadDirectoryLifetime(test *testing.T) {
 				test.Fatalf("会话关闭后仍保留下载目录: %v", err)
 			}
 		})
+	}
+}
+
+func TestMarketDownloadLimitKeepsCatalogErrors(test *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+		requests.Add(1)
+		writer.Header().Set("Retry-After", "60")
+		http.Error(writer, "internal details", http.StatusTooManyRequests)
+	}))
+	defer server.Close()
+	app, session, notice := startMarketSessionTest(test, []byte(marketTestCatalog), nil, func(string, string, string) error {
+		test.Error("限流时不应进入安装预览")
+		return nil
+	})
+	catalog, err := market.ParseCatalog([]byte(marketTestCatalog))
+	if err != nil {
+		test.Fatal(err)
+	}
+	entry := catalog.Plugins[0]
+	app.Post(func() {
+		session.client.ReleaseBaseURL = server.URL
+		session.state.Set(&settingsview.MarketState{Entries: catalog.Plugins, Error: marketMessageOfflineCached, Cached: true})
+		session.install(entry)
+	})
+	app.WaitUntil(3*time.Second, func() bool { return marketSessionState(test, app, session).downloadErr != "" })
+	var state settingsview.MarketState
+	var message string
+	app.Post(func() {
+		state = session.options().State()
+		message = notice.Get()
+	})
+	app.Settle()
+	if state.DownloadErrorID != entry.ID || state.DownloadError != marketMessageDownloadLimited || message != state.DownloadError ||
+		!state.Cached || state.Error != marketMessageOfflineCached || requests.Load() != 1 {
+		test.Fatalf("下载限流提示覆盖目录状态或未通知已安装页：%+v %q", state, message)
 	}
 }
 
@@ -402,7 +440,7 @@ func TestMarketRefreshPreservesThirdPartyCacheOnDiscoveryFailure(t *testing.T) {
 	var state settingsview.MarketState
 	app.Post(func() { state = session.state.Get().Clone() })
 	app.Settle()
-	if state.ThirdPartyError != marketMessageDiscoveryFailed || !state.ThirdPartyCached || state.ThirdPartyFetchedAt != oldSnapshot.FetchedAt {
+	if state.ThirdPartyError != marketMessageDiscoveryLimited || !state.ThirdPartyCached || state.ThirdPartyFetchedAt != oldSnapshot.FetchedAt {
 		t.Fatalf("第三方发现失败状态未保留缓存提示：%+v", state)
 	}
 	if len(state.Entries) != 2 || state.Entries[1].ID != "dev.community.cached" {
@@ -514,6 +552,9 @@ func TestMarketSnapshotState(t *testing.T) {
 		},
 		{name: "无缓存网络失败", err: market.ErrFetch, wantError: marketMessageOffline},
 		{name: "无缓存目录损坏", err: market.ErrInvalidCatalog, wantError: marketMessageInvalidCatalog},
+		{name: "无缓存限流", err: market.ErrRateLimited, wantError: marketMessageCatalogLimited},
+		{name: "限流回退缓存", snapshot: market.Snapshot{FetchedAt: "2026-12-09T12:00:00Z"},
+			err: errors.Join(market.ErrFetch, market.ErrRateLimited), wantCached: true, wantError: marketMessageLimitedCached},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			state := marketSnapshotState(tc.snapshot, tc.err)

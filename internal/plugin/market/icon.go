@@ -39,7 +39,7 @@ func (client *Client) LoadIcon(ctx context.Context, endpoint string) (string, er
 	}
 
 	// 只为图标复制标准 HTTP 客户端，重定向不能绕过端点边界，也不改变目录/资产请求策略。
-	iconClient := *client
+	iconClient := &Client{HTTPClient: client.HTTPClient, RequestTimeout: client.RequestTimeout, Now: client.Now}
 	if original, ok := client.httpClient().(*http.Client); ok {
 		checked := *original
 		checked.CheckRedirect = func(request *http.Request, via []*http.Request) error {

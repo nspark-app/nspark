@@ -86,6 +86,9 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	if snapshot.ThirdPartyError != "" {
 		parts = append(parts, pluginMarketStatusView(colors, snapshot.ThirdPartyError, true))
 	}
+	if snapshot.DownloadError != "" {
+		parts = append(parts, pluginMarketStatusView(colors, snapshot.DownloadError, true))
+	}
 	if snapshot.ThirdPartyCached && snapshot.ThirdPartyFetchedAt != "" {
 		parts = append(parts, pluginMarketStatusView(colors, "第三方发现缓存于 "+marketFetchedLabel(snapshot.ThirdPartyFetchedAt)+"（可能不是最新）", false))
 	}

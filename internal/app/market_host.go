@@ -18,12 +18,17 @@ import (
 
 // 市场固定提示不包含下载地址、缓存路径或底层错误文本。
 const (
-	marketMessageDownloadFailed  = "无法下载插件包，请检查网络后重试"
-	marketMessageInvalidCatalog  = "插件目录内容无效，请稍后重试"
-	marketMessageOffline         = "无法连接插件目录，请检查网络后重试"
-	marketMessageInvalidCached   = "插件目录内容无效，已显示上次缓存"
-	marketMessageOfflineCached   = "无法连接插件目录，已显示上次缓存"
-	marketMessageDiscoveryFailed = "无法获取第三方插件发现结果"
+	marketMessageDownloadFailed   = "无法下载插件包，请检查网络后重试"
+	marketMessageInvalidCatalog   = "插件目录内容无效，请稍后重试"
+	marketMessageOffline          = "无法连接插件目录，请检查网络后重试"
+	marketMessageInvalidCached    = "插件目录内容无效，已显示上次缓存"
+	marketMessageOfflineCached    = "无法连接插件目录，已显示上次缓存"
+	marketMessageDiscoveryFailed  = "无法获取第三方插件发现结果"
+	marketMessageDiscoveryInvalid = "第三方插件目录不完整或内容无效，请稍后重试"
+	marketMessageDiscoveryLimited = "GitHub 已限制第三方插件查询，请稍后重试"
+	marketMessageCatalogLimited   = "插件目录请求已达频率上限，请稍后重试"
+	marketMessageLimitedCached    = "插件目录请求已达频率上限，已显示上次缓存"
+	marketMessageDownloadLimited  = "插件包下载请求已达频率上限，请稍后重试"
 
 	marketIconCacheBytes = 8 << 20
 )
@@ -165,6 +170,8 @@ func (session *marketSession) refresh() {
 		state.ThirdPartyLoading = true
 		state.Error = ""
 		state.ThirdPartyError = ""
+		state.DownloadError = ""
+		state.DownloadErrorID = ""
 	})
 	session.workers.Go(func() {
 		var (
@@ -202,7 +209,12 @@ func (session *marketSession) refresh() {
 			}
 			next := marketSnapshotState(snapshot, refreshErr)
 			next.ThirdPartyLoading = false
-			if discoveryErr != nil {
+			switch {
+			case errors.Is(discoveryErr, market.ErrRateLimited):
+				next.ThirdPartyError = marketMessageDiscoveryLimited
+			case errors.Is(discoveryErr, market.ErrInvalidCatalog):
+				next.ThirdPartyError = marketMessageDiscoveryInvalid
+			case discoveryErr != nil:
 				next.ThirdPartyError = marketMessageDiscoveryFailed
 			}
 			next.ThirdPartyFetchedAt = thirdPartyFetchedAt
@@ -215,12 +227,14 @@ func (session *marketSession) refresh() {
 
 // install 下载用户选择的条目并交给现有安装器预览；失败使用固定中文提示。
 func (session *marketSession) install(entry market.Entry) {
-	if session == nil || session.ctx.Err() != nil || (session.prepare == nil && session.prepareSource == nil) || !session.installing.CompareAndSwap(false, true) {
+	if session == nil || session.ctx.Err() != nil || session.refreshing.Load() || !entry.SupportsPlatform("windows") ||
+		(session.prepare == nil && session.prepareSource == nil) || !session.installing.CompareAndSwap(false, true) {
 		return
 	}
 	session.updateState(func(state *settingsview.MarketState) {
 		state.Installing = entry.ID
-		state.Error = ""
+		state.DownloadError = ""
+		state.DownloadErrorID = ""
 	})
 	session.workers.Go(func() {
 		dir, err := os.MkdirTemp("", "nspark-market-")
@@ -257,15 +271,25 @@ func (session *marketSession) install(entry market.Entry) {
 			if session.ctx.Err() != nil || session.cx.Disposed() {
 				return
 			}
+			message := ""
+			switch {
+			case errors.Is(downloadErr, market.ErrRateLimited):
+				message = marketMessageDownloadLimited
+			case errors.Is(downloadErr, market.ErrInvalidCatalog):
+				message = marketMessageInvalidCatalog
+			case downloadErr != nil:
+				message = marketMessageDownloadFailed
+			case prepareErr != nil:
+				message = installflow.ErrorMessage(prepareErr)
+			}
 			session.updateState(func(state *settingsview.MarketState) {
 				state.Installing = ""
-				if downloadErr != nil {
-					state.Error = marketMessageDownloadFailed
+				if message != "" {
+					state.DownloadErrorID, state.DownloadError = entry.ID, message
 				}
 			})
-			if prepareErr != nil && session.notice != nil {
-				// 安装器错误沿用既有固定文案，不把下载地址或路径交给界面。
-				session.notice.Set(installflow.ErrorMessage(prepareErr))
+			if session.notice != nil && message != "" {
+				session.notice.Set(message)
 			}
 		})
 	})
@@ -291,15 +315,21 @@ func marketSnapshotState(snapshot market.Snapshot, err error) settingsview.Marke
 	case err == nil:
 	case snapshot.FetchedAt != "":
 		state.Cached = true
-		if errors.Is(err, market.ErrInvalidCatalog) {
+		switch {
+		case errors.Is(err, market.ErrRateLimited):
+			state.Error = marketMessageLimitedCached
+		case errors.Is(err, market.ErrInvalidCatalog):
 			state.Error = marketMessageInvalidCached
-		} else {
+		default:
 			state.Error = marketMessageOfflineCached
 		}
 	default:
-		if errors.Is(err, market.ErrInvalidCatalog) {
+		switch {
+		case errors.Is(err, market.ErrRateLimited):
+			state.Error = marketMessageCatalogLimited
+		case errors.Is(err, market.ErrInvalidCatalog):
 			state.Error = marketMessageInvalidCatalog
-		} else {
+		default:
 			state.Error = marketMessageOffline
 		}
 	}

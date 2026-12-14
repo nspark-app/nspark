@@ -218,7 +218,8 @@ func (a *Application) Run(ctx context.Context) error {
 	return ctx.Err()
 }
 
-func (a *Application) start(ctx context.Context, cx *core.Scope) {
+// start 返回与系统打开文件事件共用的插件包接收入口，只能在应用图线程调用。
+func (a *Application) start(ctx context.Context, cx *core.Scope) func([]string) {
 	startedAt := time.Now()
 	desktop.SetShutdownMode(cx, desktop.ShutdownOnExplicit)
 	stop := context.AfterFunc(ctx, func() { cx.Post(cx.Quit) })
@@ -398,6 +399,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	if a.automaticUpdateCheck {
 		market.startupRefresh(updates.Get)
 	}
+	return receivePackages
 }
 
 // 首次面板聚焦后再注册文件交付，避免抢回设置焦点。

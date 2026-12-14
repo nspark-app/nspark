@@ -43,6 +43,7 @@ mount(() => <Text>旧版本</Text>);`)
 
 	root := test.TempDir()
 	var scope *core.Scope
+	var receivePackages func([]string)
 	application := New(nil, noApplications, nil, nil, nil, installflow.Options{
 		Policy: policy,
 		OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
@@ -52,23 +53,34 @@ mount(() => <Text>旧版本</Text>);`)
 	app := nsgotest.StartApp(test, func(cx *core.Scope) {
 		// 留存应用作用域以通过正式设置存储合同切换授权策略。
 		scope = cx
-		application.start(test.Context(), cx)
+		receivePackages = application.start(test.Context(), cx)
 	}, testDesktopEnvironment())
 	panel := launcherPanel(test, app)
 	panel.WaitFor("id:launcher-query", 3*time.Second)
-	app.PickFiles = func(_ nsgotest.FilePick) []core.File {
-		return []core.File{{Path: firstPackage}}
+	importPackage := func(filename, version string) {
+		test.Helper()
+		if nsgotest.Target() == "" {
+			app.PickFiles = func(_ nsgotest.FilePick) []core.File {
+				return []core.File{{Path: filename}}
+			}
+			panel.Press("id:plugin-import-more")
+			panel.Press("id:plugin-import-local")
+		} else {
+			// 原生文件框不使用 PickFiles 测试钩子，经宿主文件交付入口送入临时包。
+			app.Post(func() { receivePackages([]string{filename}) })
+		}
+		panel.WaitFor("id:plugin-preview", 3*time.Second)
+		if got := panel.Find("id:plugin-preview-version").Text; got != version {
+			test.Fatalf("包 %q 预览版本 = %q，期望 %q", filename, got, version)
+		}
 	}
 	panel.Press("id:launcher-brand")
 	panel.Press("id:app-settings-nav-plugins")
 	panel.WaitFor("id:plugin-list-empty", 3*time.Second)
-	permissionLifecycleImport(test, panel, firstPackage, "1.0.0")
+	importPackage(firstPackage, "1.0.0")
 	permissionLifecycleConfirm(test, panel)
 
-	app.PickFiles = func(_ nsgotest.FilePick) []core.File {
-		return []core.File{{Path: secondPackage}}
-	}
-	permissionLifecycleImport(test, panel, secondPackage, "2.0.0")
+	importPackage(secondPackage, "2.0.0")
 	if got := panel.Find("id:plugin-preview-added-capabilities").Text; got != "读取文件" {
 		test.Fatalf("更新新增能力 = %q，期望提示读取文件", got)
 	}
@@ -177,16 +189,6 @@ mount(() => <View>
 </View>);`, path)
 }
 
-func permissionLifecycleImport(test *testing.T, panel *nsgotest.Surface, filename, version string) {
-	test.Helper()
-	panel.Press("id:plugin-import-more")
-	panel.Press("id:plugin-import-local")
-	panel.WaitFor("id:plugin-preview", 3*time.Second)
-	if got := panel.Find("id:plugin-preview-version").Text; got != version {
-		test.Fatalf("包 %q 预览版本 = %q，期望 %q", filename, got, version)
-	}
-}
-
 func permissionLifecycleConfirm(test *testing.T, panel *nsgotest.Surface) {
 	test.Helper()
 	panel.Press("id:plugin-risk-open")
@@ -198,6 +200,9 @@ func permissionLifecycleConfirm(test *testing.T, panel *nsgotest.Surface) {
 
 func openPermissionLifecyclePlugin(test *testing.T, panel *nsgotest.Surface) {
 	test.Helper()
+	if panel.Find("id:launcher-query").Text != "" {
+		panel.Clear("id:launcher-query")
+	}
 	panel.Type("id:launcher-query", permissionLifecycleKeyword)
 	panel.WaitFor("id:launcher-results >> role:option 权限生命周期夹具", 3*time.Second)
 	panel.Press("id:launcher-results >> role:option 权限生命周期夹具")

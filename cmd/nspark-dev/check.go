@@ -45,6 +45,7 @@ var errUsage = errors.New("usage error")
 //
 // install.Prepared 实现该接口；测试可以替换为不触碰真实包内容的桩。
 type preparedPackage interface {
+	Manifest() manifest.Manifest
 	Close() error
 }
 
@@ -67,6 +68,7 @@ type checkOptions struct {
 	hostAPIVersion uint32
 	nsgoVersion    string
 	capabilities   []string
+	releaseTag     string
 }
 
 // runCheck 使用正式准备流程执行校验。
@@ -125,14 +127,23 @@ func parseLocalPackageFlags(command string, args []string, stderr io.Writer) (lo
 	fs.Usage = func() {}
 
 	var (
-		hostAPI = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
-		nsgo    = fs.String("nsgo", "", "调用方提供的宿主 NSGo 版本（必填，例如 0.5.0）")
-		caps    stringList
-		update  string
+		hostAPI    = fs.Uint64("host-api", 0, "调用方提供的宿主 Host API 版本（必填，正整数）")
+		nsgo       = fs.String("nsgo", "", "调用方提供的宿主 NSGo 版本（必填，例如 0.5.0）")
+		caps       stringList
+		update     string
+		releaseTag string
 	)
 	fs.Var(&caps, "capability", "调用方声明宿主支持的能力，可重复；默认空集合")
 	if command == "test-install" {
 		fs.StringVar(&update, "update", "", "在临时安装根中继续演练同一插件的新版本")
+	} else {
+		fs.Func("release-tag", "核对发布标签与包内版本", func(value string) error {
+			if strings.TrimSpace(value) == "" {
+				return errors.New("发布标签不能为空")
+			}
+			releaseTag = value
+			return nil
+		})
 	}
 
 	fail := func(message string) (localPackageOptions, error) {
@@ -173,6 +184,7 @@ func parseLocalPackageFlags(command string, args []string, stderr io.Writer) (lo
 			hostAPIVersion: uint32(*hostAPI),
 			nsgoVersion:    *nsgo,
 			capabilities:   caps,
+			releaseTag:     releaseTag,
 		},
 		update: update,
 	}, nil
@@ -252,6 +264,12 @@ func checkPackageIn(ctx context.Context, opts checkOptions, prepare prepareFunc,
 	if err != nil {
 		return fmt.Errorf("校验插件包失败: %w", err)
 	}
+	if opts.releaseTag != "" {
+		// 市场按完整版本匹配下载包，构建元数据和大小写也必须保留。
+		if expected := "v" + prepared.Manifest().Version; opts.releaseTag != expected {
+			return fmt.Errorf("发布标签 %q 与包内版本不符，应为 %q", opts.releaseTag, expected)
+		}
+	}
 
 	// 先确认临时资源已释放，再向用户报告通过，避免“输出成功但清理失败”。
 	if releaseErr := release(parent, prepared); releaseErr != nil {
@@ -300,6 +318,8 @@ func printCheckUsage(w io.Writer) {
         调用方提供的宿主 NSGo 版本，例如 0.5.0
   -capability name
         调用方声明宿主支持的能力，可重复；默认不声明任何能力
+  -release-tag string
+        可选，发布标签必须与 v 加包内完整版本精确一致，例如 v0.1.0
 
 退出码:
   0  校验通过

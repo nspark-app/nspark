@@ -81,7 +81,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		`host.call("process.query"`, "stdout, exitCode", "nspark/process", "首次调用时分别确认",
 		"plugin.storage.getItem", "plugin.storage.setItem", "同一插件的多个实例共享", "nspark-dev run",
 		"NSGo 自带的 Storage 在插件运行时禁用", "按 UTF-8 字节序排序",
-		"```nspark-plugin\n", "releaseAsset", "CI 发布",
+		"```nspark-plugin\n", "releaseAsset", "CI 发布", "-release-tag", "v0.1.0",
 	} {
 		if !strings.Contains(string(readme), want) {
 			t.Fatalf("README.md missing %q:\n%s", want, readme)
@@ -111,7 +111,10 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		t.Fatalf("ReadFile(.github/workflows/release.yml) error = %v", err)
 	}
 	for _, want := range []string{
-		"tags:", "nspark-dev pack", "nspark-dev check",
+		"pull_request:", "branches:", "tags:\n      - \"v*\"", "nspark-dev pack", "nspark-dev check",
+		"permissions:\n  contents: read", "persist-credentials: false",
+		"if ($env:GITHUB_REF_TYPE -ceq 'tag')", "$tagArgs = @('-release-tag', $env:GITHUB_REF_NAME)",
+		"@tagArgs dist/plugin.nspp",
 		"runs-on: windows-latest", "New-Item -ItemType Directory -Path dist -Force",
 		"nspark-dev test-install -host-api 1 -nsgo 0.5.0 dist/plugin.nspp",
 		"action-gh-release", "dist/plugin.nspp",
@@ -119,6 +122,17 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 		if !strings.Contains(string(workflow), want) {
 			t.Fatalf("release.yml missing %q:\n%s", want, workflow)
 		}
+	}
+	verify, publish, found := strings.Cut(string(workflow), "\n  release:\n")
+	if !found || strings.Contains(verify, "contents: write") || strings.Contains(verify, "action-gh-release") ||
+		strings.Contains(publish, "checkout@") || strings.Contains(publish, "nspark-dev ") {
+		t.Fatalf("verification and publication must be isolated:\n%s", workflow)
+	}
+	const tagPush = "if: github.event_name == 'push' && github.ref_type == 'tag'"
+	if !strings.Contains(verify, "actions/upload-artifact@") || !strings.Contains(verify, tagPush) ||
+		!strings.Contains(publish, "needs: verify\n    "+tagPush) || !strings.Contains(publish, "contents: write") ||
+		!strings.Contains(publish, "actions/download-artifact@") || !strings.Contains(publish, "action-gh-release") {
+		t.Fatalf("missing verified tag artifact handoff:\n%s", workflow)
 	}
 
 	// 只生成约定文件，不额外创建图标或构建产物。

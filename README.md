@@ -267,7 +267,9 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 .\minimal.nspp
 - 读取、目录扫描和归档写入有开发限额；异常路径、链接、特殊文件及大小写冲突会被拒绝。已有普通输出会被同目录 rename 替换；替换失败时旧包保持不变。检查不是 OS 沙箱，不对抗同一用户并发篡改，也不承诺断电原子性。
 - 成功信息在句柄和暂存释放后输出；若最终文件已生成但清理或终端输出失败，命令返回失败并报告副作用。
 
-这是本地项目创建、运行/热重载、类型提示、编译、资源检查、包校验、安装演练、日志查看和目录校验工具；模板包含发布 CI 工作流，先运行 `test-install` 再发布 `.nspp` Release 资产。图形宿主已接入安装确认、能力授权、内容匹配和正式内嵌运行。完整公开 SDK 尚未定稿；`nspark-dev run` 是带有受限 Host 的本地开发窗口，不替代正式宿主运行、授权或安装验收。TSX 编译通过不等于原生插件 UI 运行通过。
+新项目的 `.github/workflows/release.yml` 在推送分支、提交 PR 或推送 `v*` 标签时运行 `pack`、`check` 和 `test-install`。只有推送 `v*` 标签且通过全部检查时，发布任务才会获得仓库内容写权限，并将同一份 `dist/plugin.nspp` 上传为 GitHub Release 资产。工作流需要能通过 `go install` 获取支持 `-release-tag` 的 `nspark-dev`，无需插件签名密钥。
+
+本地工具还支持日志查看和目录校验。图形宿主已接入安装确认、能力授权、内容匹配和正式内嵌运行。完整公开 SDK 尚未定稿。`nspark-dev run` 是带有受限 Host 的本地开发窗口，不替代正式宿主运行、授权或安装验收。TSX 编译通过不等于原生插件 UI 运行通过。
 
 ### 插件内置图标
 
@@ -296,7 +298,10 @@ GoLand 打开项目后会自动读取 `tsconfig.json`；若类型提示没有刷
 
 ```powershell
 go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 .\example.nspp
+go run ./cmd/nspark-dev check -host-api 1 -nsgo 0.5.0 -release-tag v0.1.0 .\minimal.nspp
 ```
+
+模板发布前会传入 `-release-tag`，要求标签等于小写 `v` 加包内 `manifest.json` 的完整 `version`，包括预发布标识和构建元数据。大小写或版本不符时校验失败。省略此选项可单独校验本地包。
 
 `-host-api` 和 `-nsgo` 必填，当前与清单值精确匹配；上述值仅用于示例，不代表图形宿主已发布 Host API。能力支持集默认为空，可用重复的 `-capability <name>` 声明宿主支持哪些能力。这不授予插件权限。直接运行编译后的 `nspark-dev` 时，退出码 `0` 表示通过，`1` 表示校验、I/O 或清理失败，`2` 表示用法错误。
 

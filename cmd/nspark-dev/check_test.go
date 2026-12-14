@@ -115,6 +115,39 @@ func TestRunCheckSuccess(t *testing.T) {
 	}
 }
 
+func TestRunCheckReleaseTag(t *testing.T) {
+	const version = "1.0.0-rc.1+Build.7"
+	filename := writeTestPackage(t, map[string]string{
+		"manifest.json": strings.Replace(testManifestJSON(), `"1.0.0"`, `"`+version+`"`, 1),
+		"bundle.js":     "console.log('ok')",
+	})
+	for _, test := range []struct {
+		tag  string
+		code int
+	}{
+		{"v" + version, exitOK},
+		{version, exitFailure},
+		{"v1.0.0", exitFailure},
+		{"v1.0.0-rc.1+build.7", exitFailure},
+		{"v1.0.0-rc.1+Build.8", exitFailure},
+		{"v" + version + "\n", exitFailure},
+		{"", exitUsage},
+		{"  ", exitUsage},
+	} {
+		t.Run(test.tag, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			args := []string{"check", "-host-api", "1", "-nsgo", "0.5.0", "-release-tag", test.tag, filename}
+			code := run(t.Context(), args, &stdout, &stderr)
+			if code != test.code || (stdout.Len() > 0) != (code == exitOK) || (stderr.Len() > 0) != (code != exitOK) {
+				t.Fatalf("code=%d, stdout=%q, stderr=%q", code, stdout.String(), stderr.String())
+			}
+			if code == exitFailure && (!strings.Contains(stderr.String(), "v"+version) || strings.Count(stderr.String(), "\n") != 1) {
+				t.Fatalf("unexpected mismatch diagnostic: %q", stderr.String())
+			}
+		})
+	}
+}
+
 // TestRunCheckCategory 验证 check 使用同一清单校验并把分类完整交给安装准备结果。
 func TestRunCheckCategory(t *testing.T) {
 	t.Parallel()
@@ -322,7 +355,7 @@ func TestRunCheckHelp(t *testing.T) {
 				t.Fatalf("run(%v) = %d, want %d", args, code, exitOK)
 			}
 			combined := stdout.String() + stderr.String()
-			for _, want := range []string{"-host-api", "-nsgo", "-capability", "退出码"} {
+			for _, want := range []string{"-host-api", "-nsgo", "-capability", "-release-tag", "退出码"} {
 				if !strings.Contains(combined, want) {
 					t.Fatalf("帮助缺少 %q: %q", want, combined)
 				}
@@ -390,6 +423,10 @@ type fakePrepared struct {
 	closeErr             error
 }
 
+func (*fakePrepared) Manifest() manifest.Manifest {
+	return manifest.Manifest{Version: "1.0.0"}
+}
+
 // Close 实现 preparedPackage，并记录父目录在关闭时是否仍然存在。
 func (p *fakePrepared) Close() error {
 	p.closed = true
@@ -405,6 +442,23 @@ type failingWriter struct{}
 // Write 总是返回错误。
 func (failingWriter) Write([]byte) (int, error) {
 	return 0, errors.New("write boom")
+}
+
+func TestCheckPackageReleasesOnTagMismatch(t *testing.T) {
+	base := t.TempDir()
+	prepared := &fakePrepared{closeErr: errors.New("close failed")}
+	prepare := func(_ context.Context, _, parent string, _ install.Policy) (preparedPackage, error) {
+		prepared.parent = parent
+		return prepared, nil
+	}
+	var stdout bytes.Buffer
+	err := checkPackageIn(t.Context(), checkOptions{releaseTag: "v2.0.0"}, prepare, &stdout, base)
+	if !errors.Is(err, prepared.closeErr) || !strings.Contains(err.Error(), "v1.0.0") || stdout.Len() != 0 {
+		t.Fatalf("tag mismatch: err=%v, stdout=%q", err, stdout.String())
+	}
+	if _, err := os.Stat(prepared.parent); !os.IsNotExist(err) || !prepared.parentExistedAtClose {
+		t.Fatalf("temporary directory cleanup: err=%v, prepared=%+v", err, prepared)
+	}
 }
 
 // TestCheckPackageReleasesBeforeRemovingParent 验证创建父目录、先 Close 再删除。

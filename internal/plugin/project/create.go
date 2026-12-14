@@ -48,28 +48,31 @@ node_modules/
 .nsgo/
 `
 
-// ciWorkflowTemplate 在打 v* 标签时构建并上传 .nspp 到 GitHub Release。
-//
-// 只安装公开开发者工具并运行 pack/check，不签名、不注入密钥；资产名固定为
-// plugin.nspp，可在 README 的 releaseAsset 中写明或按需改名。
+// ciWorkflowTemplate 只给发布任务写权限，发布时直接取回已校验的产物。
 const ciWorkflowTemplate = `name: Release plugin package
 
 on:
+  pull_request:
   push:
+    branches:
+      - "**"
     tags:
       - "v*"
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
-  release:
+  verify:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version: "1.27.4"
+          cache: false
       - name: Install nspark-dev
         run: go install github.com/nspark-dev/nspark/cmd/nspark-dev@latest
       - name: Prepare output directory
@@ -77,13 +80,38 @@ jobs:
       - name: Pack plugin
         run: nspark-dev pack%[1]s -output dist/plugin.nspp .
       - name: Check package
-        run: nspark-dev check -host-api 1 -nsgo 0.5.0%[1]s dist/plugin.nspp
+        shell: pwsh
+        run: |
+          $tagArgs = @()
+          if ($env:GITHUB_REF_TYPE -ceq 'tag') {
+            $tagArgs = @('-release-tag', $env:GITHUB_REF_NAME)
+          }
+          nspark-dev check -host-api 1 -nsgo 0.5.0%[1]s @tagArgs dist/plugin.nspp
       - name: Test installation
         run: nspark-dev test-install -host-api 1 -nsgo 0.5.0%[1]s dist/plugin.nspp
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'push' && github.ref_type == 'tag'
+        with:
+          name: plugin-package
+          path: dist/plugin.nspp
+          if-no-files-found: error
+
+  release:
+    needs: verify
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    permissions:
+      contents: write
+    runs-on: windows-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: plugin-package
+          path: dist
       - name: Publish release asset
         uses: softprops/action-gh-release@v2
         with:
           files: dist/plugin.nspp
+          fail_on_unmatched_files: true
 `
 
 // tsconfigTemplate 让编辑器继承 nspark-dev types 生成的 NSGo 声明。
@@ -105,7 +133,7 @@ NSpark 插件项目，使用 NSGo 0.5.0 运行时与 Host API %[2]d。
 - manifest.json：插件清单，entry 为 bundle.js。
 - src/main.tsx：原生 TSX 界面源码。
 - tsconfig.json：TypeScript 工程配置，继承 .nsgo/tsconfig.json。
-- .github/workflows/release.yml：打 v* 标签时构建并上传 .nspp 的 CI 工作流。
+- .github/workflows/release.yml：在分支和 PR 中校验插件，推送 v* 标签时发布 .nspp。
 - bundle.js：由 pack 编译生成的包内入口，不单独写回源码文件，不应手工维护。
 
 manifest.json 的 category 描述插件分类，是可选字符串，最多 32 个 Unicode 字符。
@@ -258,10 +286,13 @@ id 必须与 Release 包内的 manifest.json 一致；可选 releaseAsset 指定
 
 ## CI 发布
 
-模板包含 .github/workflows/release.yml：推送 v* 标签时安装公开的 nspark-dev，
-运行 pack、check 和不执行插件代码的 test-install，再把 dist/plugin.nspp 上传为
-GitHub Release 资产。工作流不注入签名密钥；资产名如需与 README fence 的
-releaseAsset 一致，可在工作流中改名后再上传。
+推送分支、提交 PR 或推送 v* 标签时，工作流安装 nspark-dev，运行 pack、check
+和不执行插件代码的 test-install。仅推送 v* 标签时发布，check 会用 -release-tag
+核对标签是否等于小写 v 加包内完整版本，包括预发布和构建标识。例如清单版本为
+0.1.0 时推送 v0.1.0。校验失败会阻止发布。
+
+仅发布任务拥有仓库内容写权限，直接上传已校验的 dist/plugin.nspp 作为 GitHub
+Release 资产，无需插件签名密钥。改名时请同步修改工作流和上方的 releaseAsset。
 
 ## 当前边界
 

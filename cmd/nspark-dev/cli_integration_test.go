@@ -90,7 +90,14 @@ func TestCLIExampleProjects(t *testing.T) {
 				}
 				if command == "pack" {
 					invoke(append(args, "-output", output, directory)...)
-				} else if command == "check" || runtime.GOOS == "windows" {
+				} else if command == "check" {
+					invoke(append(args, output)...)
+					invoke(append(args, "-release-tag", "v"+compiled.Manifest.Version, output)...)
+					code, stdout, stderr := runCLI(t, append(args, "-release-tag", "v9.9.9", output)...)
+					if code != exitFailure || stdout != "" || !strings.Contains(stderr, "v"+compiled.Manifest.Version) {
+						t.Fatalf("mismatched tag: code=%d, stdout=%q, stderr=%q", code, stdout, stderr)
+					}
+				} else if runtime.GOOS == "windows" {
 					invoke(append(args, output)...)
 				}
 			}

@@ -83,6 +83,7 @@ func TestRunTestInstallUsage(t *testing.T) {
 		{name: "empty capability", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-capability", "", "fixture.nspp"}},
 		{name: "empty update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "", "fixture.nspp"}},
 		{name: "blank update", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-update", "  ", "fixture.nspp"}},
+		{name: "check only", args: []string{"-host-api", "1", "-nsgo", "0.5.0", "-release-tag", "v1.0.0", "fixture.nspp"}},
 		{name: "unknown option", args: []string{"-root", "unused"}},
 	}
 	for _, tt := range tests {

@@ -25,22 +25,26 @@ const (
 
 // UninstallCleanup 是一个已提交卸载尚未完成的数据清理步骤。
 type UninstallCleanup struct {
-	PluginID      string
-	TransactionID string
-	DeleteData    bool
-	DataPending   bool
-	TempPending   bool
+	PluginID             string
+	TransactionID        string
+	DeleteData           bool
+	DataPending          bool
+	TempPending          bool
+	LegacyStoragePending bool
+	GrantPending         bool
 }
 
 type uninstallCleanupJournal struct {
-	Record     catalog.Record
-	DeleteData bool
+	Record      catalog.Record
+	DeleteData  bool
+	HostCleanup bool
 }
 
 type uninstallCleanupWire struct {
 	FormatVersion uint32         `json:"formatVersion"`
 	Record        jsontext.Value `json:"record"`
 	DeleteData    bool           `json:"deleteData"`
+	HostCleanup   bool           `json:"hostCleanup,omitzero"`
 }
 
 var resolveUninstallCleanupSchema = sync.OnceValues(func() (*jsonschema.Resolved, error) {
@@ -50,6 +54,7 @@ var resolveUninstallCleanupSchema = sync.OnceValues(func() (*jsonschema.Resolved
 			"formatVersion": {Type: "integer", Minimum: jsonschema.Ptr(float64(uninstallCleanupVersion)), Maximum: jsonschema.Ptr(float64(uninstallCleanupVersion))},
 			"record":        {Type: "object"},
 			"deleteData":    {Type: "boolean"},
+			"hostCleanup":   {Type: "boolean"},
 		},
 		Required:             []string{"formatVersion", "record", "deleteData"},
 		AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
@@ -62,6 +67,17 @@ var resolveUninstallCleanupSchema = sync.OnceValues(func() (*jsonschema.Resolved
 // 实际删除由安装流程在提交之后执行，并逐项持久化完成状态，应用重启后可续做。
 func (s *Store) UninstallWithData(ctx context.Context, expected catalog.Record, deleteData bool) (UninstallResult, error) {
 	return s.uninstall(ctx, expected, &uninstallCleanupJournal{DeleteData: deleteData})
+}
+
+// UninstallWithHostCleanup 在数据清理意图之外登记宿主侧清理步骤。
+//
+// 宿主侧步骤由应用层注入的回调执行，安装层只负责把意图和完成标记持久化，
+// 旧分区与持久数据共用删除选择，授权记录在每次卸载后重置。
+func (s *Store) UninstallWithHostCleanup(ctx context.Context, expected catalog.Record, deleteData bool) (UninstallResult, error) {
+	return s.uninstall(ctx, expected, &uninstallCleanupJournal{
+		DeleteData:  deleteData,
+		HostCleanup: true,
+	})
 }
 
 // PendingUninstallCleanups 返回已提交且仍待处理的卸载数据清理步骤。
@@ -97,6 +113,16 @@ func (s *Store) CompleteUninstallDataCleanup(ctx context.Context, id, transactio
 	return s.completeUninstallCleanup(ctx, id, transactionID, "data")
 }
 
+// CompleteUninstallLegacyStorageCleanup 持久化宿主旧存储分区清理已成功。
+func (s *Store) CompleteUninstallLegacyStorageCleanup(ctx context.Context, id, transactionID string) error {
+	return s.completeUninstallCleanup(ctx, id, transactionID, "legacy-storage")
+}
+
+// CompleteUninstallGrantCleanup 持久化插件授权记录清理已成功。
+func (s *Store) CompleteUninstallGrantCleanup(ctx context.Context, id, transactionID string) error {
+	return s.completeUninstallCleanup(ctx, id, transactionID, "grants")
+}
+
 func (s *Store) completeUninstallCleanup(ctx context.Context, id, transactionID, step string) error {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return ErrStoreClosed
@@ -104,7 +130,8 @@ func (s *Store) completeUninstallCleanup(ctx context.Context, id, transactionID,
 	if ctx == nil {
 		ctx = context.Background()
 	}
-	if !manifest.ValidID(id) || !isTransactionID(transactionID) || (step != "temp" && step != "data") {
+	if !manifest.ValidID(id) || !isTransactionID(transactionID) ||
+		(step != "temp" && step != "data" && step != "legacy-storage" && step != "grants") {
 		return fmt.Errorf("%w: uninstall cleanup identity or step is invalid", ErrInvalidMetadata)
 	}
 	release, err := s.acquire(ctx)
@@ -130,8 +157,8 @@ func (s *Store) completeUninstallCleanup(ctx context.Context, id, transactionID,
 	if !committed {
 		return fmt.Errorf("%w: uninstall cleanup has not committed", ErrRecovery)
 	}
-	if step == "data" && !journal.DeleteData {
-		return fmt.Errorf("%w: persistent data cleanup was not requested", ErrRecovery)
+	if !journal.requires(step) {
+		return fmt.Errorf("%w: cleanup step %q was not requested", ErrRecovery, step)
 	}
 	current, hasCurrent, err := s.readCurrent(id)
 	if err != nil {
@@ -233,29 +260,15 @@ func (s *Store) pendingUninstallCleanupsLocked(ctx context.Context) ([]Uninstall
 		if !committed {
 			return nil, fmt.Errorf("%w: uninstall cleanup %q lacks a commit marker", ErrRecovery, transactionID)
 		}
-		tempDone, err := s.uninstallCleanupMarkerDone(transactionID, "temp")
+		cleanup, err := s.uninstallCleanupState(journal)
 		if err != nil {
 			return nil, err
 		}
-		dataDone := !journal.DeleteData
-		if journal.DeleteData {
-			dataDone, err = s.uninstallCleanupMarkerDone(transactionID, "data")
-			if err != nil {
-				return nil, err
-			}
-		}
-		cleanup := UninstallCleanup{
-			PluginID:      id,
-			TransactionID: transactionID,
-			DeleteData:    journal.DeleteData,
-			TempPending:   !tempDone,
-			DataPending:   !dataDone,
-		}
-		if cleanup.TempPending || cleanup.DataPending {
+		if cleanup.pending() {
 			cleanups = append(cleanups, cleanup)
 			continue
 		}
-		if err := s.finalizeUninstallCleanupIfComplete(transactionID, journal); err != nil {
+		if err := s.discardUninstallCleanup(transactionID); err != nil {
 			return nil, err
 		}
 	}
@@ -503,7 +516,7 @@ func (s *Store) discardUninstallCleanup(transactionID string) error {
 	if err := s.removeUninstallCleanupRecord(transactionID); err != nil {
 		return err
 	}
-	for _, step := range []string{"temp", "data", "committed"} {
+	for _, step := range []string{"temp", "data", "legacy-storage", "grants", "committed"} {
 		if err := s.removeUninstallCleanupMarker(transactionID, step); err != nil {
 			return err
 		}
@@ -512,33 +525,56 @@ func (s *Store) discardUninstallCleanup(transactionID string) error {
 	return nil
 }
 
-func (s *Store) finalizeUninstallCleanupIfComplete(transactionID string, journal uninstallCleanupJournal) error {
-	tempDone, err := s.uninstallCleanupMarkerDone(transactionID, "temp")
-	if err != nil {
-		return err
+// 旧日志没有 hostCleanup，恢复时不能为它追加宿主清理操作。
+func (journal uninstallCleanupJournal) requires(step string) bool {
+	switch step {
+	case "temp":
+		return true
+	case "data":
+		return journal.DeleteData
+	case "legacy-storage":
+		return journal.HostCleanup && journal.DeleteData
+	case "grants":
+		return journal.HostCleanup
+	default:
+		return false
 	}
-	if !tempDone {
-		return nil
-	}
-	if journal.DeleteData {
-		dataDone, err := s.uninstallCleanupMarkerDone(transactionID, "data")
-		if err != nil {
-			return err
-		}
-		if !dataDone {
-			return nil
-		}
-	}
-	if err := s.removeUninstallCleanupRecord(transactionID); err != nil {
-		return err
-	}
-	for _, step := range []string{"temp", "data", "committed"} {
-		if err := s.removeUninstallCleanupMarker(transactionID, step); err != nil {
-			return err
-		}
-	}
+}
 
-	return nil
+func (cleanup UninstallCleanup) pending() bool {
+	return cleanup.TempPending || cleanup.DataPending || cleanup.LegacyStoragePending || cleanup.GrantPending
+}
+
+func (s *Store) uninstallCleanupState(journal uninstallCleanupJournal) (UninstallCleanup, error) {
+	cleanup := UninstallCleanup{
+		PluginID: journal.Record.Manifest.ID, TransactionID: journal.Record.TransactionID,
+		DeleteData: journal.DeleteData,
+	}
+	for _, step := range []struct {
+		name    string
+		pending *bool
+	}{
+		{"temp", &cleanup.TempPending}, {"data", &cleanup.DataPending},
+		{"legacy-storage", &cleanup.LegacyStoragePending}, {"grants", &cleanup.GrantPending},
+	} {
+		if !journal.requires(step.name) {
+			continue
+		}
+		done, err := s.uninstallCleanupMarkerDone(cleanup.TransactionID, step.name)
+		if err != nil {
+			return UninstallCleanup{}, err
+		}
+		*step.pending = !done
+	}
+	return cleanup, nil
+}
+
+func (s *Store) finalizeUninstallCleanupIfComplete(transactionID string, journal uninstallCleanupJournal) error {
+	cleanup, err := s.uninstallCleanupState(journal)
+	if err != nil || cleanup.pending() {
+		return err
+	}
+	return s.discardUninstallCleanup(transactionID)
 }
 
 func (s *Store) removeUninstallCleanupRecord(transactionID string) error {
@@ -565,7 +601,8 @@ func (s *Store) removeUninstallCleanupMarker(transactionID, step string) error {
 }
 
 func (s *Store) uninstallCleanupMarkerDone(transactionID, step string) (bool, error) {
-	if !isTransactionID(transactionID) || (step != "temp" && step != "data" && step != "committed") {
+	if !isTransactionID(transactionID) ||
+		(step != "temp" && step != "data" && step != "legacy-storage" && step != "grants" && step != "committed") {
 		return false, fmt.Errorf("%w: invalid uninstall cleanup marker", ErrInvalidMetadata)
 	}
 	logical := uninstallCleanupMarkerPath(transactionID, step)
@@ -625,6 +662,7 @@ func encodeUninstallCleanup(journal uninstallCleanupJournal) ([]byte, error) {
 		FormatVersion: uninstallCleanupVersion,
 		Record:        jsontext.Value(record),
 		DeleteData:    journal.DeleteData,
+		HostCleanup:   journal.HostCleanup,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("%w: encode uninstall cleanup record: %w", ErrInvalidJournal, err)
@@ -667,5 +705,9 @@ func parseUninstallCleanup(data []byte, transactionID string) (uninstallCleanupJ
 		return uninstallCleanupJournal{}, fmt.Errorf("%w: uninstall record directory does not match identity", ErrInvalidJournal)
 	}
 
-	return uninstallCleanupJournal{Record: record, DeleteData: wire.DeleteData}, nil
+	return uninstallCleanupJournal{
+		Record:      record,
+		DeleteData:  wire.DeleteData,
+		HostCleanup: wire.HostCleanup,
+	}, nil
 }

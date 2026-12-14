@@ -335,8 +335,12 @@ func TestStoreUninstallCleanupIntentSurvivesReopenAndTracksSteps(t *testing.T) {
 	}
 	cleanup := cleanups[0]
 	if cleanup.PluginID != id || cleanup.TransactionID != record.TransactionID ||
-		!cleanup.DeleteData || !cleanup.DataPending || !cleanup.TempPending {
+		!cleanup.DeleteData || !cleanup.DataPending || !cleanup.TempPending ||
+		cleanup.LegacyStoragePending || cleanup.GrantPending {
 		t.Fatalf("persisted cleanup = %+v", cleanup)
+	}
+	if err := reopened.CompleteUninstallGrantCleanup(t.Context(), id, record.TransactionID); !errors.Is(err, ErrRecovery) {
+		t.Fatalf("旧日志接受了未请求的授权清理：%v", err)
 	}
 
 	if err := reopened.RemovePluginTemp(t.Context(), id); err != nil {
@@ -362,6 +366,85 @@ func TestStoreUninstallCleanupIntentSurvivesReopenAndTracksSteps(t *testing.T) {
 	cleanups, err = reopened.PendingUninstallCleanups(t.Context())
 	if err != nil || len(cleanups) != 0 {
 		t.Fatalf("PendingUninstallCleanups() after completion = %+v, %v", cleanups, err)
+	}
+}
+
+func TestStoreUninstallHostCleanupKeepsDataByDefault(test *testing.T) {
+	test.Parallel()
+	store, record, _ := uninstallFixture(test)
+	result, err := store.UninstallWithHostCleanup(test.Context(), record, false)
+	if err != nil || !result.Committed {
+		test.Fatalf("默认卸载失败：%+v, %v", result, err)
+	}
+	id := record.Manifest.ID
+	for _, complete := range []func(context.Context, string, string) error{
+		store.CompleteUninstallLegacyStorageCleanup, store.CompleteUninstallDataCleanup,
+	} {
+		if err := complete(test.Context(), id, record.TransactionID); !errors.Is(err, ErrRecovery) {
+			test.Fatalf("未请求的数据清理被标记完成：%v", err)
+		}
+	}
+	cleanups, err := store.PendingUninstallCleanups(test.Context())
+	want := UninstallCleanup{PluginID: id, TransactionID: record.TransactionID, TempPending: true, GrantPending: true}
+	if err != nil || len(cleanups) != 1 || cleanups[0] != want {
+		test.Fatalf("默认卸载应只清理临时目录和授权：%+v, %v", cleanups, err)
+	}
+	if err := store.CompleteUninstallTempCleanup(test.Context(), id, record.TransactionID); err != nil {
+		test.Fatal(err)
+	}
+	if err := store.CompleteUninstallGrantCleanup(test.Context(), id, record.TransactionID); err != nil {
+		test.Fatal(err)
+	}
+	if pending, err := store.PendingUninstallCleanups(test.Context()); err != nil || len(pending) != 0 {
+		test.Fatalf("默认卸载仍有待处理步骤：%+v, %v", pending, err)
+	}
+}
+
+// TestStoreUninstallHostCleanupIntentSurvivesReopen 验证宿主侧清理意图与
+// plugin-data 清理使用同一安装事务，但两个宿主步骤仍可分别续做。
+func TestStoreUninstallHostCleanupIntentSurvivesReopen(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	result, err := store.UninstallWithHostCleanup(t.Context(), record, true)
+	if !result.Committed || err != nil {
+		t.Fatalf("UninstallWithHostCleanup() = %v, %v; want committed", result, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openStore(t, root)
+	defer func() {
+		if err := reopened.Close(); err != nil {
+			t.Errorf("reopened Store.Close() error = %v", err)
+		}
+	}()
+	cleanups, err := reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 1 {
+		t.Fatalf("PendingUninstallCleanups() = %+v, %v; want one cleanup", cleanups, err)
+	}
+	cleanup := cleanups[0]
+	if !cleanup.LegacyStoragePending || !cleanup.GrantPending || !cleanup.DataPending {
+		t.Fatalf("host cleanup state = %+v", cleanup)
+	}
+	if err := reopened.CompleteUninstallLegacyStorageCleanup(t.Context(), record.Manifest.ID, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallLegacyStorageCleanup() error = %v", err)
+	}
+	cleanups, err = reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 1 || cleanups[0].LegacyStoragePending || !cleanups[0].GrantPending {
+		t.Fatalf("pending state after storage cleanup = %+v, %v", cleanups, err)
+	}
+	if err := reopened.CompleteUninstallGrantCleanup(t.Context(), record.Manifest.ID, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallGrantCleanup() error = %v", err)
+	}
+	if err := reopened.CompleteUninstallDataCleanup(t.Context(), record.Manifest.ID, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallDataCleanup() error = %v", err)
+	}
+	if err := reopened.CompleteUninstallTempCleanup(t.Context(), record.Manifest.ID, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallTempCleanup() error = %v", err)
+	}
+	if cleanups, err = reopened.PendingUninstallCleanups(t.Context()); err != nil || len(cleanups) != 0 {
+		t.Fatalf("PendingUninstallCleanups() after host cleanup = %+v, %v", cleanups, err)
 	}
 }
 

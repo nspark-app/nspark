@@ -4,6 +4,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"log/slog"
 	"runtime"
@@ -42,7 +43,7 @@ func TestNativePluginTaskbarIdentityRetriesWriteFailure(test *testing.T) {
 			var output bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&output, nil))
 			harness.app.Post(func() {
-				applyPluginTaskbarIdentityWithSetter(harness.host.cx, harness.host.current.panel.view,
+				applyPluginTaskbarIdentityWithSetter(harness.host.current.panel.view,
 					runnerTestID, logger, func(handle uintptr, id string) error {
 						if handle == 0 || id != pluginAppUserModelID(runnerTestID) {
 							test.Errorf("身份写入参数错误：HWND=%d, AUMID=%q", handle, id)
@@ -65,6 +66,53 @@ func TestNativePluginTaskbarIdentityRetriesWriteFailure(test *testing.T) {
 				test.Fatalf("最终错误诊断 = %v，期望 %v；日志 %q", got, scenario.wantDiagnostic, output.String())
 			}
 		})
+	}
+}
+
+// 关闭独立窗口应立即取消图标读取和身份重试，宿主继续常驻。
+func TestNativeTaskbarIconLifetime(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生插件窗口")
+	}
+	harness := startDetachHarness(test)
+	instance := harness.host.current
+	session, surface := harness.openPlugin(test, core.Text{TestID: "fake-plugin", Content: "图标生命周期"})
+	harness.detachWindow(test, surface, false)
+	var writes, reads atomic.Int32
+	finished := make(chan error, 1)
+	harness.app.Post(func() {
+		applyPluginTaskbarIdentityWithSetter(instance.panel.view, runnerTestID, nil,
+			func(uintptr, string) error {
+				writes.Add(1)
+				return errors.New("temporary failure")
+			}, func(ctx context.Context) ([]byte, error) {
+				reads.Add(1)
+				<-ctx.Done()
+				finished <- ctx.Err()
+				return nil, ctx.Err()
+			})
+	})
+	harness.app.WaitUntil(time.Second, func() bool { return reads.Load() == 1 })
+	harness.app.Advance(120 * time.Millisecond)
+	harness.app.Settle()
+	if writes.Load() != 2 || reads.Load() != 1 {
+		test.Fatalf("重试后身份写入 %d 次，图标读取 %d 次", writes.Load(), reads.Load())
+	}
+	harness.app.Post(func() { harness.host.closePlugin(runnerTestID) })
+	harness.app.Settle()
+	requireSessionClosed(test, session)
+	select {
+	case err := <-finished:
+		if !errors.Is(err, context.Canceled) {
+			test.Fatalf("图标读取取消原因 = %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		test.Fatal("关闭插件窗口后图标读取未取消")
+	}
+	harness.app.Advance(time.Second)
+	harness.app.Settle()
+	if writes.Load() != 2 || reads.Load() != 1 || harness.host.cx.Disposed() {
+		test.Fatal("窗口关闭后仍在重试或宿主已退出")
 	}
 }
 

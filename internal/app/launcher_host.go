@@ -229,26 +229,27 @@ func (h *launcherHost) confirmCapability(
 	return h.permissionPrompts.Confirm(ctx, identity, name, policyVersion)
 }
 
-// pluginIconPNG 后台读取已安装插件图标的 PNG 字节，供任务栏窗口图标使用。
-// 只在分离时调用；失败返回错误，由调用方忽略并保留宿主默认图标。
-func (h *launcherHost) pluginIconPNG(ctx context.Context, id string) ([]byte, error) {
-	if h.installer == nil {
-		return nil, errors.New("app: plugin installer unavailable")
+// pluginIconLoader 在图线程固定分离时的安装记录，后台只读取这次事务的图标。
+func (h *launcherHost) pluginIconLoader(id string) func(context.Context) ([]byte, error) {
+	installer := h.installer
+	if installer == nil {
+		return nil
 	}
 	record, ok := h.lookup(id)
-	if !ok {
-		return nil, errors.New("app: plugin record unavailable")
+	if !ok || record.Manifest.Icon == "" {
+		return nil
 	}
-	uri, err := h.installer.LoadInstalledIcon(ctx, record)
-	if err != nil {
-		return nil, err
+	return func(ctx context.Context) ([]byte, error) {
+		uri, err := installer.LoadInstalledIcon(ctx, record)
+		if err != nil {
+			return nil, err
+		}
+		encoded, ok := strings.CutPrefix(uri, "data:image/png;base64,")
+		if !ok {
+			return nil, errors.New("app: unexpected plugin icon format")
+		}
+		return base64.StdEncoding.DecodeString(encoded)
 	}
-	const prefix = "data:image/png;base64,"
-	if !strings.HasPrefix(uri, prefix) {
-		return nil, errors.New("app: unexpected plugin icon format")
-	}
-
-	return base64.StdEncoding.DecodeString(uri[len(prefix):])
 }
 
 // lookup 返回已安装记录；测试可替换 Application 的入口。
@@ -596,8 +597,7 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 	inst.panel.detachChrome(inst.runner.Title())
 	// 独立插件窗口使用自己的任务栏身份与图标，避免与宿主或其它插件合并。
 	pluginID := inst.runner.CurrentID()
-	applyPluginTaskbarIdentity(h.cx, inst.panel.view, pluginID, h.log,
-		func(ctx context.Context) ([]byte, error) { return h.pluginIconPNG(ctx, pluginID) })
+	applyPluginTaskbarIdentity(inst.panel.view, pluginID, h.log, h.pluginIconLoader(pluginID))
 	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.dynamicSearch.SetQuery("")

@@ -387,7 +387,15 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	// 面板与托盘就绪后再加载开始菜单，避免阻塞首次显示。
 	a.loadApplicationsAsync(ctx, cx, applicationIndex)
 	host.focus()
-	// 初次启动的文件会在注册时排队交付；放在首次面板聚焦之后，避免抢回设置焦点。
+	bindPluginLaunch(cx, receivePackages, startupRefresh)
+	// 正式组合根才启用自动检查；测试不访问真实目录，手动市场刷新仍独立可用。
+	if a.automaticUpdateCheck {
+		market.startupRefresh(updates.Get)
+	}
+}
+
+// 首次面板聚焦后再注册文件交付，避免抢回设置焦点。
+func bindPluginLaunch(cx *core.Scope, receivePackages func([]string), startupRefresh func()) {
 	desktop.OnOpenFiles(cx, func(paths []string) {
 		if len(paths) > 0 {
 			receivePackages(paths)
@@ -395,10 +403,6 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 	})
 	// 文件交付回调注册后再排队刷新安装目录，让 NSGo 已缓存的首批文件优先进入准备流程。
 	startupRefresh()
-	// 正式组合根才启用自动检查；测试不访问真实目录，手动市场刷新仍独立可用。
-	if a.automaticUpdateCheck {
-		market.startupRefresh(updates.Get)
-	}
 }
 
 // launcherContent 构建启动器内容，并把宿主的真实窗口可见状态交给视图。

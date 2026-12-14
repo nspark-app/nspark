@@ -296,6 +296,33 @@ func TestSyncPreviewRecordChangeHasOneChoice(test *testing.T) {
 	}
 }
 
+func TestSyncPreviewPluginIntentAndApplyGate(test *testing.T) {
+	conflicts := &SyncPreviewConflicts{PluginChanges: []SyncPluginChange{
+		{ID: "dev.remote", CandidateVersion: "1.1.0"},
+		{ID: "dev.enable", LocalVersion: "1.0.0", CandidateVersion: "1.0.0", Enabled: true},
+		{ID: "dev.disable", LocalVersion: "2.0.0", CandidateVersion: "2.0.0"},
+		{ID: "dev.removed", LocalVersion: "1.0.0"},
+		{ID: "dev.version", LocalVersion: "1.0.0", CandidateVersion: "1.2.0"},
+	}}
+	harness := startSyncTargetPage(test, SyncTargetState{
+		Configured: true, Enabled: true, CredentialReady: true, Target: syncprofile.Target{Kind: syncprofile.WebDAV},
+		PreviewReady: true, PreviewConflicts: conflicts,
+	})
+	for index, want := range []string{"不会自动安装", "将启用本机", "将禁用本机", "不会自动卸载", "本机 v1.0.0，同步清单 v1.2.0"} {
+		change := conflicts.PluginChanges[index]
+		if text := harness.surface.Find("id:app-settings-sync-plugin-" + change.ID).Text; !strings.Contains(text, want) {
+			test.Fatalf("插件预览缺少 %q：%q", want, text)
+		}
+	}
+	if !harness.surface.Exists("id:app-settings-sync-plugin-blocked") || syncPreviewCanApply(conflicts) {
+		test.Fatal("本机安装与候选不匹配时应停止提交")
+	}
+	if !syncPreviewCanApply(&SyncPreviewConflicts{PluginChanges: conflicts.PluginChanges[:3]}) ||
+		syncPreviewCanApply(&SyncPreviewConflicts{Checking: true}) || syncPreviewCanApply(&SyncPreviewConflicts{Problem: "无效候选"}) {
+		test.Fatal("仅同步清单和启用状态可继续，尚未完成核对或候选无效应阻止提交")
+	}
+}
+
 func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
 	harness := startSyncTargetPage(test, SyncTargetState{})
 	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/unused.enc")

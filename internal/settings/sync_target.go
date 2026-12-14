@@ -724,21 +724,19 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return base.Button{TestID: "app-settings-sync-apply", Label: "应用同步结果",
 					Disabled: func() bool {
 						current := stateFunc()
-						return current.PreviewBusy || !current.PreviewReady || !syncPreviewChoicesComplete(current.PreviewConflicts) || strings.TrimSpace(passphrase.Get()) == ""
+						return current.PreviewBusy || !current.PreviewReady || !syncPreviewCanApply(current.PreviewConflicts) || strings.TrimSpace(passphrase.Get()) == ""
 					},
 					Style: pluginSettingsPrimaryButtonStyle(colors),
 					OnPress: func(core.PressEvent) {
 						if options.CommitPreview == nil {
 							return
 						}
-						value := passphrase.GetUntracked()
-						passphrase.Set("")
 						current := stateFunc()
-						if !syncPreviewChoicesComplete(current.PreviewConflicts) {
-							failed.Set(true)
-							status.Set("请为每项冲突选择要保留的值")
+						if !syncPreviewCanApply(current.PreviewConflicts) {
 							return
 						}
+						value := passphrase.GetUntracked()
+						passphrase.Set("")
 						choices := syncPreviewChoices(current.PreviewConflicts)
 						failed.Set(false)
 						status.Set("正在提交并应用同步结果…")
@@ -846,13 +844,16 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 }
 
 func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setChoice func(int, SyncPreviewChoice)) core.Node {
-	if conflicts == nil || len(conflicts.Items) == 0 {
-		return core.Text{TestID: "app-settings-sync-preview-result", Content: "预览完成：没有冲突，可以继续。",
-			Style: core.Style{Color: colors.subtle, FontSize: 12}}
+	if conflicts == nil {
+		return nil
 	}
-	rows := make([]core.Node, 0, len(conflicts.Items)+1)
+	message := "预览完成，没有冲突。"
+	if len(conflicts.Items) > 0 {
+		message = fmt.Sprintf("预览完成，共 %d 项冲突。请选择每项要保留的值。", len(conflicts.Items))
+	}
+	rows := make([]core.Node, 0, len(conflicts.Items)+len(conflicts.PluginChanges)+2)
 	rows = append(rows, core.Text{TestID: "app-settings-sync-preview-result",
-		Content: fmt.Sprintf("预览完成：%d 项冲突；请选择每项要保留的值。", len(conflicts.Items)),
+		Content: message,
 		Style:   core.Style{Color: colors.subtle, FontSize: 12}})
 	for index, conflict := range conflicts.Items {
 		field := syncFieldLabel(conflict.Field)
@@ -873,6 +874,38 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 		rows = append(rows, core.View{TestID: fmt.Sprintf("app-settings-sync-conflict-%d", index),
 			Style: core.Style{Direction: core.Column, Gap: 4, Padding: core.All(10), Background: colors.control,
 				BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, Children: children})
+	}
+	if conflicts.Checking {
+		rows = append(rows, core.Text{Content: "正在核对插件清单…", Style: core.Style{Color: colors.subtle, FontSize: 12}})
+	}
+	if conflicts.Problem != "" {
+		rows = append(rows, core.Text{Role: core.RoleAlert, Content: conflicts.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
+	}
+	for _, change := range conflicts.PluginChanges {
+		text := change.ID + " · "
+		color := colors.subtle
+		switch {
+		case change.LocalVersion == "":
+			text += "本机未安装，仅同步清单中的 v" + change.CandidateVersion + "，不会自动安装。"
+		case change.CandidateVersion == "":
+			text += "本机已安装 v" + change.LocalVersion + "，同步清单中已移除，不会自动卸载。"
+		case change.Blocked():
+			text += "本机 v" + change.LocalVersion + "，同步清单 v" + change.CandidateVersion + "，版本不一致。"
+		case change.Enabled:
+			text += "将启用本机 v" + change.LocalVersion
+		default:
+			text += "将禁用本机 v" + change.LocalVersion
+		}
+		if change.Blocked() {
+			color = colors.danger
+		}
+		rows = append(rows, core.Text{TestID: "app-settings-sync-plugin-" + change.ID, Content: text,
+			Style: core.Style{Color: color, FontSize: 12}})
+	}
+	if slices.ContainsFunc(conflicts.PluginChanges, SyncPluginChange.Blocked) {
+		rows = append(rows, core.Text{TestID: "app-settings-sync-plugin-blocked", Role: core.RoleAlert,
+			Content: "暂时无法应用。请调整冲突选择，或取消预览并核对本机安装后重新预览。",
+			Style:   core.Style{Color: colors.danger, FontSize: 12}})
 	}
 	return core.View{TestID: "app-settings-sync-preview-diff", Style: core.Style{Direction: core.Column, Gap: 8}, Children: rows}
 }
@@ -1103,6 +1136,11 @@ func syncPreviewChoiceSelect(conflict SyncPreviewConflict, index int, setChoice 
 		}
 	})
 	return selectView
+}
+
+func syncPreviewCanApply(conflicts *SyncPreviewConflicts) bool {
+	return syncPreviewChoicesComplete(conflicts) && !conflicts.Checking && conflicts.Problem == "" &&
+		!slices.ContainsFunc(conflicts.PluginChanges, SyncPluginChange.Blocked)
 }
 
 func syncPreviewChoicesComplete(conflicts *SyncPreviewConflicts) bool {

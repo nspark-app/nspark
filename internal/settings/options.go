@@ -142,9 +142,25 @@ type SyncPreviewChange struct {
 	Remote SyncPreviewValue
 }
 
-// SyncPreviewConflicts 保存一次预览的独立冲突列表；发布后只读。
+// SyncPluginChange 只展示插件 ID 和版本，不携带本地路径、权限或运行参数。
+type SyncPluginChange struct {
+	ID               string
+	LocalVersion     string
+	CandidateVersion string
+	Enabled          bool
+}
+
+// Blocked 表示应用意图需要先手动处理本机安装，不能由同步隐式卸载或覆盖。
+func (change SyncPluginChange) Blocked() bool {
+	return change.LocalVersion != "" && change.LocalVersion != change.CandidateVersion
+}
+
+// SyncPreviewConflicts 保存一次预览的独立冲突列表与插件核对结果，发布后只读。
 type SyncPreviewConflicts struct {
-	Items []SyncPreviewConflict
+	Items         []SyncPreviewConflict
+	PluginChanges []SyncPluginChange
+	Checking      bool
+	Problem       string
 }
 
 // SyncTargetList 仅保存已配置的连接元数据，发布后只读。

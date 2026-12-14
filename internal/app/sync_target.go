@@ -672,6 +672,7 @@ type syncPreviewJob struct {
 	guard                *settingsview.PreferenceGuard
 	lease                *installflow.SnapshotLease
 	plan                 *syncprofile.Plan
+	pluginChanges        []settingsview.SyncPluginChange
 	done                 func(error)
 	running              sync.WaitGroup
 	operationCancel      context.CancelFunc
@@ -851,6 +852,10 @@ func (host *syncTargetHost) preparePreview(job *syncPreviewJob) {
 	if err == nil {
 		preview, err = plan.Preview()
 	}
+	if err == nil && len(preview.Conflicts) == 0 {
+		job.pluginChanges, err = previewPluginChanges(records, preview.AutoMerged)
+	}
+	clearSyncSnapshot(preview.AutoMerged)
 	if err == nil {
 		job.mu.Lock()
 		job.plan = plan
@@ -929,11 +934,45 @@ func (host *syncTargetHost) setPreviewChoice(index int, choice settingsview.Sync
 		return
 	}
 	host.awaitPreviewChoice(host.previewJob)
-	items := make([]settingsview.SyncPreviewConflict, len(state.PreviewConflicts.Items))
-	copy(items, state.PreviewConflicts.Items)
+	items := slices.Clone(state.PreviewConflicts.Items)
 	items[index].Choice = choice
-	state.PreviewConflicts = &settingsview.SyncPreviewConflicts{Items: items}
+	pending := &settingsview.SyncPreviewConflicts{Items: items}
+	state.PreviewConflicts = pending
+	resolutions, err := syncPreviewResolutions(pending)
+	job := host.previewJob
+	if err != nil || job.plan == nil {
+		host.state.Set(state)
+		return
+	}
+	pending.Checking = true
 	host.state.Set(state)
+	// 确认全部选择后才解析候选。新的选择、取消和超时都使本次核对失效。
+	operation := job.operation
+	job.running.Add(1)
+	host.workers.Go(func() {
+		defer job.running.Done()
+		if operation.Err() != nil {
+			return
+		}
+		resolved, err := job.plan.Resolve(resolutions)
+		defer clearSyncSnapshot(resolved)
+		var changes []settingsview.SyncPluginChange
+		if err == nil && operation.Err() == nil {
+			changes, err = previewPluginChanges(job.records, resolved)
+		}
+		host.owner.Post(func() {
+			current := host.state.GetUntracked()
+			if host.closed || host.previewJob != job || operation.Err() != nil || current.PreviewConflicts != pending {
+				return
+			}
+			result := &settingsview.SyncPreviewConflicts{Items: items, PluginChanges: changes}
+			if err != nil {
+				result.Problem = "当前选择无法生成有效的插件清单，请调整冲突选择。"
+			}
+			current.PreviewConflicts = result
+			host.state.Set(current)
+		})
+	})
 }
 
 type syncCommitResult struct {
@@ -967,25 +1006,24 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 		done(err)
 		return
 	}
-	previewChoices := make(map[syncmerge.ConflictKey]syncmerge.ResolutionChoice, len(choices))
-	if state.PreviewConflicts == nil || len(choices) != len(state.PreviewConflicts.Items) {
+	previewChoices, err := syncPreviewResolutions(state.PreviewConflicts)
+	if err != nil {
+		done(err)
+		return
+	}
+	if len(choices) != len(state.PreviewConflicts.Items) {
 		done(syncflow.ErrUnresolved)
 		return
 	}
-	for index, conflict := range state.PreviewConflicts.Items {
-		var resolution syncmerge.ResolutionChoice
-		switch choices[index] {
-		case settingsview.SyncPreviewChoiceBase:
-			resolution = syncmerge.ChoiceBase
-		case settingsview.SyncPreviewChoiceLocal:
-			resolution = syncmerge.ChoiceLocal
-		case settingsview.SyncPreviewChoiceRemote:
-			resolution = syncmerge.ChoiceRemote
-		default:
+	for index, item := range state.PreviewConflicts.Items {
+		if choices[index] != item.Choice {
 			done(syncflow.ErrUnresolved)
 			return
 		}
-		previewChoices[syncmerge.ConflictKey{RecordID: conflict.RecordID, Field: conflict.Field, Record: conflict.Record}] = resolution
+	}
+	if state.PreviewConflicts.Problem != "" || slices.ContainsFunc(state.PreviewConflicts.PluginChanges, settingsview.SyncPluginChange.Blocked) {
+		done(settingsview.ErrSyncPluginApply)
+		return
 	}
 	job.stopExpiry()
 	job.stopExpiry = nil
@@ -1781,7 +1819,9 @@ func (host *syncTargetHost) finishPreview(job *syncPreviewJob, err error, previe
 			host.awaitPreviewChoice(job)
 			current := host.state.GetUntracked()
 			current.Busy, current.PreviewBusy, current.PreviewReady = false, false, true
-			current.PreviewConflicts = &settingsview.SyncPreviewConflicts{Items: syncPreviewConflicts(previews[0])}
+			current.PreviewConflicts = &settingsview.SyncPreviewConflicts{
+				Items: syncPreviewConflicts(previews[0]), PluginChanges: job.pluginChanges,
+			}
 			current.PreviewGeneration = previews[0].Generation
 			host.busy = false
 			host.state.Set(current)
@@ -1872,6 +1912,58 @@ func syncPreviewConflicts(preview syncflow.Preview) []settingsview.SyncPreviewCo
 		conflicts[index] = settingsview.NewSyncPreviewConflict(conflict)
 	}
 	return conflicts
+}
+
+func syncPreviewResolutions(conflicts *settingsview.SyncPreviewConflicts) (map[syncmerge.ConflictKey]syncmerge.ResolutionChoice, error) {
+	if conflicts == nil || conflicts.Checking {
+		return nil, syncflow.ErrUnresolved
+	}
+	resolutions := make(map[syncmerge.ConflictKey]syncmerge.ResolutionChoice, len(conflicts.Items))
+	for _, conflict := range conflicts.Items {
+		var resolution syncmerge.ResolutionChoice
+		switch conflict.Choice {
+		case settingsview.SyncPreviewChoiceBase:
+			resolution = syncmerge.ChoiceBase
+		case settingsview.SyncPreviewChoiceLocal:
+			resolution = syncmerge.ChoiceLocal
+		case settingsview.SyncPreviewChoiceRemote:
+			resolution = syncmerge.ChoiceRemote
+		default:
+			return nil, syncflow.ErrUnresolved
+		}
+		resolutions[syncmerge.ConflictKey{RecordID: conflict.RecordID, Field: conflict.Field, Record: conflict.Record}] = resolution
+	}
+	return resolutions, nil
+}
+
+// previewPluginChanges 只把安装差异交给设置页，提交时仍需对租约内的清单重新核对。
+func previewPluginChanges(records []catalog.Record, candidate syncmerge.Snapshot) ([]settingsview.SyncPluginChange, error) {
+	codec, err := settingsview.NewSyncConfigurationCodec()
+	if err != nil {
+		return nil, err
+	}
+	plugins, err := codec.Plugins(candidate)
+	if err != nil {
+		return nil, err
+	}
+	installed := make(map[string]catalog.Record, len(records))
+	for _, record := range records {
+		installed[record.Manifest.ID] = record
+	}
+	var changes []settingsview.SyncPluginChange
+	for _, plugin := range plugins {
+		local := installed[plugin.ID]
+		delete(installed, plugin.ID)
+		if local.Manifest.Version != plugin.Version || local.Enabled != plugin.Enabled {
+			changes = append(changes, settingsview.SyncPluginChange{
+				ID: plugin.ID, LocalVersion: local.Manifest.Version, CandidateVersion: plugin.Version, Enabled: plugin.Enabled,
+			})
+		}
+	}
+	for _, id := range slices.Sorted(maps.Keys(installed)) {
+		changes = append(changes, settingsview.SyncPluginChange{ID: id, LocalVersion: installed[id].Manifest.Version})
+	}
+	return changes, nil
 }
 
 func (host *syncTargetHost) load(ctx context.Context) (settingsview.SyncTargetState, error) {

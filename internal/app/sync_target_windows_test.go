@@ -1020,6 +1020,15 @@ func TestSyncPreviewExpiryReleasesEditingAndRejectsCommit(test *testing.T) {
 }
 
 func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
+	testSyncTargetFirstSync(test, false)
+}
+
+func TestSyncTargetPreviewRechecksPluginVersionChoice(test *testing.T) {
+	testSyncTargetFirstSync(test, true)
+}
+
+func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
+	test.Helper()
 	ctx := test.Context()
 	codec, err := settingsview.NewSyncConfigurationCodec()
 	if err != nil {
@@ -1088,6 +1097,15 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 		if err := settingsview.BindLocalPreferences(owner); err != nil {
 			test.Fatal(err)
 		}
+		if versionConflict {
+			local := remotePlugin.Clone()
+			local.Manifest.Version = "2.0.0"
+			local.Directory, err = catalog.VersionDirectory(local.Manifest.ID, local.Manifest.Version, local.TransactionID)
+			if err != nil {
+				test.Fatal(err)
+			}
+			writeSearchInstallation(test, filepath.Join(owner.DataDir(), "plugins"), local)
+		}
 		installer = installflow.New(owner.Context(), owner.DataDir(), installflow.Options{
 			Policy: installflow.DefaultPolicy(), OpenStore: installflow.OpenLocalStore,
 		}, nil)
@@ -1149,6 +1167,61 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	}
 	if err := perform(preview); err != nil {
 		test.Fatalf("新设备预览失败: %v", err)
+	}
+	conflicts := syncHostState(app, host).PreviewConflicts
+	if conflicts == nil {
+		test.Fatal("预览没有返回核对结果")
+	}
+	if versionConflict {
+		if len(conflicts.Items) != 1 || conflicts.Items[0].Field != "version" || len(conflicts.PluginChanges) != 0 {
+			test.Fatalf("未选择版本前不应使用占位值：%+v", conflicts)
+		}
+		choose := func(choice settingsview.SyncPreviewChoice) *settingsview.SyncPreviewConflicts {
+			test.Helper()
+			app.Post(func() { host.setPreviewChoice(0, choice) })
+			app.WaitUntil(5*time.Second, func() bool {
+				result := syncHostState(app, host).PreviewConflicts
+				return result != nil && !result.Checking && result.Items[0].Choice == choice
+			})
+			return syncHostState(app, host).PreviewConflicts
+		}
+		blocked := choose(settingsview.SyncPreviewChoiceRemote)
+		if blocked.Problem != "" || len(blocked.PluginChanges) != 1 || !blocked.PluginChanges[0].Blocked() ||
+			blocked.PluginChanges[0].LocalVersion != "2.0.0" || blocked.PluginChanges[0].CandidateVersion != "1.0.0" {
+			test.Fatalf("未标出版本不一致：%+v", blocked)
+		}
+		commit := func(choice settingsview.SyncPreviewChoice) error {
+			return perform(func(done func(error)) {
+				host.commitPreview(ctx, passphrase, []settingsview.SyncPreviewChoice{choice}, done)
+			})
+		}
+		if err := commit(settingsview.SyncPreviewChoiceRemote); !errors.Is(err, settingsview.ErrSyncPluginApply) {
+			test.Fatalf("本机版本不符时提交返回 %v", err)
+		}
+		if err := commit(settingsview.SyncPreviewChoiceLocal); !errors.Is(err, syncflow.ErrUnresolved) {
+			test.Fatalf("未核对的选择提交返回 %v", err)
+		}
+		app.Post(func() {
+			host.setPreviewChoice(0, settingsview.SyncPreviewChoiceLocal)
+			host.setPreviewChoice(0, settingsview.SyncPreviewChoiceRemote)
+		})
+		if result := choose(settingsview.SyncPreviewChoiceLocal); result.Problem != "" || len(result.PluginChanges) != 0 {
+			test.Fatalf("改选本机后仍阻止提交：%+v", result)
+		}
+		remoteMu.Lock()
+		before := writes
+		remoteMu.Unlock()
+		if before != 0 {
+			test.Fatal("预览或被拒的提交修改了远端")
+		}
+		if err := commit(settingsview.SyncPreviewChoiceLocal); err != nil {
+			test.Fatalf("改选本机后提交失败：%v", err)
+		}
+		return
+	}
+	if len(conflicts.PluginChanges) != 1 || conflicts.PluginChanges[0].ID != remotePlugin.Manifest.ID ||
+		conflicts.PluginChanges[0].LocalVersion != "" || conflicts.PluginChanges[0].Blocked() {
+		test.Fatalf("未正确提示仅同步远端插件清单：%+v", conflicts)
 	}
 	if err := perform(rotate); !errors.Is(err, settingsview.ErrPreferenceBusy) {
 		test.Fatalf("预览期间允许更换口令: %v", err)

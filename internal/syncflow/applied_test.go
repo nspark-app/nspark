@@ -308,28 +308,47 @@ func TestAppliedCheckpointRejectsSubstitutionBeforeNetwork(test *testing.T) {
 }
 
 func TestAppliedFinalWriteFailureRequiresReload(test *testing.T) {
-	for _, replaceFirst := range []bool{false, true} {
-		name := "before write"
-		if replaceFirst {
-			name = "after write"
-		}
-		test.Run(name, func(test *testing.T) {
-			client, codec := pairedClient(test, &memoryRemote{})
+	for _, scenario := range []string{"before write", "after write", "different baseline", "different checkpoint", "old revision", "read error"} {
+		test.Run(scenario, func(test *testing.T) {
+			remote := &memoryRemote{}
+			client, codec := pairedClient(test, remote)
 			journal := newJournal(test)
 			committed := pairedCandidate(test, client, journal)
-			view := &appliedJournalView{AppliedJournal: journal, completeError: true, replaceFirst: replaceFirst}
+			view := &appliedJournalView{AppliedJournal: journal, completeError: true, replaceFirst: scenario != "before write"}
+			view.onReload = func(state *syncjournal.State) error {
+				switch scenario {
+				case "different baseline":
+					state.Baseline = nil
+				case "different checkpoint":
+					state.Checkpoint = nil
+				case "old revision":
+					state.Revision = committed.RecoveryRevision
+				case "read error":
+					return syncjournal.ErrIO
+				}
+				return nil
+			}
+			checkpoint := pairedCheckpoint(test, codec, committed.Snapshot)
 			result, err := client.CompleteApplied(test.Context(), []byte(testPassphrase), syncflow.CompleteAppliedRequest{
 				Enabled: true, Journal: view, ExpectedRevision: committed.RecoveryRevision,
-				Checkpoint: pairedCheckpoint(test, codec, committed.Snapshot),
+				Checkpoint: checkpoint,
 			})
-			if !errors.Is(err, syncflow.ErrRecoveryRequired) || !errors.Is(err, syncjournal.ErrIO) || result.Baseline != nil {
-				test.Fatalf("uncertain completion = %+v, %v", result, err)
+			if remote.writes != 1 || view.loads != 2 {
+				test.Fatalf("预期只复查一次本机日志，实际读取 %d 次，远端写入 %d 次", view.loads, remote.writes)
 			}
-			state, err := journal.Load(test.Context())
-			if err != nil {
-				test.Fatal(err)
+			state, loadErr := journal.Load(test.Context())
+			if loadErr != nil {
+				test.Fatal(loadErr)
 			}
-			if replaceFirst {
+			if scenario == "after write" {
+				if err != nil || result.Baseline == nil || result.JournalRevision != state.Revision ||
+					!reflect.DeepEqual(result.Baseline.Snapshot, committed.Snapshot) || !bytes.Equal(result.Checkpoint, checkpoint) {
+					test.Fatalf("已落盘的完整配对未被识别: %v", err)
+				}
+			} else if !errors.Is(err, syncflow.ErrRecoveryRequired) || !errors.Is(err, syncjournal.ErrIO) || result.Baseline != nil {
+				test.Fatalf("未核实的写入结果被误判: %v", err)
+			}
+			if view.replaceFirst {
 				if state.Pending != nil || state.Baseline == nil || state.Checkpoint == nil {
 					test.Fatal("completed write not recoverable as a pair")
 				}
@@ -376,6 +395,7 @@ type appliedJournalView struct {
 	changeRevision bool
 	completeError  bool
 	replaceFirst   bool
+	onReload       func(*syncjournal.State) error
 }
 
 func (view *appliedJournalView) Profile() string {
@@ -396,6 +416,9 @@ func (view *appliedJournalView) Load(ctx context.Context) (syncjournal.State, er
 	}
 	if view.changeRevision && view.loads > 1 {
 		state.Revision += "A"
+	}
+	if view.onReload != nil && view.loads > 1 && err == nil {
+		err = view.onReload(&state)
 	}
 	return state, err
 }

@@ -1,6 +1,7 @@
 package syncflow
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -9,6 +10,7 @@ import (
 	"errors"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
@@ -148,7 +150,15 @@ func (client *Client) CompleteApplied(
 	defer clear(sealed)
 	completed, err := request.Journal.CompleteWithCheckpoint(ctx, state.Revision, sealed)
 	if err != nil {
-		return AppliedState{}, errors.Join(ErrRecoveryRequired, journalError(err))
+		// 替换报错后只核对本次生成的完整配对，不再执行写入或重复应用配置。
+		verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		actual, loadErr := request.Journal.Load(verify)
+		if loadErr != nil || actual.Pending != nil || actual.Revision == "" || actual.Revision == state.Revision ||
+			!bytes.Equal(actual.Baseline, state.Pending.Candidate) || !bytes.Equal(actual.Checkpoint, sealed) {
+			return AppliedState{}, errors.Join(ErrRecoveryRequired, journalError(err))
+		}
+		completed = actual
 	}
 	return AppliedState{
 		JournalRevision: completed.Revision, Baseline: &candidate, Checkpoint: jsontext.Value(request.Checkpoint).Clone(),

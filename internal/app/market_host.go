@@ -35,18 +35,18 @@ const (
 
 // marketSession 管理官方目录刷新与安装包下载；网络与磁盘工作不占用图线程。
 //
-// 它只保存缓存路径和临时下载目录，不持有安装会话或插件运行资源；所有
-// goroutine 都受应用根 context 与会话取消约束，退出时清理本次下载目录。
+// 图线程保留两个来源的最近快照，后台任务共享应用根 context，退出时清理本次下载目录。
 type marketSession struct {
-	ctx             context.Context
-	cancel          context.CancelFunc
-	cx              *core.Scope
-	client          *market.Client
-	thirdPartyCache *market.Cache
-	prepare         func(filename, expectedID, expectedVersion string) error
-	prepareSource   func(filename, expectedID, expectedVersion string, source catalog.Source) error
-	notice          *core.Signal[string]
-	state           *core.Signal[*settingsview.MarketState]
+	ctx           context.Context
+	cancel        context.CancelFunc
+	cx            *core.Scope
+	client        *market.Client
+	official      market.Snapshot
+	thirdParty    market.Snapshot
+	prepare       func(filename, expectedID, expectedVersion string) error
+	prepareSource func(filename, expectedID, expectedVersion string, source catalog.Source) error
+	notice        *core.Signal[string]
+	state         *core.Signal[*settingsview.MarketState]
 
 	refreshing atomic.Bool
 	installing atomic.Bool
@@ -97,29 +97,22 @@ func newMarketSession(ctx context.Context, cx *core.Scope, catalogURL, releaseBa
 		cache = &market.Cache{Path: filepath.Join(marketDir, "catalog.json"), ExpectedSource: market.SourceOfficial}
 		thirdPartyCache = &market.Cache{Path: filepath.Join(marketDir, "third-party.json"), ExpectedSource: market.SourceThirdParty}
 	}
-	session.thirdPartyCache = thirdPartyCache
 	session.client = &market.Client{CatalogURL: catalogURL, ReleaseBaseURL: releaseBaseURL, Cache: cache, ThirdPartyCache: thirdPartyCache}
-	session.state = core.NewSignal(cx, &settingsview.MarketState{})
-	if cache != nil {
-		if snapshot, ok, err := session.client.LastCache(); err == nil && ok {
-			state := marketSnapshotState(snapshot, nil)
-			state.Cached = true
-			session.state.Set(&state)
-		}
+	if snapshot, ok, err := session.client.LastCache(); err == nil && ok {
+		session.official = snapshot
 	}
 	if thirdPartyCache != nil {
 		if snapshot, err := thirdPartyCache.Load(); err == nil {
-			state := session.state.Get().Clone()
-			merged := market.MergeSnapshots(market.Snapshot{
-				Catalog: market.Catalog{FormatVersion: market.CatalogFormatVersion, Plugins: state.Entries},
-				Source:  market.SourceOfficial,
-			}, snapshot)
-			state.Entries = merged.Plugins
-			state.ThirdPartyFetchedAt = snapshot.FetchedAt
-			state.ThirdPartyCached = true
-			session.state.Set(&state)
+			session.thirdParty = snapshot
 		}
 	}
+	session.state = core.NewSignal(cx, &settingsview.MarketState{
+		Entries:             market.MergeSnapshots(session.official, session.thirdParty).Plugins,
+		FetchedAt:           session.official.FetchedAt,
+		Cached:              session.official.FetchedAt != "",
+		ThirdPartyFetchedAt: session.thirdParty.FetchedAt,
+		ThirdPartyCached:    session.thirdParty.FetchedAt != "",
+	})
 	cx.Cleanup(session.close)
 
 	return session
@@ -174,54 +167,51 @@ func (session *marketSession) refresh() {
 		state.DownloadErrorID = ""
 	})
 	session.workers.Go(func() {
-		var (
-			official     market.Snapshot
-			refreshErr   error
-			thirdParty   market.Snapshot
-			discoveryErr error
-		)
-		var requests sync.WaitGroup
-		requests.Go(func() { official, refreshErr = session.client.Refresh(session.ctx) })
-		requests.Go(func() { thirdParty, discoveryErr = session.client.DiscoverThirdParty(session.ctx) })
-		requests.Wait()
-		if session.ctx.Err() != nil {
-			session.refreshing.Store(false)
+		snapshot, err := session.client.Refresh(session.ctx)
+		session.publishRefresh(market.SourceOfficial, snapshot, err)
+	})
+	session.workers.Go(func() {
+		snapshot, err := session.client.DiscoverThirdParty(session.ctx)
+		session.publishRefresh(market.SourceThirdParty, snapshot, err)
+	})
+}
+
+// 两份原始目录只在图线程替换，保留被官方同 ID 条目暂时遮住的社区结果。
+// 刷新失败时沿用最近一次有效快照，包括磁盘缓存写入失败时仍可用的内存副本。
+func (session *marketSession) publishRefresh(source string, snapshot market.Snapshot, err error) {
+	if session.ctx.Err() != nil {
+		return
+	}
+	session.cx.Post(func() {
+		if session.ctx.Err() != nil || session.cx.Disposed() {
 			return
 		}
-
-		snapshot := official
-		thirdPartyFetchedAt := ""
-		thirdPartyCached := false
-		if discoveryErr == nil {
-			snapshot = market.MergeSnapshots(official, thirdParty)
-			thirdPartyFetchedAt = thirdParty.FetchedAt
-		} else if session.thirdPartyCache != nil {
-			if cached, cacheErr := session.thirdPartyCache.Load(); cacheErr == nil {
-				snapshot = market.MergeSnapshots(official, cached)
-				thirdPartyFetchedAt = cached.FetchedAt
-				thirdPartyCached = true
+		next := *session.state.Get()
+		if source == market.SourceOfficial {
+			if err == nil || session.official.FetchedAt == "" {
+				session.official = snapshot
 			}
-		}
-		session.cx.Post(func() {
-			session.refreshing.Store(false)
-			if session.ctx.Err() != nil || session.cx.Disposed() {
-				return
-			}
-			next := marketSnapshotState(snapshot, refreshErr)
-			next.ThirdPartyLoading = false
+			official := marketSnapshotState(session.official, err)
+			next.Loading = false
+			next.FetchedAt, next.Cached, next.Error = official.FetchedAt, official.Cached, official.Error
+		} else {
 			switch {
-			case errors.Is(discoveryErr, market.ErrRateLimited):
+			case err == nil:
+				session.thirdParty = snapshot
+			case errors.Is(err, market.ErrRateLimited):
 				next.ThirdPartyError = marketMessageDiscoveryLimited
-			case errors.Is(discoveryErr, market.ErrInvalidCatalog):
+			case errors.Is(err, market.ErrInvalidCatalog):
 				next.ThirdPartyError = marketMessageDiscoveryInvalid
-			case discoveryErr != nil:
+			default:
 				next.ThirdPartyError = marketMessageDiscoveryFailed
 			}
-			next.ThirdPartyFetchedAt = thirdPartyFetchedAt
-			next.ThirdPartyCached = thirdPartyCached
-			next.Installing = session.state.Get().Installing
-			session.state.Set(&next)
-		})
+			next.ThirdPartyLoading = false
+			next.ThirdPartyFetchedAt = session.thirdParty.FetchedAt
+			next.ThirdPartyCached = err != nil && next.ThirdPartyFetchedAt != ""
+		}
+		next.Entries = market.MergeSnapshots(session.official, session.thirdParty).Plugins
+		session.refreshing.Store(next.Refreshing())
+		session.state.Set(&next)
 	})
 }
 
@@ -458,6 +448,7 @@ func (session *marketSession) trackTemp(dir string) {
 func (session *marketSession) stop() {
 	session.cancel()
 	session.workers.Wait()
+	session.refreshing.Store(false)
 }
 
 // close 在安装器释放源文件后清理本次下载目录，缓存文件保留给下次启动。

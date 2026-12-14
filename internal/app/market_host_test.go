@@ -95,6 +95,111 @@ type marketSnapshot struct {
 	fetchedAt   string
 }
 
+func waitMarketRefresh(test *testing.T, app *nsgotest.App, session *marketSession) settingsview.MarketState {
+	test.Helper()
+	var state settingsview.MarketState
+	app.WaitUntil(3*time.Second, func() bool {
+		app.Post(func() { state = session.options().State() })
+		app.Settle()
+		return !state.Refreshing()
+	})
+	return state
+}
+
+func TestMarketRefreshPublishesEachSourceIndependently(test *testing.T) {
+	for _, slowPath := range []string{"/catalog.json", "/search"} {
+		test.Run(strings.TrimPrefix(slowPath, "/"), func(test *testing.T) {
+			release := make(chan struct{})
+			var requests atomic.Int32
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				if request.URL.Path == slowPath {
+					requests.Add(1)
+					select {
+					case <-release:
+					case <-request.Context().Done():
+						return
+					}
+				}
+				switch request.URL.Path {
+				case "/catalog.json":
+					writer.Write([]byte(marketTestCatalog))
+				case "/search":
+					writer.Write([]byte(`{"items":[{"full_name":"community/example"}]}`))
+				case "/community/example/HEAD/README.md":
+					fmt.Fprint(writer, "```nspark-plugin\n"+`{"format":"nspark-plugin","formatVersion":1,"id":"dev.example.nspark-playground","name":"社区插件","releaseAsset":"community.nspp"}`+"\n```\n")
+				case "/repos/community/example/releases":
+					writer.Write([]byte(`[{"tag_name":"v1.0.0","published_at":"2026-12-10T00:00:00Z","assets":[{"name":"community.nspp"}]}]`))
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			test.Cleanup(server.Close)
+			var session *marketSession
+			app := nsgotest.StartApp(test, func(scope *core.Scope) {
+				session = newMarketSession(test.Context(), scope, server.URL+"/catalog.json", server.URL,
+					func(_, _, _ string) error { return nil }, nil)
+				session.client.ThirdPartySearchURL = server.URL + "/search"
+				session.client.ThirdPartyRawBaseURL = server.URL
+				session.client.GitHubAPIBaseURL = server.URL
+			}, testDesktopEnvironment())
+			app.Post(session.refresh)
+			var partial settingsview.MarketState
+			app.WaitUntil(3*time.Second, func() bool {
+				app.Post(func() { partial = session.options().State() })
+				app.Settle()
+				return partial.Loading != partial.ThirdPartyLoading && requests.Load() == 1
+			})
+			waitingOfficial := slowPath == "/catalog.json"
+			wantSource := market.SourceOfficial
+			if waitingOfficial {
+				wantSource = market.SourceThirdParty
+			}
+			if len(partial.Entries) != 1 || partial.Entries[0].Source != wantSource || partial.Loading != waitingOfficial ||
+				(partial.FetchedAt == "") != waitingOfficial || (partial.ThirdPartyFetchedAt != "") != waitingOfficial {
+				test.Fatalf("首个目录返回后状态错误：%+v", partial)
+			}
+			app.Post(func() {
+				session.refresh()
+				session.install(partial.Entries[0])
+			})
+			app.Settle()
+			if !session.refreshing.Load() || session.installing.Load() {
+				test.Fatal("目录合并完成前不应开放下载")
+			}
+			close(release)
+			final := waitMarketRefresh(test, app, session)
+			if len(final.Entries) != 1 || final.Entries[0].Source != market.SourceOfficial || final.Entries[0].Version != "0.1.3" ||
+				final.FetchedAt == "" || final.ThirdPartyFetchedAt == "" || requests.Load() != 1 || session.refreshing.Load() {
+				test.Fatalf("合并同 ID 条目后未优先保留官方来源：%+v", final)
+			}
+		})
+	}
+}
+
+func TestMarketRefreshRetainsMemorySnapshotsWithoutDiskCache(test *testing.T) {
+	app, session, _ := startMarketSessionTest(test, []byte(marketTestCatalog), nil, nil)
+	app.Post(func() {
+		session.client.Cache = nil
+		session.client.ThirdPartyCache = nil
+		session.refresh()
+	})
+	first := waitMarketRefresh(test, app, session)
+	if len(first.Entries) != 1 || first.FetchedAt == "" || first.ThirdPartyFetchedAt == "" || first.Cached || first.ThirdPartyCached {
+		test.Fatalf("首次刷新状态错误：%+v", first)
+	}
+	app.Post(func() {
+		session.client.CatalogURL += "/missing"
+		session.client.ThirdPartySearchURL = session.client.CatalogURL
+		session.refresh()
+	})
+	offline := waitMarketRefresh(test, app, session)
+	if len(offline.Entries) != 1 || offline.Entries[0].ID != first.Entries[0].ID || !offline.Cached || !offline.ThirdPartyCached ||
+		offline.FetchedAt != first.FetchedAt || offline.ThirdPartyFetchedAt != first.ThirdPartyFetchedAt ||
+		offline.Error != marketMessageOfflineCached || offline.ThirdPartyError != marketMessageDiscoveryFailed {
+		test.Fatalf("断网后丢失了最近目录、时间或错误提示：%+v", offline)
+	}
+}
+
 func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
 	payload := []byte("fake-nspark-package")
 	var preparedMu sync.Mutex
@@ -116,9 +221,7 @@ func TestMarketSessionRefreshesAndDownloads(t *testing.T) {
 			return nil
 		})
 	app.Post(session.refresh)
-	app.WaitUntil(3*time.Second, func() bool {
-		return marketSessionState(t, app, session).entries == 1
-	})
+	waitMarketRefresh(t, app, session)
 	state := marketSessionState(t, app, session)
 	if state.fetchedAt == "" || state.err != "" {
 		t.Fatalf("刷新后状态 = %+v", state)
@@ -159,9 +262,7 @@ func TestMarketSessionPassesOfficialRepositoryToInstaller(test *testing.T) {
 		}
 		session.refresh()
 	})
-	app.WaitUntil(3*time.Second, func() bool {
-		return marketSessionState(test, app, session).entries == 1
-	})
+	waitMarketRefresh(test, app, session)
 	app.Post(func() { session.install(session.options().State().Entries[0]) })
 	app.WaitUntil(3*time.Second, func() bool { return len(prepared) != 0 })
 	want := catalog.Source{Kind: catalog.SourceOfficial, Name: "nspark-app/plugins"}
@@ -175,9 +276,7 @@ func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 		func(string, string, string) error { return nil })
 	// 服务器不提供资产路径，下载应失败并保留固定中文提示。
 	app.Post(session.refresh)
-	app.WaitUntil(3*time.Second, func() bool {
-		return marketSessionState(t, app, session).entries == 1
-	})
+	waitMarketRefresh(t, app, session)
 	app.Post(func() {
 		entry := session.state.Get().Entries[0]
 		entry.Release.Tag = "v9.9.9"
@@ -205,7 +304,7 @@ func TestMarketSessionDownloadDirectoryLifetime(test *testing.T) {
 					return nil
 				})
 			app.Post(session.refresh)
-			app.WaitUntil(3*time.Second, func() bool { return marketSessionState(test, app, session).entries == 1 })
+			waitMarketRefresh(test, app, session)
 			app.Post(func() { session.install(session.options().State().Entries[0]) })
 			app.WaitUntil(3*time.Second, func() bool {
 				return len(paths) != 0 && marketSessionState(test, app, session).installing == ""
@@ -430,16 +529,7 @@ func TestMarketRefreshPreservesThirdPartyCacheOnDiscoveryFailure(t *testing.T) {
 	}
 
 	app.Post(session.refresh)
-	app.WaitUntil(3*time.Second, func() bool {
-		var state settingsview.MarketState
-		app.Post(func() { state = session.state.Get().Clone() })
-		app.Settle()
-		return len(state.Entries) == 2 && !state.ThirdPartyLoading
-	})
-
-	var state settingsview.MarketState
-	app.Post(func() { state = session.state.Get().Clone() })
-	app.Settle()
+	state := waitMarketRefresh(t, app, session)
 	if state.ThirdPartyError != marketMessageDiscoveryLimited || !state.ThirdPartyCached || state.ThirdPartyFetchedAt != oldSnapshot.FetchedAt {
 		t.Fatalf("第三方发现失败状态未保留缓存提示：%+v", state)
 	}
@@ -506,20 +596,11 @@ func TestMarketRefreshDiscoversThirdPartyWhenOfficialCatalogFails(t *testing.T) 
 		t.Fatalf("启动时未标注官方目录缓存：%+v", startup)
 	}
 	app.Post(session.refresh)
-	app.WaitUntil(3*time.Second, func() bool {
-		var state settingsview.MarketState
-		app.Post(func() { state = session.state.Get().Clone() })
-		app.Settle()
-		return !state.ThirdPartyLoading && len(state.Entries) == 2
-	})
-
-	var state settingsview.MarketState
-	app.Post(func() { state = session.state.Get().Clone() })
-	app.Settle()
+	state := waitMarketRefresh(t, app, session)
 	if catalogRequests.Load() == 0 || discoveryRequests.Load() == 0 {
 		t.Fatalf("两路目录请求没有独立执行：official=%d third-party=%d", catalogRequests.Load(), discoveryRequests.Load())
 	}
-	if state.Error != marketMessageOfflineCached || state.ThirdPartyError != "" ||
+	if len(state.Entries) != 2 || state.Error != marketMessageOfflineCached || state.ThirdPartyError != "" ||
 		state.Entries[0].Source != market.SourceOfficial || state.Entries[1].Source != market.SourceThirdParty ||
 		state.Entries[0].ID != "dev.example.nspark-playground" || state.Entries[1].ID != "dev.community.example" {
 		t.Fatalf("官方目录失败后社区结果状态错误：%+v", state)

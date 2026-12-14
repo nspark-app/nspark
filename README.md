@@ -229,6 +229,8 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 
 2026-12-12 的三个 Windows 原生回归验证了正式窗口编排下的分离输入保留、显式单例复用和入口参数重入，插件会话仍使用隔离假对象。Windows 属性层另用两个本测试创建的隐藏 HWND 验证 AUMID 读回、窗口间隔离和更新，并补充 32/64 位 `PROPVARIANT` 布局回归。未使用真实用户插件；任务栏分组观感、DPI/多屏、物理快捷键与拖缩仍需独立验收。
 
+2026-12-14 的 Windows 原生集成回归进一步通过正式宿主分离三个隔离假会话，并直接读取其实际 HWND 属性：内嵌和新建启动器没有插件身份，同一插件的两个不同窗口取得相同身份，不同插件身份不同，设置新窗口不会改写已有窗口，分离前后复用同一 HWND。该属性测试不等同于任务栏视觉分组、参考软件行为或真实插件端到端验收。
+
 ## 插件临时目录
 
 已声明并获授 `plugin.storage` 的普通插件会话，可用 `host.call("plugin.storage.getTempDirectory", {version: 1})` 查询自身的临时目录，返回 `{version: 1, path: string}`。请求不接受路径、插件 ID 或其他字段；方法沿用存储桥的 25 秒协作式超时和每会话 4 个并发操作上限，并随会话关闭撤除。类型声明包含在 `nspark/storage` 的 DTO 中，不新增运行时 JS 模块。

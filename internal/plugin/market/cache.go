@@ -8,6 +8,9 @@ import (
 	"path/filepath"
 )
 
+// 目录之外预留 64 KiB 给缓存元数据，写入和读取使用相同的文件上限。
+const maxCacheBytes = defaultMaxCatalogBytes + 64<<10
+
 // cacheWire 是本地缓存文件的顶层结构。
 //
 // Catalog 保存完整目录原文，缓存时间与来源单独记录；读取缓存后仍走同一份
@@ -64,6 +67,9 @@ func (cache Cache) Save(snapshot Snapshot) error {
 	if err != nil {
 		return fmt.Errorf("%w: encode: %w", ErrInvalidCache, err)
 	}
+	if int64(len(data)) > maxCacheBytes {
+		return fmt.Errorf("%w: encoded snapshot exceeds %d bytes", ErrInvalidCache, maxCacheBytes)
+	}
 
 	dir := filepath.Dir(cache.Path)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
@@ -112,7 +118,7 @@ func (cache Cache) Load() (Snapshot, error) {
 
 	// 缓存文件只比目录原文多一层固定元数据，限制读取量避免异常文件耗尽内存；
 	// readLimited 读取 limit+1 字节，确保合法 JSON 后追加超限内容不会被忽略。
-	data, err := readLimited(file, defaultMaxCatalogBytes+64<<10)
+	data, err := readLimited(file, maxCacheBytes)
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: read: %w", ErrInvalidCache, err)
 	}

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -170,7 +171,7 @@ func TestCacheRejectsOversizedContent(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, writeErr := file.Write(bytes.Repeat([]byte("x"), int(defaultMaxCatalogBytes+64<<10)))
+	_, writeErr := file.Write(bytes.Repeat([]byte("x"), int(maxCacheBytes)))
 	closeErr := file.Close()
 	if writeErr != nil {
 		t.Fatal(writeErr)
@@ -180,6 +181,24 @@ func TestCacheRejectsOversizedContent(t *testing.T) {
 	}
 	if _, err := cache.Load(); !errors.Is(err, ErrInvalidCache) {
 		t.Fatalf("Load() error = %v, want ErrInvalidCache", err)
+	}
+}
+
+// 写入上限必须和读取一致，避免下一次离线时丢失原有的有效目录。
+func TestCacheOversizedSavePreservesReadableSnapshot(test *testing.T) {
+	cache := Cache{Path: filepath.Join(test.TempDir(), "catalog.json")}
+	original := testSnapshot(test)
+	if err := cache.Save(original); err != nil {
+		test.Fatal(err)
+	}
+	updated := original.Clone()
+	updated.Plugins[0].IconURL = "https://example.com/" + strings.Repeat("a", int(maxCacheBytes))
+	if err := cache.Save(updated); !errors.Is(err, ErrInvalidCache) {
+		test.Errorf("超限写入返回 %v，期望 ErrInvalidCache", err)
+	}
+	loaded, err := cache.Load()
+	if err != nil || len(loaded.Plugins) != 1 || loaded.Plugins[0].IconURL != original.Plugins[0].IconURL {
+		test.Fatalf("原有缓存不可用：%v", err)
 	}
 }
 

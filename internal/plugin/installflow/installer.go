@@ -872,8 +872,8 @@ func (p *Installer) retryUninstallCleanup(ctx context.Context) (string, error) {
 		}{
 			{cleanup.TempPending, p.removePluginTemp, p.store.CompleteUninstallTempCleanup, MessageUninstallTempFailed},
 			{cleanup.DataPending, p.removePluginData, p.store.CompleteUninstallDataCleanup, MessageUninstallDataFailed},
-			{cleanup.LegacyStoragePending, p.options.UninstallCleanup.ClearStorage, p.store.CompleteUninstallLegacyStorageCleanup, MessageUninstallHostCleanupFailed},
-			{cleanup.GrantPending, p.options.UninstallCleanup.ResetGrants, p.store.CompleteUninstallGrantCleanup, MessageUninstallHostCleanupFailed},
+			{cleanup.LegacyStoragePending, p.options.HostCleanup.ClearLegacyStorage, p.store.CompleteUninstallLegacyStorageCleanup, MessageUninstallHostCleanupFailed},
+			{cleanup.GrantPending, p.options.HostCleanup.ResetGrants, p.store.CompleteUninstallGrantCleanup, MessageUninstallHostCleanupFailed},
 		} {
 			if !step.pending {
 				continue

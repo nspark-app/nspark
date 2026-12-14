@@ -186,6 +186,16 @@ func (s *Store) uninstall(ctx context.Context, expected catalog.Record,
 //
 // 本方法不读取或执行清单、入口或辅助程序，也不提供 OS 级隔离或跨资源事务保证。
 func (s *Store) RemovePluginData(ctx context.Context, id string) error {
+	return s.removePluginData(ctx, id, nil)
+}
+
+// ClearInstalledPluginData 在同一把操作锁内核对管理页所见记录并清除持久数据。
+// 卸载后的清理另走 RemovePluginData，此时已没有可供核对的 current。
+func (s *Store) ClearInstalledPluginData(ctx context.Context, expected catalog.Record) error {
+	return s.removePluginData(ctx, expected.Manifest.ID, &expected)
+}
+
+func (s *Store) removePluginData(ctx context.Context, id string, expected *catalog.Record) error {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return ErrStoreClosed
 	}
@@ -205,6 +215,18 @@ func (s *Store) RemovePluginData(ctx context.Context, id string) error {
 	}
 	if s.storage == nil {
 		return ErrStoreClosed
+	}
+	if expected != nil {
+		current, ok := s.Lookup(id)
+		if !ok || !reflect.DeepEqual(current, *expected) {
+			return ErrTransactionConflict
+		}
+		if err := checkBundleRoot(ctx, s.rootPath); err != nil {
+			return err
+		}
+		if _, err := s.requireCurrent(ctx, current); err != nil {
+			return err
+		}
 	}
 	return s.storage.RemovePluginData(ctx, id)
 }

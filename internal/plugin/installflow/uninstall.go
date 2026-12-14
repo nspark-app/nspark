@@ -146,7 +146,7 @@ func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record
 }
 
 func (p *Installer) uninstallStore(ctx context.Context, expected catalog.Record, deleteData bool) (install.UninstallResult, error) {
-	if p.options.UninstallCleanup.ClearStorage == nil && p.options.UninstallCleanup.ResetGrants == nil {
+	if p.options.HostCleanup.ClearLegacyStorage == nil && p.options.HostCleanup.ResetGrants == nil {
 		return p.store.UninstallWithData(ctx, expected, deleteData)
 	}
 

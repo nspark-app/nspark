@@ -239,8 +239,8 @@ func TestPluginWorkerUninstallHostCleanupOnFirstPrepare(test *testing.T) {
 	test.Parallel()
 	installer, dataDir, record := newEnabledInstaller(test)
 	storageCalls, grantCalls := 0, 0
-	hooks := UninstallCleanupHooks{
-		ClearStorage: func(_ context.Context, id string) error {
+	hooks := HostCleanupHooks{
+		ClearLegacyStorage: func(_ context.Context, id string) error {
 			storageCalls++
 			if id != record.Manifest.ID {
 				test.Errorf("清理了错误的分区 %q", id)
@@ -252,7 +252,7 @@ func TestPluginWorkerUninstallHostCleanupOnFirstPrepare(test *testing.T) {
 		},
 		ResetGrants: func(context.Context, string) error { grantCalls++; return nil },
 	}
-	installer.options.UninstallCleanup = hooks
+	installer.options.HostCleanup = hooks
 	if err := installer.UninstallWithData(record, true, nil); err != nil {
 		test.Fatal(err)
 	}
@@ -272,7 +272,7 @@ func TestPluginWorkerUninstallHostCleanupOnFirstPrepare(test *testing.T) {
 	}
 
 	options := testOptions()
-	options.UninstallCleanup = hooks
+	options.HostCleanup = hooks
 	reopened, _ := newTestInstaller(test, test.Context(), dataDir, options)
 	filename := testPackage(test, test.TempDir(), "startup.nspp", "1.0.1", true)
 	if err := reopened.Prepare(filename); err != nil {
@@ -288,8 +288,8 @@ func TestPluginWorkerUninstallRetriesOnlyPendingGrants(test *testing.T) {
 	test.Parallel()
 	installer, _, record := newEnabledInstaller(test)
 	storageCalls, grantCalls := 0, 0
-	installer.options.UninstallCleanup = UninstallCleanupHooks{
-		ClearStorage: func(context.Context, string) error { storageCalls++; return nil },
+	installer.options.HostCleanup = HostCleanupHooks{
+		ClearLegacyStorage: func(context.Context, string) error { storageCalls++; return nil },
 		ResetGrants: func(context.Context, string) error {
 			grantCalls++
 			if grantCalls < 3 {
@@ -329,8 +329,8 @@ func TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData(t *testing.T) 
 	t.Parallel()
 	installer, _, record := newEnabledInstaller(t)
 	storageCalls, grantCalls := 0, 0
-	installer.options.UninstallCleanup = UninstallCleanupHooks{
-		ClearStorage: func(context.Context, string) error {
+	installer.options.HostCleanup = HostCleanupHooks{
+		ClearLegacyStorage: func(context.Context, string) error {
 			storageCalls++
 			return errors.New("storage temporarily unavailable")
 		},
@@ -509,7 +509,7 @@ func TestPluginWorkerUninstallConflictKeepsRecords(t *testing.T) {
 		t.Error("冲突卸载执行了宿主清理")
 		return nil
 	}
-	installer.options.UninstallCleanup = UninstallCleanupHooks{ClearStorage: unexpectedCleanup, ResetGrants: unexpectedCleanup}
+	installer.options.HostCleanup = HostCleanupHooks{ClearLegacyStorage: unexpectedCleanup, ResetGrants: unexpectedCleanup}
 
 	stale := record.Clone()
 	stale.Enabled = !stale.Enabled

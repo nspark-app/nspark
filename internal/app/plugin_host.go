@@ -38,8 +38,8 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 	pluginChangeTracker := &pluginTelemetryTracker{recordTelemetry: recordTelemetry}
 	var pendingGrants pluginGrantUpdate
-	options.UninstallCleanup = installflow.UninstallCleanupHooks{
-		ClearStorage: func(cleanupCtx context.Context, id string) error {
+	options.HostCleanup = installflow.HostCleanupHooks{
+		ClearLegacyStorage: func(cleanupCtx context.Context, id string) error {
 			return postPluginCleanup(cleanupCtx, cx, func() error { return clearPluginStorage(cx, id) })
 		},
 		ResetGrants: func(cleanupCtx context.Context, id string) error {
@@ -159,20 +159,13 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				notice.Set(installflow.UninstallErrorMessage(err))
 			},
 			ClearData: func(expected catalog.Record) {
-				// 先结束该插件的运行会话，再清除 NSGo 存储分区与遗留文件目录；
-				// 清除不卸载安装文件，也不改变启用状态。
-				var storageErr error
+				// 回调只结束会话，数据清理必须等 worker 核对完整安装记录。
 				err := installer.ClearData(expected.Clone(), func() {
 					if closePlugin != nil {
 						closePlugin(expected.Manifest.ID)
 					}
-					storageErr = clearPluginStorage(cx, expected.Manifest.ID)
 				})
 				if cx.Disposed() {
-					return
-				}
-				if storageErr != nil {
-					notice.Set(installflow.MessageDataClearFailed)
 					return
 				}
 				notice.Set(installflow.DataClearErrorMessage(err))

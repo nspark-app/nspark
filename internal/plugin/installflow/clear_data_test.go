@@ -1,11 +1,53 @@
 package installflow
 
 import (
+	"context"
 	"errors"
 	"os"
 	"path/filepath"
 	"testing"
 )
+
+func TestPluginWorkerClearDataLegacyFailureCanRetry(test *testing.T) {
+	test.Parallel()
+	installer, _, record := newEnabledInstaller(test)
+	plugin, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := plugin.SetItem(test.Context(), "key", "current"); err != nil {
+		test.Fatal(err)
+	}
+	calls := 0
+	installer.options.HostCleanup = HostCleanupHooks{
+		ClearLegacyStorage: func(context.Context, string) error {
+			calls++
+			if calls == 1 {
+				return context.Canceled
+			}
+			return nil
+		},
+		ResetGrants: func(context.Context, string) error {
+			test.Error("清除数据不应重置授权")
+			return nil
+		},
+	}
+	for attempt, message := range []string{MessageDataClearLegacyFailed, MessageDataCleared} {
+		revision := installer.Snapshot().Revision
+		if err := installer.ClearData(record, nil); err != nil {
+			test.Fatal(err)
+		}
+		state := waitForState(test, installer, "清除旧分区", func(state State) bool {
+			return state.Phase == Idle && state.Revision > revision
+		})
+		if state.Message != message || state.Error != (attempt == 0) || state.RecoveryRequired || calls != attempt+1 {
+			test.Fatalf("旧分区清理结果不符：%+v, calls=%d", state, calls)
+		}
+		if _, found, err := plugin.GetItem(test.Context(), "key"); err != nil || found {
+			test.Fatalf("持久数据未清理：found=%v, err=%v", found, err)
+		}
+	}
+}
 
 // TestPluginWorkerClearDataRemovesOnlyData 验证清除数据删除 plugin-data/<id>，
 // 但保留安装记录与插件文件，完成文案如实说明。

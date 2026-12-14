@@ -3,7 +3,6 @@ package installflow
 import (
 	"context"
 	"errors"
-	"reflect"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
@@ -11,9 +10,8 @@ import (
 
 // ClearData 非阻塞请求清除指定插件的持久化数据，不卸载安装文件。
 //
-// 只接受当前稳定且与用户所见一致的完整记录；worker 在删除前再次核对内存
-// 快照，记录已被替换或移除时返回冲突而不删除。beforeSubmit 在请求入队后、
-// worker 删除前同步执行，用于先结束该插件的运行会话。
+// 预留请求后、命令入队前同步执行 beforeSubmit，用于先结束该插件的运行会话。
+// worker 在清理前核对内存与磁盘记录，记录已被替换或移除时返回冲突。
 func (p *Installer) ClearData(expected catalog.Record, beforeSubmit func()) error {
 	p.mu.Lock()
 	if p.closed || p.state.Phase == Closed {
@@ -123,15 +121,17 @@ func (p *Installer) ClearData(expected catalog.Record, beforeSubmit func()) erro
 // handleClearData 在 worker 中复核当前记录后删除该插件的数据目录。
 func (p *Installer) handleClearData(ctx context.Context, expected catalog.Record) {
 	p.publishState()
-	current, ok := p.store.Lookup(expected.Manifest.ID)
-	if !ok || !reflect.DeepEqual(current, expected) {
-		p.finishClearData(MessageDataClearConflict, true)
-		return
-	}
-	err := p.store.RemovePluginData(ctx, expected.Manifest.ID)
+	err := p.store.ClearInstalledPluginData(ctx, expected)
 	switch {
 	case err == nil:
+		// 当前数据已经删除，之后的取消或旧分区失败都不能报告为全部取消。
+		if clear := p.options.HostCleanup.ClearLegacyStorage; clear != nil && clear(ctx, expected.Manifest.ID) != nil {
+			p.finishClearData(MessageDataClearLegacyFailed, true)
+			return
+		}
 		p.finishClearData(MessageDataCleared, false)
+	case errors.Is(err, install.ErrTransactionConflict):
+		p.finishClearData(MessageDataClearConflict, true)
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		p.finishClearData(MessageDataClearCanceled, false)
 	default:

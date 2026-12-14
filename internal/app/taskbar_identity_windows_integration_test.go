@@ -3,7 +3,12 @@
 package app
 
 import (
+	"bytes"
+	"errors"
+	"log/slog"
 	"runtime"
+	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -16,6 +21,52 @@ import (
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 )
+
+// TestNativePluginTaskbarIdentityRetriesWriteFailure 验证临时失败重试及最终错误诊断。
+func TestNativePluginTaskbarIdentityRetriesWriteFailure(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生插件窗口")
+	}
+	for _, scenario := range []struct {
+		name           string
+		failures       int32
+		wantAttempts   int32
+		wantDiagnostic bool
+	}{
+		{name: "短暂失败后成功", failures: 2, wantAttempts: 3},
+		{name: "达到重试上限", failures: 6, wantAttempts: 6, wantDiagnostic: true},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			harness := startDetachHarness(test)
+			var attempts atomic.Int32
+			var output bytes.Buffer
+			logger := slog.New(slog.NewTextHandler(&output, nil))
+			harness.app.Post(func() {
+				applyPluginTaskbarIdentityWithSetter(harness.host.cx, harness.host.current.panel.view,
+					runnerTestID, logger, func(handle uintptr, id string) error {
+						if handle == 0 || id != pluginAppUserModelID(runnerTestID) {
+							test.Errorf("身份写入参数错误：HWND=%d, AUMID=%q", handle, id)
+						}
+						if attempts.Add(1) <= scenario.failures {
+							return errors.New("temporary property store failure")
+						}
+						return nil
+					}, nil)
+			})
+			harness.app.Settle()
+			for range 5 {
+				harness.app.Advance(120 * time.Millisecond)
+				harness.app.Settle()
+			}
+			if got := attempts.Load(); got != scenario.wantAttempts {
+				test.Fatalf("身份写入次数 = %d，期望 %d", got, scenario.wantAttempts)
+			}
+			if got := strings.Contains(output.String(), "set plugin taskbar identity"); got != scenario.wantDiagnostic {
+				test.Fatalf("最终错误诊断 = %v，期望 %v；日志 %q", got, scenario.wantDiagnostic, output.String())
+			}
+		})
+	}
+}
 
 // TestNativePluginTaskbarIdentity 验证正式分离接线后的真实 HWND 属性，
 // 不将 AppUserModelID 相同或不同当作任务栏视觉分组已验收。

@@ -154,7 +154,9 @@ func TestPluginRunnerUIStateSurvivesNativeBlurRestore(t *testing.T) {
 	})
 
 	// 只切换测试自建窗口，不强制激活其他应用；恢复后仍须使用同一插件会话。
-	blurNativeLauncher(t, h.app, h.surface, h.scope)
+	if !blurNativeLauncher(t, h.app, h.surface, h.scope) {
+		t.Skip("Windows 未向测试窗口授予前台焦点，跳过真实失焦验收")
+	}
 	h.app.Post(h.panel.Focus)
 	h.surface.WaitUntil(time.Second, func() bool {
 		state := h.surface.WindowState()

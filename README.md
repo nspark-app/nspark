@@ -537,7 +537,7 @@ try {
 
 `TestPluginRunnerUIStateSurvivesNativeHideRestore` 验证真实 TSX 会话在面板隐藏后经托盘/再次启动的 `Focus` 路径及快捷键的 `Toggle` 路径恢复时保留同一页面状态；恢复期届满后重新打开为新会话。该用例不要求窗口取得系统前台。
 
-`TestPluginRunnerUIStateSurvivesNativeBlurRestore` 单独验证同应用另一原生窗口取得前台导致失焦隐藏后恢复同一会话。它与 `TestNativeLauncherBlurClearsQuery` 一样，仅在已连接且允许前台切换的 Windows 桌面、显式传入 `-env NSPARK_TEST_FOREGROUND=1` 时运行；默认跳过不计入失焦验收。Windows 可能拒绝后台测试进程取得前台，不能用脚本输入成功或窗口可见代替真实焦点断言。两项用例的测试时钟仍需显式推进，不覆盖外部应用切换、真实墙钟时长、DPI 或多屏场景。
+`TestPluginRunnerUIStateSurvivesNativeBlurRestore` 单独验证同应用另一原生窗口取得前台导致失焦隐藏后恢复同一会话。它与 `TestNativeLauncherBlurClearsQuery` 一样，仅在已连接且允许前台切换的 Windows 桌面、显式传入 `-env NSPARK_TEST_FOREGROUND=1` 时尝试运行；默认跳过不计入失焦验收。即使显式启用，若 Windows 未将真实焦点授予测试窗口，也会跳过并说明原因；不能用脚本输入成功或窗口可见代替真实焦点断言。两项用例的测试时钟仍需显式推进，不覆盖外部应用切换、真实墙钟时长、DPI 或多屏场景。
 
 `TestPlayground` 系列会编译并执行本地插件测试台的 `src/main.tsx`，请仅指定已检查过的可信源码。每项使用独立临时安装记录。子窗口用例只授予窗口能力。文件预览用例授予存储及通用文件读写能力，操作插件临时目录中的测试文件。拒绝用例只授予存储能力。未指定项目时跳过。
 

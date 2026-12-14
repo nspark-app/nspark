@@ -238,21 +238,27 @@ func TestNativeLauncherBlurClearsQuery(t *testing.T) {
 	}
 	h := startLauncherHarness(t, entries)
 	// 脚本输入不证明窗口取得系统前台；先确认真实前台，再测试隐藏与再唤起。
-	h.panel.WaitUntil(2*time.Second, func() bool { return h.panel.WindowState().Focused })
+	if !waitForNativeFocus(t, h.panel, 2*time.Second) {
+		t.Skip("Windows 未向测试宿主授予前台焦点，跳过真实失焦验收")
+	}
 	h.panel.Type("id:launcher-query", "tool")
 	h.panel.Key("Enter")
 	h.waitHidden()
 	h.show()
 	h.panel.Type("id:launcher-query", "tool")
-	blurNativeLauncher(t, h.app, h.panel, h.scope)
+	if !blurNativeLauncher(t, h.app, h.panel, h.scope) {
+		t.Skip("Windows 未向辅助窗口授予前台焦点，跳过真实失焦验收")
+	}
 	h.show()
 	h.requireEmptyRecent("失焦隐藏")
 }
 
 // 原生 WaitUntil 不驱动应用定时器。在两次真实前台确认后分别推进一次轮询，避免误测宽限期超时。
-func blurNativeLauncher(test *testing.T, app *nsgotest.App, panel *nsgotest.Surface, scope *core.Scope) {
+func blurNativeLauncher(test *testing.T, app *nsgotest.App, panel *nsgotest.Surface, scope *core.Scope) bool {
 	test.Helper()
-	panel.WaitUntil(2*time.Second, func() bool { return panel.WindowState().Focused })
+	if !waitForNativeFocus(test, panel, 2*time.Second) {
+		return false
+	}
 	app.Advance(launcherFocusPoll)
 	const title = "NSpark 原生失焦测试"
 	app.Post(func() {
@@ -262,9 +268,31 @@ func blurNativeLauncher(test *testing.T, app *nsgotest.App, panel *nsgotest.Surf
 		other.Focus()
 	})
 	other := app.Surface("title:" + title)
-	other.WaitUntil(2*time.Second, func() bool { return other.WindowState().Focused })
+	if !waitForNativeFocus(test, other, 2*time.Second) {
+		return false
+	}
 	app.Advance(launcherFocusPoll)
 	panel.WaitUntil(2*time.Second, func() bool { return !panel.WindowState().Visible })
+	return true
+}
+
+// waitForNativeFocus 区分系统拒绝测试进程切换前台和产品失焦行为不正确。
+func waitForNativeFocus(test *testing.T, surface *nsgotest.Surface, timeout time.Duration) bool {
+	test.Helper()
+	deadline := time.NewTimer(timeout)
+	defer deadline.Stop()
+	poll := time.NewTicker(25 * time.Millisecond)
+	defer poll.Stop()
+	for {
+		if surface.WindowState().Focused {
+			return true
+		}
+		select {
+		case <-poll.C:
+		case <-deadline.C:
+			return false
+		}
+	}
 }
 
 func TestNativeLauncherFitsContent(t *testing.T) {

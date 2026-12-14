@@ -81,6 +81,22 @@ func (connection *Connection) ReadApplied(ctx context.Context, passphrase []byte
 	})
 }
 
+// RotatePassphrase 轮换远端密文及本机同步基线的口令；完成前不更新连接或保存口令。
+func (connection *Connection) RotatePassphrase(
+	ctx context.Context,
+	currentPassphrase, nextPassphrase []byte,
+) (syncflow.RotationResult, error) {
+	operation, finish, err := connection.begin(ctx)
+	if err != nil {
+		return syncflow.RotationResult{}, err
+	}
+	defer finish()
+	if connection.profile.journal == nil {
+		return syncflow.RotationResult{}, syncflow.ErrInvalidConfig
+	}
+	return connection.client.RotateRecorded(operation, currentPassphrase, nextPassphrase, connection.profile.journal)
+}
+
 // Prepare 的 AppliedRevision 必须由同一连接在捕获本地数据前 ReadApplied 得到。
 // 本地编辑锁和系统资源应用仍由宿主负责，不因目标固定而自动获得配置事务。
 func (connection *Connection) Prepare(

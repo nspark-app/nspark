@@ -141,16 +141,7 @@ func (client *Client) CompleteApplied(
 	if err := codec.ValidateCheckpoint(candidate.Snapshot.Clone(), request.Checkpoint); err != nil {
 		return AppliedState{}, ErrInvalidCheckpoint
 	}
-	digest, err := checkpointBaselineDigest(state.Pending.Candidate)
-	if err != nil {
-		return AppliedState{}, err
-	}
-	data, err := encodeAppliedDocument(request.Journal.Profile(), digest, request.Checkpoint)
-	defer clear(data)
-	if err != nil {
-		return AppliedState{}, err
-	}
-	sealed, err := client.cipher.Seal(ctx, passphrase, syncproto.Plaintext{Generation: candidate.Generation, Data: data})
+	sealed, err := client.sealCheckpoint(ctx, passphrase, request.Journal.Profile(), candidate.Generation, state.Pending.Candidate, request.Checkpoint)
 	if err != nil {
 		return AppliedState{}, err
 	}
@@ -162,6 +153,22 @@ func (client *Client) CompleteApplied(
 	return AppliedState{
 		JournalRevision: completed.Revision, Baseline: &candidate, Checkpoint: jsontext.Value(request.Checkpoint).Clone(),
 	}, nil
+}
+
+// 检查点绑定完整的基线密文，换口令后即使快照未变也要重算摘要。
+func (client *Client) sealCheckpoint(
+	ctx context.Context, passphrase []byte, profile, generation string, baseline, checkpoint []byte,
+) ([]byte, error) {
+	digest, err := checkpointBaselineDigest(baseline)
+	if err != nil {
+		return nil, err
+	}
+	data, err := encodeAppliedDocument(profile, digest, checkpoint)
+	defer clear(data)
+	if err != nil {
+		return nil, err
+	}
+	return client.cipher.Seal(ctx, passphrase, syncproto.Plaintext{Generation: generation, Data: data})
 }
 
 func (client *Client) openAppliedState(

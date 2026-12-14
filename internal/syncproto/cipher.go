@@ -53,7 +53,7 @@ type Plaintext struct {
 	Data       []byte
 }
 
-// Cipher 实现尚未接入应用的候选口令加密套件，不保存口令或派生密钥。
+// Cipher 实现同步流程使用的候选口令加密套件，不保存口令或派生密钥。
 // 可并发调用；调用期间不得修改输入切片。昂贵的 KDF 应在 UI 图线程外运行。
 type Cipher struct {
 	schemaVersion uint32
@@ -160,6 +160,11 @@ func (codec *Cipher) validateRequest(ctx context.Context, passphrase []byte) err
 	if codec == nil || codec.schemaVersion == 0 {
 		return ErrUnsupportedSchema
 	}
+	return ValidatePassphrase(passphrase)
+}
+
+// ValidatePassphrase 只校验输入，不裁剪或改写实际参与派生的字节。
+func ValidatePassphrase(passphrase []byte) error {
 	if len(passphrase) > 1024 || !utf8.Valid(passphrase) {
 		return ErrInvalidPassphrase
 	}

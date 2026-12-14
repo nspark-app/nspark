@@ -9,6 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+
+	"github.com/nspark-dev/nspark/internal/syncproto"
 )
 
 // Store 在宿主指定的独占目录内保存单个 profile 的记录；不负责创建父目录。
@@ -223,6 +225,33 @@ func (store *Store) CompleteWithCheckpoint(
 		state.Baseline = state.Pending.Candidate
 		state.Checkpoint = checkpoint
 		state.Pending = nil
+		return nil
+	})
+}
+
+// RekeyApplied 原子替换已应用基线及其检查点的加密外壳，不改变领域数据和代次。
+// 调用方必须先用旧口令认证并用新口令重新加密；本层只负责本地 CAS，不接触口令。
+func (store *Store) RekeyApplied(
+	ctx context.Context,
+	expectedRevision string,
+	baseline, checkpoint []byte,
+) (State, error) {
+	return store.change(ctx, expectedRevision, func(state *State) error {
+		if state.Pending != nil {
+			return ErrPending
+		}
+		if len(state.Checkpoint) == 0 || len(baseline) == 0 || len(checkpoint) == 0 {
+			return ErrCheckpointRequired
+		}
+		previous, err := syncproto.Decode(state.Baseline)
+		if err != nil {
+			return ErrInvalidState
+		}
+		next, err := syncproto.Decode(baseline)
+		if err != nil || previous.Generation != next.Generation || previous.SchemaVersion != next.SchemaVersion {
+			return ErrInvalidState
+		}
+		state.Baseline, state.Checkpoint = baseline, checkpoint
 		return nil
 	})
 }

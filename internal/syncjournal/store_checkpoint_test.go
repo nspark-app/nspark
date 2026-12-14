@@ -59,6 +59,46 @@ func TestStorePairedCheckpointPersistsAndCannotBeDropped(test *testing.T) {
 	requireState(test, reopened, confirmed)
 }
 
+func TestStoreRekeyAppliedReplacesBothEncryptedArtifacts(test *testing.T) {
+	directory := test.TempDir()
+	store, confirmed := confirmedCheckpointStore(test, directory)
+	original := testEnvelope(test, "generation-1")
+	baseline := bytes.Replace(original, []byte("Aw=="), []byte("BA=="), 1)
+	checkpoint := bytes.Replace(original, []byte("Aw=="), []byte("BQ=="), 1)
+	if _, err := store.RekeyApplied(test.Context(), confirmed.Revision, baseline, checkpoint); !errors.Is(err, ErrPending) {
+		test.Fatalf("换钥覆盖了待确认的同步记录: %v", err)
+	}
+	completed, err := store.CompleteWithCheckpoint(test.Context(), confirmed.Revision, testEnvelope(test, "generation-1"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	other := testEnvelope(test, "generation-2")
+	for _, pair := range [][2][]byte{{nil, checkpoint}, {baseline, nil}, {other, other}, {baseline, other}, {baseline, []byte(`{}`)}} {
+		if _, err := store.RekeyApplied(test.Context(), completed.Revision, pair[0], pair[1]); err == nil {
+			test.Fatal("接受了缺失、跨代次或无效的配对")
+		}
+	}
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	if _, err := store.RekeyApplied(ctx, completed.Revision, baseline, checkpoint); !errors.Is(err, context.Canceled) {
+		test.Fatalf("取消后仍然换钥: %v", err)
+	}
+	requireState(test, store, completed)
+	rekeyed, err := store.RekeyApplied(test.Context(), completed.Revision, baseline, checkpoint)
+	if err != nil || rekeyed.Revision == completed.Revision || !bytes.Equal(rekeyed.Baseline, baseline) || !bytes.Equal(rekeyed.Checkpoint, checkpoint) {
+		test.Fatalf("RekeyApplied() = %+v, %v", rekeyed, err)
+	}
+	if _, err := store.RekeyApplied(test.Context(), completed.Revision, original, original); !errors.Is(err, ErrConflict) {
+		test.Fatalf("旧修订号覆盖了新密文: %v", err)
+	}
+	clear(baseline)
+	clear(checkpoint)
+	if err := store.Close(); err != nil {
+		test.Fatal(err)
+	}
+	requireState(test, openTestStore(test, directory), rekeyed)
+}
+
 func TestStorePairedCheckpointRejectsInvalidBeforeWriting(test *testing.T) {
 	test.Parallel()
 	store, confirmed := confirmedCheckpointStore(test, test.TempDir())

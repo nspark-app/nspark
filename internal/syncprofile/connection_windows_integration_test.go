@@ -109,8 +109,9 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						test.Error(err)
 					}
 					if kind == syncprofile.WebDAV {
-						if request.Header.Get("If-None-Match") != "*" {
-							test.Error("missing create condition")
+						if writes == 1 && request.Header.Get("If-None-Match") != "*" ||
+							writes == 2 && request.Header.Get("If-Match") != `"`+version+`"` {
+							test.Error("missing WebDAV create or update condition")
 						}
 						payload = body
 						response.WriteHeader(http.StatusCreated)
@@ -122,8 +123,8 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 						if err := json.Unmarshal(body, &put); err != nil {
 							test.Error(err)
 						}
-						if put.SHA != "" {
-							test.Error("create unexpectedly carried old SHA")
+						if writes == 1 && put.SHA != "" || writes == 2 && put.SHA != version {
+							test.Error("incorrect GitHub create or update SHA")
 						}
 						payload, err = base64.StdEncoding.DecodeString(put.Content)
 						if err != nil {
@@ -210,6 +211,15 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			if err != nil || !reflect.DeepEqual(restored, completed) {
 				test.Fatalf("applied readback: %v", err)
 			}
+			const next = "replacement-sync-passphrase"
+			rotated, err := connection.RotatePassphrase(test.Context(), []byte(passphrase), []byte(next))
+			if err != nil || rotated.Generation != result.Generation || rotated.RemoteVersion == "" {
+				test.Fatalf("换钥失败: %v", err)
+			}
+			restored, err = connection.ReadApplied(test.Context(), []byte(next))
+			if err != nil || !reflect.DeepEqual(restored.Baseline, completed.Baseline) || !bytes.Equal(restored.Checkpoint, completed.Checkpoint) {
+				test.Fatalf("换钥后无法读取配对状态: %v", err)
+			}
 			journalBytes, err := os.ReadFile(filepath.Join(directory, "state.json"))
 			if err != nil {
 				test.Fatal(err)
@@ -220,10 +230,10 @@ func TestConnectionTLSCommitReopenAndRecovery(test *testing.T) {
 			}
 			mutex.Lock()
 			defer mutex.Unlock()
-			if reads != 2 || writes != 1 {
+			if reads != 3 || writes != 2 {
 				test.Fatalf("unexpected remote operations: reads=%d writes=%d", reads, writes)
 			}
-			for _, secret := range []string{passphrase, "test-only-access-secret"} {
+			for _, secret := range []string{passphrase, next, "test-only-access-secret"} {
 				for _, saved := range [][]byte{payload, journalBytes, profileBytes} {
 					if bytes.Contains(saved, []byte(secret)) {
 						test.Fatal("secret persisted in plaintext")

@@ -12,9 +12,11 @@ import (
 	"crypto/rand"
 	"errors"
 	"sync"
+	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
 
+	"github.com/nspark-dev/nspark/internal/syncjournal"
 	"github.com/nspark-dev/nspark/internal/syncmerge"
 	"github.com/nspark-dev/nspark/internal/syncproto"
 	"github.com/nspark-dev/nspark/internal/syncremote"
@@ -33,6 +35,7 @@ var (
 	ErrBusy              = errors.New("syncflow: plan is busy")
 	ErrConsumed          = errors.New("syncflow: plan has been consumed")
 	ErrCommitUncertain   = errors.New("syncflow: write outcome requires remote reread")
+	ErrRotationUncertain = errors.New("syncflow: passphrase rotation requires verification")
 	ErrSamePassphrase    = errors.New("syncflow: passphrases are identical")
 )
 
@@ -42,6 +45,13 @@ var (
 type Remote interface {
 	Read(context.Context) (syncremote.Object, error)
 	Write(context.Context, []byte, syncremote.WriteOptions) (syncremote.Object, error)
+}
+
+// RekeyJournal 是支持本机已应用状态原子换钥的恢复日志。
+// 轮换流程先认证旧状态，再由日志以 CAS 方式替换基线和检查点。
+type RekeyJournal interface {
+	AppliedJournal
+	RekeyApplied(context.Context, string, []byte, []byte) (syncjournal.State, error)
 }
 
 // Codec 必须来自宿主的本地域模型，完整校验所有字段并拒绝未知数据。
@@ -124,16 +134,33 @@ func (client *Client) Rotate(
 	ctx context.Context,
 	currentPassphrase, nextPassphrase []byte,
 ) (RotationResult, error) {
-	if err := ctx.Err(); err != nil {
+	if err := client.validateRotation(ctx, currentPassphrase, nextPassphrase); err != nil {
 		return RotationResult{}, err
 	}
+	return client.rotateRemote(ctx, currentPassphrase, nextPassphrase, nil, AppliedState{})
+}
+
+func (client *Client) validateRotation(ctx context.Context, current, next []byte) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
 	if client == nil || client.cipher == nil || client.remote == nil || client.codec == nil {
-		return RotationResult{}, ErrInvalidConfig
+		return ErrInvalidConfig
 	}
-	if bytes.Equal(currentPassphrase, nextPassphrase) {
-		return RotationResult{}, ErrSamePassphrase
+	if bytes.Equal(current, next) {
+		return ErrSamePassphrase
 	}
+	if err := syncproto.ValidatePassphrase(current); err != nil {
+		return err
+	}
+	return syncproto.ValidatePassphrase(next)
+}
+
+func (client *Client) rotateRemote(
+	ctx context.Context, currentPassphrase, nextPassphrase []byte, journal Journal, applied AppliedState,
+) (RotationResult, error) {
 	object, err := client.remote.Read(ctx)
+	defer clear(object.Data)
 	if errors.Is(err, syncremote.ErrNotFound) {
 		return RotationResult{}, ErrRemoteMissing
 	}
@@ -141,26 +168,37 @@ func (client *Client) Rotate(
 		return RotationResult{}, remoteError(err)
 	}
 	if object.Version == "" || len(object.Data) == 0 || len(object.Data) > syncproto.MaxSealedBytes {
-		clear(object.Data)
 		return RotationResult{}, ErrRemote
 	}
 	plain, err := client.cipher.Open(ctx, currentPassphrase, object.Data)
-	clear(object.Data)
+	// 仅当旧口令已认证本机配对时，允许用新口令核对其他设备或上次中断的换钥。
+	alreadyRotated := applied.Baseline != nil && errors.Is(err, syncproto.ErrAuthentication)
+	if alreadyRotated {
+		plain, err = client.cipher.Open(ctx, nextPassphrase, object.Data)
+	}
 	if err != nil {
 		return RotationResult{}, err
 	}
 	defer clear(plain.Data)
+	if applied.Baseline != nil && plain.Generation != applied.Baseline.Generation {
+		return RotationResult{}, ErrGenerationChanged
+	}
 	if _, err := client.codec.Decode(plain.Data); err != nil {
 		return RotationResult{}, ErrInvalidSnapshot
 	}
-	sealed, err := client.cipher.Seal(ctx, nextPassphrase, syncproto.Plaintext{
-		Generation: plain.Generation,
-		Data:       plain.Data,
-	})
+	if alreadyRotated {
+		return RotationResult{Generation: plain.Generation, RemoteVersion: object.Version}, ctx.Err()
+	}
+	sealed, err := client.cipher.Seal(ctx, nextPassphrase, plain)
 	if err != nil {
 		return RotationResult{}, err
 	}
 	defer clear(sealed)
+	if journal != nil {
+		if err := checkJournalRevision(ctx, journal, applied.JournalRevision); err != nil {
+			return RotationResult{}, err
+		}
+	}
 	written, err := client.remote.Write(ctx, sealed, syncremote.WriteOptions{ExpectedVersion: object.Version})
 	if err != nil {
 		if errors.Is(err, syncremote.ErrConflict) || errors.Is(err, syncremote.ErrInvalidRequest) ||
@@ -173,6 +211,74 @@ func (client *Client) Rotate(
 		return RotationResult{}, ErrCommitUncertain
 	}
 	return RotationResult{Generation: plain.Generation, RemoteVersion: written.Version}, nil
+}
+
+// RotateRecorded 先准备本机配对密文，再按版本更新远端，最后以本机修订号发布配对。
+// 两处写入相互独立。中断后可用相同的旧、新口令重试，只补齐尚未更换的本机配对。
+func (client *Client) RotateRecorded(
+	ctx context.Context,
+	currentPassphrase, nextPassphrase []byte,
+	journal RekeyJournal,
+) (RotationResult, error) {
+	if err := client.validateRotation(ctx, currentPassphrase, nextPassphrase); err != nil {
+		return RotationResult{}, err
+	}
+	if journal == nil {
+		return RotationResult{}, ErrInvalidConfig
+	}
+	state, err := journal.Load(ctx)
+	if err != nil {
+		return RotationResult{}, journalError(err)
+	}
+	if state.Pending != nil {
+		return RotationResult{}, ErrRecoveryRequired
+	}
+	applied, err := client.openAppliedState(ctx, currentPassphrase, journal.Profile(), state)
+	if err != nil {
+		return RotationResult{}, err
+	}
+	defer clear(applied.Checkpoint)
+	var baseline, checkpoint []byte
+	if applied.Baseline != nil {
+		data, err := client.codec.Encode(applied.Baseline.Snapshot)
+		if err != nil {
+			clear(data)
+			return RotationResult{}, ErrInvalidBaseline
+		}
+		generation := applied.Baseline.Generation
+		baseline, err = client.cipher.Seal(ctx, nextPassphrase, syncproto.Plaintext{Generation: generation, Data: data})
+		clear(data)
+		if err != nil {
+			return RotationResult{}, err
+		}
+		defer clear(baseline)
+		checkpoint, err = client.sealCheckpoint(ctx, nextPassphrase, journal.Profile(), generation, baseline, applied.Checkpoint)
+		if err != nil {
+			return RotationResult{}, err
+		}
+		defer clear(checkpoint)
+	}
+	result, err := client.rotateRemote(ctx, currentPassphrase, nextPassphrase, journal, applied)
+	if errors.Is(err, ErrCommitUncertain) {
+		return RotationResult{}, errors.Join(ErrRotationUncertain, err)
+	}
+	if err != nil {
+		return RotationResult{}, err
+	}
+	if applied.Baseline == nil {
+		return result, nil
+	}
+
+	// 远端已确认后即使页面退出也尝试完成本机写入。替换报错可能已生效，重读两份密文核对。
+	finish, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if _, err := journal.RekeyApplied(finish, state.Revision, baseline, checkpoint); err != nil {
+		actual, loadErr := journal.Load(finish)
+		if loadErr != nil || actual.Pending != nil || !bytes.Equal(actual.Baseline, baseline) || !bytes.Equal(actual.Checkpoint, checkpoint) {
+			return RotationResult{}, errors.Join(ErrRotationUncertain, journalError(err))
+		}
+	}
+	return result, nil
 }
 
 // Prepare 只读取远端；未启用或本地快照不合法时不会访问远端。

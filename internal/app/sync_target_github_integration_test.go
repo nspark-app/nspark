@@ -181,6 +181,39 @@ func TestGitHubDeviceFlowConfiguresTargetAndStoresToken(test *testing.T) {
 		test.Fatal("login persisted a token before the user selected a sync target")
 	}
 
+	existingTarget := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
+		Repository: "existing", Path: "nspark-sync.json",
+	}
+	existingConfigured := make(chan error, 1)
+	app.Post(func() {
+		host.configureGitHub(test.Context(), existingTarget, func(err error) { existingConfigured <- err })
+	})
+	app.WaitUntil(5*time.Second, func() bool { return len(existingConfigured) != 0 })
+	if err := <-existingConfigured; err != nil {
+		test.Fatalf("configure existing GitHub repository: %v", err)
+	}
+	if state := syncHostState(app, host); !state.Configured || !state.CredentialReady || state.Target != existingTarget {
+		test.Fatalf("existing repository target state = %+v", state)
+	}
+	if account := syncGitHubState(app, host); account.Authenticated {
+		test.Fatal("selecting an existing repository did not end the temporary login session")
+	}
+
+	loginDone = make(chan error, 1)
+	app.Post(func() {
+		host.loginGitHub(test.Context(), func(err error) { loginDone <- err })
+	})
+	app.WaitUntil(5*time.Second, func() bool { return syncGitHubState(app, host).Prompt != nil })
+	app.WaitUntil(10*time.Second, func() bool { return len(loginDone) != 0 })
+	if err := <-loginDone; err != nil {
+		test.Fatalf("re-login for repository creation: %v", err)
+	}
+	writesBeforeCreation := vaultWrites()
+	if writesBeforeCreation != 1 {
+		test.Fatalf("re-login changed the credential store: writes = %d", writesBeforeCreation)
+	}
+
 	created := make(chan error, 1)
 	app.Post(func() {
 		host.createGitHubRepository(test.Context(), "nspark-sync", "Encrypted NSpark sync data", func(repository settingsview.GitHubRepository, err error) {
@@ -198,22 +231,22 @@ func TestGitHubDeviceFlowConfiguresTargetAndStoresToken(test *testing.T) {
 	if payload.Name != "nspark-sync" || payload.Description != "Encrypted NSpark sync data" || !payload.Private || !payload.AutoInit {
 		test.Fatalf("repository creation payload = %+v", payload)
 	}
-	if vaultWrites() != 0 {
+	if vaultWrites() != writesBeforeCreation {
 		test.Fatal("repository creation persisted the token before a sync target was configured")
 	}
 
-	target := syncprofile.Target{
+	createdTarget := syncprofile.Target{
 		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
 		Repository: "nspark-sync", Path: "nspark-sync.json",
 	}
 	configured := make(chan error, 1)
-	app.Post(func() { host.configureGitHub(test.Context(), target, func(err error) { configured <- err }) })
+	app.Post(func() { host.switchGitHub(test.Context(), createdTarget, func(err error) { configured <- err }) })
 	app.WaitUntil(5*time.Second, func() bool { return len(configured) != 0 })
 	if err := <-configured; err != nil {
-		test.Fatalf("configure GitHub target: %v", err)
+		test.Fatalf("switch to created GitHub repository: %v", err)
 	}
 	state := syncHostState(app, host)
-	if !state.Configured || !state.CredentialReady || state.Target != target || len(host.githubToken) != 0 {
+	if !state.Configured || !state.CredentialReady || state.Target != createdTarget || len(host.githubToken) != 0 {
 		test.Fatalf("configured target state = %+v", state)
 	}
 	account = syncGitHubState(app, host)
@@ -225,11 +258,11 @@ func TestGitHubDeviceFlowConfiguresTargetAndStoresToken(test *testing.T) {
 	writes := vault.writes
 	vault.mu.Unlock()
 	defer clear(stored)
-	if writes != 1 || !bytes.Equal(stored, []byte(integrationGitHubToken)) {
+	if writes != 2 || !bytes.Equal(stored, []byte(integrationGitHubToken)) {
 		test.Fatal("GitHub token was not persisted under the configured target identity")
 	}
-	if deviceRequests.Load() != 1 || tokenRequests.Load() != 1 || userRequests.Load() != 2 ||
-		repositoryRequests.Load() != 1 || createRequests.Load() != 1 {
+	if deviceRequests.Load() != 2 || tokenRequests.Load() != 2 || userRequests.Load() != 4 ||
+		repositoryRequests.Load() != 2 || createRequests.Load() != 1 {
 		test.Fatalf("unexpected GitHub API request counts: device=%d token=%d user=%d list=%d create=%d",
 			deviceRequests.Load(), tokenRequests.Load(), userRequests.Load(), repositoryRequests.Load(), createRequests.Load())
 	}

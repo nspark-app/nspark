@@ -1224,6 +1224,10 @@ func (host *syncTargetHost) inspectRecovery(
 				current.RecoveryObserved = observation
 				current.Problem = ""
 			} else {
+				// 只有重新读取日志确认没有候选，才解除上次不确定结果留下的阻塞。
+				if errors.Is(err, syncflow.ErrNoRecovery) {
+					current.RecoveryRequired = false
+				}
 				current.Problem = settingsview.SyncTargetError(err)
 			}
 			host.state.Set(current)

@@ -266,6 +266,56 @@ func TestSyncTargetCredentialChangesInvalidateRecoveryInspection(test *testing.T
 	}
 }
 
+func TestSyncTargetRecoveryInspectionRechecksPendingState(test *testing.T) {
+	for _, damaged := range []bool{false, true} {
+		name := "empty"
+		if damaged {
+			name = "damaged"
+		}
+		test.Run(name, func(test *testing.T) {
+			app, host := startSyncTargetHost(test, &syncTestVault{}, nil)
+			waitSyncTargetIdle(app, host)
+			if err := saveSyncTarget(app, host, test.Context(), fixtureSyncTarget(), []byte("test-access")); err != nil {
+				test.Fatal(err)
+			}
+			result := make(chan error, 1)
+			app.Post(func() { host.setSyncEnabled(test.Context(), true, func(err error) { result <- err }) })
+			app.WaitUntil(5*time.Second, func() bool { return len(result) != 0 })
+			if err := <-result; err != nil {
+				test.Fatal(err)
+			}
+			if damaged {
+				path := filepath.Join(host.dataDir, "sync", "state.json")
+				if err := os.WriteFile(path, []byte("invalid"), 0o600); err != nil {
+					test.Fatal(err)
+				}
+			}
+			app.Post(func() {
+				// 上次提交后日志暂时不可读，宿主只能先保留恢复入口。
+				state := host.state.GetUntracked()
+				state.RecoveryRequired = true
+				host.state.Set(state)
+				host.inspectRecovery(test.Context(), []byte("test-passphrase"), nil, func(_ settingsview.SyncRecoveryObservation, err error) {
+					result <- err
+				})
+			})
+			app.WaitUntil(5*time.Second, func() bool { return len(result) != 0 })
+			err := <-result
+			state := syncHostState(app, host)
+			if state.Busy || state.RecoveryRequired != damaged || state.CanDiscardRecovery || state.RecoveryObserved != settingsview.SyncRecoveryUninspected {
+				test.Fatalf("复查后恢复状态错误，需恢复 %v，错误 %v", state.RecoveryRequired, err)
+			}
+			if damaged {
+				if !errors.Is(err, syncjournal.ErrInvalidState) {
+					test.Fatalf("损坏日志返回 %v", err)
+				}
+			} else if !errors.Is(err, syncflow.ErrNoRecovery) || !strings.Contains(state.Problem, "重新预览") {
+				test.Fatalf("没有候选时未提示重新预览: %v, %q", err, state.Problem)
+			}
+		})
+	}
+}
+
 func TestSyncTargetDeletePreservesProfileAndRecoveryEvidence(test *testing.T) {
 	if nsgotest.Target() != "" {
 		test.Skip("删除故障矩阵在无头模式验证")

@@ -1342,7 +1342,7 @@ func SyncTargetError(err error) string {
 	case errors.Is(err, syncflow.ErrStageNotSaved):
 		return "本机未保存同步候选，未上传到远端。请检查本机存储后重新预览。"
 	case errors.Is(err, syncflow.ErrNoRecovery):
-		return "未找到待恢复的日志，请重启应用后核对同步状态。"
+		return "本机日志中没有待恢复的候选，请重新预览以核对同步状态。"
 	case errors.Is(err, ErrSyncPluginApply):
 		return "本机已安装的插件在同步清单中缺失或版本不同，请核对后重试。"
 	case errors.Is(err, syncflow.ErrInvalidCheckpoint), errors.Is(err, syncinventory.ErrInvalidCheckpoint):

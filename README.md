@@ -12,6 +12,8 @@ nsgo dev -target native -host 127.0.0.1 ./cmd/nspark
 
 NSGo 使用 `cmd/nspark/nsgo.yaml` 注入应用标识，启用重复启动的单实例转发。直接 `go build ./cmd/nspark` 适用于编译检查，但不会读取该配置。
 
+Windows 打包图标使用 `cmd/nspark/assets/brand.png`。更新标识时，将 `internal/app/brand.svg` 按完整画布导出为 512×512 透明 PNG，保留纯蓝底板和透明圆角。执行 `nsgo build -target windows_x64 ./cmd/nspark` 时，NSGo 生成并嵌入 16、20、24、32、40、48、64、256 像素的图标资源。托盘和应用内标识继续直接使用 SVG。
+
 当前按模块顺序在本地 `master` 分支推进；确需多分支并行时按模块使用 `feat/<module>`、`fix/<module>` 等名称，分别验证后整合。不将初始化分支长期用作开发主线，也不因此改动远端分支。
 
 搜索支持名称、别名和离线拼音。输入 `设置`、`shezhi` 或 `shez`，可找到系统设置、远程设置、高级显示设置和 NSpark 设置。NSpark 设置也能从托盘打开，可选择跟随系统、浅色或深色主题，偏好保存在本机；托盘“插件管理”直接打开设置中的插件分组。内置设置始终只有一个实例，分离后再次打开会聚焦原窗口。

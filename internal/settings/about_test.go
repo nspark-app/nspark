@@ -72,6 +72,25 @@ func TestAboutTracksLatestPluginError(t *testing.T) {
 	}
 }
 
+func TestAboutUpdateLabelContrast(t *testing.T) {
+	harness := startDiagnosticsTest(t, Options{About: AboutOptions{CheckUpdates: func() {}}},
+		nsgotest.UpdaterState(core.UpdaterState{Managed: core.UpdaterPage}))
+	const button = "id:app-settings-about-check-updates"
+	for _, appearance := range []core.Appearance{core.AppearanceLight, core.AppearanceDark} {
+		harness.app.Post(func() { harness.scope.SetAppearance(appearance) })
+		harness.app.Settle()
+		background := harness.surface.Find(button).Style.Background
+		label := harness.surface.Find(button + " >> text:检查更新").TextStyle.Color
+		want := core.RGB(0xFFFFFF)
+		if !background.Dark() {
+			want = core.RGB(0x000000)
+		}
+		if label != want {
+			t.Fatalf("外观 %v：按钮底色 %#x、文字 %#x，期望文字 %#x", appearance, background, label, want)
+		}
+	}
+}
+
 func TestAboutWithoutUpdateSourceIsHonest(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		openSettingsTestContent(t, cx, Content(cx, Options{

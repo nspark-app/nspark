@@ -24,6 +24,12 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 	if icon == nil {
 		icon = lucide.Zap()
 	}
+	accent := settingsAccent(colors)
+	// 依据实际按钮底色选择对比度更高的文字，图标继承相同前景色。
+	onAccent := core.RGB(0xFFFFFF)
+	if !accent.Dark() {
+		onAccent = core.RGB(0x000000)
+	}
 	return core.View{TestID: "app-settings-about", Style: core.Style{
 		Direction: core.Column, Gap: 18, Width: core.Pct(100), Padding: core.Edges{Top: 16, Right: 32, Bottom: 16, Left: 32}, AlignItems: core.AlignCenter,
 	}, Children: []core.Node{
@@ -56,7 +62,7 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 		base.Button{TestID: "app-settings-about-check-updates", Label: "检查 NSpark 更新",
 			Style: core.Style{Height: core.Pt(38), Direction: core.Row, AlignItems: core.AlignCenter,
 				JustifyContent: core.JustifyCenter, Gap: 8, Padding: core.Symmetric(0, 24), CornerRadius: 8,
-				Background: settingsAccent(colors), Color: core.RGB(0xFFFFFF),
+				Background: accent, Color: onAccent,
 				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 2}},
 			Disabled: func() bool {
 				return settings.About.CheckUpdates == nil || updater.CapabilityOf(scope).Managed == updater.ManagedUnavailable

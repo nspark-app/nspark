@@ -1217,9 +1217,14 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 	}
 }
 
+func TestSyncTargetDiscardRecoveryAfterConflict(test *testing.T) {
+	runSyncTargetRecovery(test, "write conflict")
+}
+
 func runSyncTargetRecovery(test *testing.T, scenario string) {
 	test.Helper()
 	lostAck := scenario == "lost acknowledgement"
+	conflict := scenario == "write conflict"
 	t := test
 	var remoteMu sync.Mutex
 	var remoteData []byte
@@ -1240,7 +1245,7 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 			response.Header().Set("ETag", `"sync-1"`)
 			_, _ = response.Write(remoteData)
 		case http.MethodPut:
-			if len(remoteData) == 0 && request.Header.Get("If-None-Match") != "*" ||
+			if conflict || len(remoteData) == 0 && request.Header.Get("If-None-Match") != "*" ||
 				len(remoteData) > 0 && request.Header.Get("If-Match") != `"sync-1"` {
 				response.WriteHeader(http.StatusPreconditionFailed)
 				return
@@ -1342,7 +1347,7 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 			t.Fatal(err)
 		}
 		_, err = plan.Commit(owner.Context(), passphrase, nil)
-		if lostAck && !errors.Is(err, syncflow.ErrCommitUncertain) || !lostAck && err != nil {
+		if (lostAck || conflict) && !errors.Is(err, syncflow.ErrCommitUncertain) || !lostAck && !conflict && err != nil {
 			t.Fatal(err)
 		}
 		if err := profile.SetEnabled(owner.Context(), true); err != nil {
@@ -1415,6 +1420,36 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 			return false
 		}
 	})
+	if conflict {
+		state := syncHostState(app, host)
+		if inspectErr != nil || !state.CanDiscardRecovery || state.RecoveryObserved != settingsview.SyncRecoveryRemoteDifferent {
+			test.Fatalf("未识别冲突后的待处理候选: %v", inspectErr)
+		}
+		result := make(chan error, 1)
+		app.Post(func() {
+			input := bytes.Clone(passphrase)
+			host.options().DiscardRecovery(test.Context(), input, func(err error) { result <- err })
+			clear(input)
+		})
+		app.WaitUntil(5*time.Second, func() bool { return len(result) > 0 })
+		state = syncHostState(app, host)
+		if err := <-result; err != nil || state.RecoveryRequired || state.CanDiscardRecovery || state.Busy || len(preferencesApplied) != 0 {
+			test.Fatalf("放弃候选后状态异常: %v", err)
+		}
+		app.Post(func() { host.preview(test.Context(), passphrase, func(err error) { result <- err }) })
+		app.WaitUntil(5*time.Second, func() bool { return len(result) > 0 })
+		if err := <-result; err != nil || !syncHostState(app, host).PreviewReady {
+			test.Fatalf("放弃后未解锁预览: %v", err)
+		}
+		app.Post(host.cancelPreview)
+		app.Settle()
+		remoteMu.Lock()
+		defer remoteMu.Unlock()
+		if remoteVersion != 0 {
+			test.Fatal("放弃候选修改了远端")
+		}
+		return
+	}
 	if inspectErr != nil || syncHostState(app, host).RecoveryObserved != settingsview.SyncRecoveryRemoteCandidate {
 		t.Fatalf("recovery inspection = %v", inspectErr)
 	}

@@ -39,9 +39,26 @@ type RecoveryReport struct {
 	DataRevision    string
 	RemoteState     RecoveryRemoteState
 	RemoteVersion   string
+	Discard         RecoveryDiscard
 	Before          syncmerge.Snapshot
 	Candidate       syncmerge.Snapshot
 	Remote          syncmerge.Snapshot
+}
+
+// RecoveryDiscard 绑定只读核对时的本机日志和远端对象，不携带明文或口令。
+type RecoveryDiscard struct {
+	revision string
+	version  string
+	digest   string
+}
+
+func (discard RecoveryDiscard) Available() bool {
+	return discard.revision != ""
+}
+
+type discardJournal interface {
+	Journal
+	DiscardUnconfirmed(context.Context, string) (syncjournal.State, error)
 }
 
 type checkpointRevisionReader interface {
@@ -119,12 +136,17 @@ func (client *Client) InspectRecovery(
 		Generation: candidate.Generation, JournalRevision: state.Revision, DataRevision: dataRevision,
 		Before: before.Snapshot, Candidate: candidate.Snapshot,
 	}
+	unconfirmed := state.Pending.ConfirmedVersion == ""
+	creating := state.Pending.RequireAbsent && len(state.Baseline) == 0 && unconfirmed
 	object, err := client.remote.Read(ctx)
 	if err != nil && !errors.Is(err, syncremote.ErrNotFound) {
 		return RecoveryReport{}, remoteError(err)
 	}
 	if errors.Is(err, syncremote.ErrNotFound) {
 		report.RemoteState = RecoveryRemoteMissing
+		if creating {
+			report.Discard = RecoveryDiscard{revision: state.Revision}
+		}
 	} else {
 		if object.Version == "" || len(object.Data) == 0 || len(object.Data) > syncproto.MaxSealedBytes {
 			clear(object.Data)
@@ -135,10 +157,14 @@ func (client *Client) InspectRecovery(
 		if err != nil {
 			return RecoveryReport{}, err
 		}
-		if remote.Generation != candidate.Generation {
+		// 两台设备同时首次创建时各自生成代次。落败方只能放弃本机未确认候选，不能应用异代次数据。
+		if remote.Generation != candidate.Generation && !creating {
 			return RecoveryReport{}, ErrGenerationChanged
 		}
-		report.Remote, report.RemoteVersion = remote.Snapshot, object.Version
+		if remote.Generation == candidate.Generation {
+			report.Remote = remote.Snapshot
+		}
+		report.RemoteVersion = object.Version
 		report.RemoteState = RecoveryRemoteDifferent
 		candidateEnvelope, err := syncproto.Decode(state.Pending.Candidate)
 		if err != nil {
@@ -150,6 +176,12 @@ func (client *Client) InspectRecovery(
 		}
 		if candidateEnvelope == remoteEnvelope {
 			report.RemoteState = RecoveryRemoteCandidate
+		} else if unconfirmed {
+			digest, err := checkpointBaselineDigest(object.Data)
+			if err != nil {
+				return RecoveryReport{}, ErrInvalidSnapshot
+			}
+			report.Discard = RecoveryDiscard{revision: state.Revision, version: object.Version, digest: digest}
 		}
 	}
 	current, err := request.Journal.Load(ctx)
@@ -163,6 +195,28 @@ func (client *Client) InspectRecovery(
 		return RecoveryReport{}, err
 	}
 	return report, nil
+}
+
+// DiscardRecovery 经用户明确确认后重新认证两端。只撤销未确认候选，不改远端、配置或共同基线。
+func (client *Client) DiscardRecovery(ctx context.Context, passphrase []byte, request RecoveryRequest, expected RecoveryDiscard) error {
+	if !expected.Available() {
+		return ErrRecoveryStateChanged
+	}
+	journal, ok := request.Journal.(discardJournal)
+	if !ok {
+		return ErrInvalidConfig
+	}
+	report, err := client.InspectRecovery(ctx, passphrase, request)
+	if err != nil {
+		return err
+	}
+	if report.Discard != expected {
+		return ErrRecoveryStateChanged
+	}
+	if _, err := journal.DiscardUnconfirmed(ctx, expected.revision); err != nil {
+		return errors.Join(ErrRecoveryRequired, journalError(err))
+	}
+	return nil
 }
 
 // ConfirmRecovery 仅在用户确认恢复时调用。重新认证远端原始候选后，补记丢失的写入回执。

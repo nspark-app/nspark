@@ -746,6 +746,61 @@ func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
 	}
 }
 
+func TestSyncRecoveryDiscardRequiresInspectionAndConfirmation(test *testing.T) {
+	initial := SyncTargetState{Configured: true, Enabled: true, CredentialReady: true, RecoveryRequired: true,
+		Target:           syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"},
+		RecoveryObserved: SyncRecoveryRemoteDifferent}
+	var state *core.Signal[SyncTargetState]
+	var borrowed []byte
+	requests := 0
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		state = core.NewSignal(scope, initial)
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{State: state.Get, DiscardRecovery: func(_ context.Context, value []byte, done func(error)) {
+				requests++
+				borrowed = value
+				if string(value) != "test-passphrase" {
+					test.Error("未传递核对口令")
+				}
+				current := initial
+				current.RecoveryRequired = false
+				state.Set(current)
+				done(nil)
+			}},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	const discard = "id:app-settings-sync-recovery-discard"
+	const input = "id:app-settings-sync-passphrase"
+	if surface.Exists(discard) {
+		test.Fatal("仅凭远端不同就允许放弃已确认的候选")
+	}
+	app.Post(func() {
+		current := initial
+		current.CanDiscardRecovery = true
+		state.Set(current)
+	})
+	app.Settle()
+	if !surface.Find(discard).Props.Disabled {
+		test.Fatal("没有重新输入口令就可放弃候选")
+	}
+	surface.ScrollIntoView(input)
+	surface.Type(input, "test-passphrase")
+	surface.Press(discard)
+	surface.WaitFor(discard+"-dialog", time.Second)
+	surface.Key("escape")
+	surface.WaitForGone(discard+"-dialog", time.Second)
+	if requests != 0 {
+		test.Fatal("取消触发了放弃操作")
+	}
+	surface.Press(discard)
+	surface.Press(discard + "-confirm")
+	if requests != 1 || surface.Exists(discard) || surface.Find(input).Text != "" || !bytes.Equal(borrowed, make([]byte, len("test-passphrase"))) {
+		test.Fatal("放弃未确认候选后操作状态或口令清理异常")
+	}
+}
+
 func TestSyncRecoveryApplyRequiresCandidateAndUsesTransientPassphrase(test *testing.T) {
 	t := test
 	stateValue := SyncTargetState{

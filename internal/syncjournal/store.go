@@ -177,6 +177,17 @@ func (store *Store) Stage(ctx context.Context, expectedRevision string, pending 
 	})
 }
 
+// DiscardUnconfirmed 仅在用户确认放弃且上层重新核对远端后调用，保留上一份已应用配对。
+func (store *Store) DiscardUnconfirmed(ctx context.Context, expectedRevision string) (State, error) {
+	return store.change(ctx, expectedRevision, func(state *State) error {
+		if state.Pending == nil || state.Pending.ConfirmedVersion != "" {
+			return ErrConflict
+		}
+		state.Pending = nil
+		return nil
+	})
+}
+
 // Confirm 记录已经收到的远端版本，不清理提交前本地快照，也不推进基线。
 func (store *Store) Confirm(ctx context.Context, expectedRevision, remoteVersion string) (State, error) {
 	return store.change(ctx, expectedRevision, func(state *State) error {

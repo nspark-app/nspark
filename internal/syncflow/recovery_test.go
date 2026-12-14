@@ -121,6 +121,122 @@ func TestConfirmRecoveryRequiresOriginalCandidateAndCurrentRevision(test *testin
 	}
 }
 
+func TestDiscardRecoveryRechecksRemoteAndPreservesPair(test *testing.T) {
+	remote, journal := &memoryRemote{}, newJournal(test)
+	client, before := prepareRotation(test, remote, journal)
+	passphrase := []byte(testPassphrase)
+	plan, err := client.PrepareRecorded(test.Context(), passphrase, syncflow.RecordedRequest{
+		Enabled: true, Local: before.Baseline.Snapshot, AppliedRevision: before.JournalRevision,
+	}, journal)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer plan.Discard()
+	remote.forceConflict = true
+	if _, err := plan.Commit(test.Context(), passphrase, nil); !errors.Is(err, syncremote.ErrConflict) {
+		test.Fatal(err)
+	}
+	request := syncflow.RecoveryRequest{Enabled: true, Journal: journal}
+	report, err := client.InspectRecovery(test.Context(), passphrase, request)
+	if err != nil || !report.Discard.Available() || report.RemoteState != syncflow.RecoveryRemoteDifferent {
+		test.Fatalf("冲突后无法放弃未确认候选: %v", err)
+	}
+	state, err := journal.Load(test.Context())
+	if err != nil || state.Pending == nil {
+		test.Fatal("核对未保留原候选")
+	}
+	original := remote.object
+	for _, change := range []string{"version", "data", "candidate", "missing", "passphrase"} {
+		remote.object, remote.exists = original, true
+		input, want := passphrase, syncflow.ErrRecoveryStateChanged
+		switch change {
+		case "version":
+			remote.object.Version = "other-version"
+		case "data":
+			remote.object.Data = state.Pending.Before
+		case "candidate":
+			remote.object.Data = state.Pending.Candidate
+		case "missing":
+			remote.exists = false
+		case "passphrase":
+			input, want = []byte("incorrect-passphrase"), syncproto.ErrAuthentication
+		}
+		if err := client.DiscardRecovery(test.Context(), input, request, report.Discard); !errors.Is(err, want) {
+			test.Fatalf("%s 未拒绝过期核对: %v", change, err)
+		}
+		if actual, err := journal.Load(test.Context()); err != nil || !reflect.DeepEqual(state, actual) {
+			test.Fatalf("%s 改变了恢复现场: %v", change, err)
+		}
+	}
+	remote.object = original
+	if err := client.DiscardRecovery(test.Context(), passphrase, request, report.Discard); err != nil {
+		test.Fatal(err)
+	}
+	after, err := client.ReadApplied(test.Context(), passphrase, syncflow.AppliedRequest{Enabled: true, Journal: journal})
+	if err != nil || after.JournalRevision == before.JournalRevision || !bytes.Equal(after.Checkpoint, before.Checkpoint) ||
+		!reflect.DeepEqual(after.Baseline, before.Baseline) || remote.writes != 2 {
+		test.Fatalf("放弃候选改变了配对或重写了远端: %v", err)
+	}
+	if err := client.DiscardRecovery(test.Context(), passphrase, request, report.Discard); !errors.Is(err, syncflow.ErrNoRecovery) {
+		test.Fatalf("重复放弃: %v", err)
+	}
+}
+
+func TestDiscardRecoveryAllowsUnconfirmedCreationOnly(test *testing.T) {
+	for _, scenario := range []string{"missing", "competing creation", "confirmed", "lost response", "changed revision"} {
+		test.Run(scenario, func(test *testing.T) {
+			journal := newJournal(test)
+			remote := &memoryRemote{forceConflict: scenario != "confirmed" && scenario != "lost response"}
+			if scenario == "lost response" {
+				remote.afterWrite = func(syncremote.Object) (syncremote.Object, error) {
+					return syncremote.Object{}, syncremote.ErrUnavailable
+				}
+			}
+			client := testClient(test, remote)
+			passphrase := []byte(testPassphrase)
+			plan := prepareRecorded(test, remote, journal)
+			_, err := plan.Commit(test.Context(), passphrase, nil)
+			if scenario == "confirmed" && err != nil || scenario != "confirmed" && !errors.Is(err, syncflow.ErrRecoveryRequired) {
+				test.Fatalf("提交结果异常: %v", err)
+			}
+			switch scenario {
+			case "competing creation":
+				remote.exists, remote.object = true, remoteWithValues(test, "other-device", nil).object
+			case "confirmed":
+				remote.exists = false
+			}
+			request := syncflow.RecoveryRequest{Enabled: true, Journal: journal}
+			report, err := client.InspectRecovery(test.Context(), passphrase, request)
+			if err != nil {
+				test.Fatal(err)
+			}
+			if scenario == "confirmed" || scenario == "lost response" {
+				if report.Discard.Available() {
+					test.Fatal("已确认或匹配的候选允许放弃")
+				}
+			} else if !report.Discard.Available() {
+				test.Fatal("未提供首次创建冲突的恢复入口")
+			}
+			if scenario == "changed revision" {
+				if _, err := journal.Confirm(test.Context(), report.JournalRevision, "receipt"); err != nil {
+					test.Fatal(err)
+				}
+			}
+			err = client.DiscardRecovery(test.Context(), passphrase, request, report.Discard)
+			if scenario != "missing" && scenario != "competing creation" {
+				if !errors.Is(err, syncflow.ErrRecoveryStateChanged) {
+					test.Fatalf("错误地放弃候选: %v", err)
+				}
+				return
+			}
+			if err != nil || remote.writes != 1 {
+				test.Fatalf("放弃候选失败或重复上传: %v", err)
+			}
+			prepareRecorded(test, remote, journal)
+		})
+	}
+}
+
 func TestRecoveryRejectsUnauthenticatedLocalSnapshotsBeforeRemote(test *testing.T) {
 	for _, name := range []string{"before", "candidate", "baseline"} {
 		test.Run(name, func(test *testing.T) {

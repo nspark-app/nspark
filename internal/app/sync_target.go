@@ -65,6 +65,7 @@ type syncTargetHost struct {
 	customDataRepo   *syncdata.Repository
 	recoveryJob      *syncPreviewJob
 	recoveryRevision string
+	recoveryDiscard  syncflow.RecoveryDiscard
 	installer        *installflow.Installer
 	previewJob       *syncPreviewJob
 	httpClient       *http.Client
@@ -108,7 +109,7 @@ func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 		Preview: host.preview, SetPreviewChoice: host.setPreviewChoice,
 		CommitPreview: host.commitPreview, InspectRecovery: host.inspectRecovery,
 		RotatePassphrase: host.rotatePassphrase,
-		ApplyRecovery:    host.applyRecovery, CancelPreview: host.cancelPreview,
+		ApplyRecovery:    host.applyRecovery, DiscardRecovery: host.discardRecovery, CancelPreview: host.cancelPreview,
 	}
 }
 
@@ -1173,7 +1174,9 @@ func (host *syncTargetHost) inspectRecovery(
 	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
 	stop := context.AfterFunc(host.ctx, cancel)
 	host.recoveryRevision = ""
+	host.recoveryDiscard = syncflow.RecoveryDiscard{}
 	state.RecoveryObserved = settingsview.SyncRecoveryUninspected
+	state.CanDiscardRecovery = false
 	host.busy = true
 	state.Busy = true
 	host.state.Set(state)
@@ -1184,6 +1187,7 @@ func (host *syncTargetHost) inspectRecovery(
 		codec, err := settingsview.NewSyncConfigurationCodec()
 		var observation settingsview.SyncRecoveryObservation
 		var revision string
+		var discard syncflow.RecoveryDiscard
 		if err == nil {
 			var connection *syncprofile.Connection
 			connection, err = host.profile.Connect(operation, syncprofile.ConnectOptions{
@@ -1194,6 +1198,7 @@ func (host *syncTargetHost) inspectRecovery(
 				report, err = connection.InspectRecovery(operation, value)
 				if err == nil {
 					observation = syncRecoveryObservation(report.RemoteState)
+					discard = report.Discard
 					if observation == settingsview.SyncRecoveryRemoteCandidate {
 						revision = report.JournalRevision
 					}
@@ -1212,6 +1217,8 @@ func (host *syncTargetHost) inspectRecovery(
 			current.Busy = false
 			if err == nil {
 				host.recoveryRevision = revision
+				host.recoveryDiscard = discard
+				current.CanDiscardRecovery = discard.Available()
 				current.RecoveryRequired = true
 				current.RecoveryObserved = observation
 				current.Problem = ""
@@ -1222,6 +1229,45 @@ func (host *syncTargetHost) inspectRecovery(
 			done(observation, err)
 		})
 	})
+}
+
+// discardRecovery 仅清理已核对且用户明确放弃的候选，不触发配置应用或远端写入。
+func (host *syncTargetHost) discardRecovery(ctx context.Context, passphrase []byte, done func(error)) {
+	if done == nil || host == nil || host.closed {
+		return
+	}
+	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	state := host.state.GetUntracked()
+	expected := host.recoveryDiscard
+	if ctx == nil || !state.Configured || !state.Enabled || !state.CredentialReady || !state.RecoveryRequired ||
+		state.Unavailable || !state.CanDiscardRecovery || !expected.Available() || host.profile == nil {
+		done(syncflow.ErrRecoveryStateChanged)
+		return
+	}
+	value := bytes.Clone(passphrase)
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		defer clear(value)
+		operation, cancel := context.WithTimeout(operation, syncPreviewTimeout)
+		defer cancel()
+		codec, err := settingsview.NewSyncConfigurationCodec()
+		if err != nil {
+			return state, err
+		}
+		connection, err := host.profile.Connect(operation, syncprofile.ConnectOptions{
+			Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
+		})
+		if err == nil {
+			err = connection.DiscardRecovery(operation, value, expected)
+		}
+		actual, refreshErr := host.selectedTargetState(host.ctx)
+		if err != nil && (!errors.Is(err, syncflow.ErrRecoveryRequired) || refreshErr != nil || actual.RecoveryRequired) {
+			return actual, err
+		}
+		return actual, refreshErr
+	}, done)
 }
 
 // applyRecovery 只在用户明确确认后重放已提交的完整候选；远端候选会在本地提交前重新认证。
@@ -2124,10 +2170,12 @@ func (host *syncTargetHost) run(
 ) {
 	// 加载或更改凭据后，旧账号下的只读核对结果不能用于恢复。
 	host.recoveryRevision = ""
+	host.recoveryDiscard = syncflow.RecoveryDiscard{}
 	host.busy = true
 	state := host.state.GetUntracked()
 	state.Busy = true
 	state.RecoveryObserved = settingsview.SyncRecoveryUninspected
+	state.CanDiscardRecovery = false
 	host.state.Set(state)
 	operation, cancel := context.WithCancel(ctx)
 	stop := context.AfterFunc(host.ctx, cancel)
@@ -2137,6 +2185,7 @@ func (host *syncTargetHost) run(
 		state, err := work(operation)
 		state.Busy = false
 		state.RecoveryObserved = settingsview.SyncRecoveryUninspected
+		state.CanDiscardRecovery = false
 		if err != nil {
 			state.Problem = settingsview.SyncTargetError(err)
 		}

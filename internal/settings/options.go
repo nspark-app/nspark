@@ -145,20 +145,21 @@ type SyncTargetList struct {
 
 // SyncTargetState 只展示目标元数据和已确认状态，不包含访问凭据或同步口令。
 type SyncTargetState struct {
-	Target            syncprofile.Target
-	Saved             *SyncTargetList
-	Enabled           bool
-	Configured        bool
-	CredentialReady   bool
-	Busy              bool
-	Unavailable       bool
-	Problem           string
-	RecoveryRequired  bool
-	RecoveryObserved  SyncRecoveryObservation
-	PreviewBusy       bool
-	PreviewReady      bool
-	PreviewConflicts  *SyncPreviewConflicts
-	PreviewGeneration string
+	Target             syncprofile.Target
+	Saved              *SyncTargetList
+	Enabled            bool
+	Configured         bool
+	CredentialReady    bool
+	Busy               bool
+	Unavailable        bool
+	Problem            string
+	RecoveryRequired   bool
+	RecoveryObserved   SyncRecoveryObservation
+	CanDiscardRecovery bool
+	PreviewBusy        bool
+	PreviewReady       bool
+	PreviewConflicts   *SyncPreviewConflicts
+	PreviewGeneration  string
 }
 
 // GitHubRepository 是设置页可选择的当前用户私有仓库元数据，不包含访问令牌。
@@ -226,6 +227,8 @@ type SyncTargetOptions struct {
 	InspectRecovery func(context.Context, []byte, func(SyncRecoveryObservation, error))
 	// ApplyRecovery 在用户明确确认后，将仍与已提交候选一致的远端配置恢复到本机。
 	ApplyRecovery func(context.Context, []byte, func(error))
+	// DiscardRecovery 重新核对后仅放弃未确认且与远端不匹配的候选。
+	DiscardRecovery func(context.Context, []byte, func(error))
 	// CancelPreview 取消进行中的预览或丢弃已生成计划，并释放本地编辑屏障。
 	CancelPreview func()
 }

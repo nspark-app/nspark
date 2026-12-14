@@ -127,6 +127,18 @@ func (connection *Connection) InspectRecovery(ctx context.Context, passphrase []
 	})
 }
 
+// DiscardRecovery 按固定目标复查先前核对结果，只放弃未确认的本机候选。
+func (connection *Connection) DiscardRecovery(ctx context.Context, passphrase []byte, expected syncflow.RecoveryDiscard) error {
+	operation, finish, err := connection.begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer finish()
+	return connection.client.DiscardRecovery(operation, passphrase, syncflow.RecoveryRequest{
+		Enabled: true, Journal: connection.profile.journal,
+	}, expected)
+}
+
 // ConfirmRecovery 按固定目标重读远端，只为已核对的原始候选补记回执。
 func (connection *Connection) ConfirmRecovery(ctx context.Context, passphrase []byte, revision string) (string, error) {
 	operation, finish, err := connection.begin(ctx)

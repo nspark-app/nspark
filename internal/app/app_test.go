@@ -122,7 +122,10 @@ func startLauncherHarness(t *testing.T, entries []search.Entry) *launcherHarness
 	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
 
 	h.panel = launcherPanel(t, h.app)
-	h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+	h.panel.WaitFor("id:launcher-query", wait)
+	if nsgotest.Target() != "" {
+		h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+	}
 	return h
 }
 
@@ -131,7 +134,10 @@ func (h *launcherHarness) show() {
 	const wait = 2 * time.Second
 	// 与托盘/快捷键共用宿主 Focus，恢复时重新登记失焦轮询，而非只发原生显示命令。
 	h.panel.Post(h.window.Focus)
-	h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+	if nsgotest.Target() != "" {
+		h.panel.WaitUntil(wait, func() bool { return h.panel.WindowState().Visible })
+	}
+	h.panel.WaitFor("id:launcher-query", wait)
 }
 
 func (h *launcherHarness) waitHidden() {
@@ -185,6 +191,43 @@ func TestNativeLauncherOpenAndCloseClearQuery(t *testing.T) {
 	h.requireEmptyRecent("关闭")
 }
 
+func TestLauncherBlurPollingClearsQuery(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("使用手动时钟和模拟前台，原生窗口另有专项")
+	}
+	harness := startLauncherHarness(t, []search.Entry{
+		{ID: "alpha", Title: "Tool Alpha", Kind: search.Setting},
+	})
+	harness.panel.Type("id:launcher-query", "tool")
+	harness.panel.Key("Enter")
+	harness.panel.WaitForGone("id:launcher-query", time.Second)
+
+	foreground := false
+	harness.app.Post(func() { harness.window.foreground = func() bool { return foreground } })
+	harness.show()
+	harness.panel.Type("id:launcher-query", "tool")
+	harness.app.Advance(launcherFocusPoll)
+	harness.panel.Find("id:launcher-query")
+
+	// 首次取得前台后再失去，应在下一个轮询周期隐藏，无需等待宽限期结束。
+	harness.app.Post(func() { foreground = true })
+	harness.app.Settle()
+	harness.app.Advance(launcherFocusPoll)
+	harness.panel.Find("id:launcher-query")
+	harness.app.Post(func() { foreground = false })
+	harness.app.Settle()
+	harness.app.Advance(launcherFocusPoll)
+	if harness.panel.Exists("id:launcher-query") {
+		t.Fatal("已取得前台的启动器失焦后未及时隐藏")
+	}
+	harness.show()
+	harness.requireEmptyRecent("失焦隐藏")
+	harness.app.Advance(launcherFocusGrace + launcherFocusPoll)
+	if harness.panel.Exists("id:launcher-query") {
+		t.Fatal("重新唤起后始终未取得前台，宽限期结束仍未隐藏")
+	}
+}
+
 func TestNativeLauncherBlurClearsQuery(t *testing.T) {
 	if nsgotest.Target() != "windows" || os.Getenv("NSPARK_TEST_FOREGROUND") != "1" {
 		t.Skip("需在允许测试窗口切换前台的 Windows 桌面设置 NSPARK_TEST_FOREGROUND=1")
@@ -201,21 +244,27 @@ func TestNativeLauncherBlurClearsQuery(t *testing.T) {
 	h.waitHidden()
 	h.show()
 	h.panel.Type("id:launcher-query", "tool")
-	h.panel.WaitUntil(2*time.Second, func() bool { return h.panel.WindowState().Focused })
+	blurNativeLauncher(t, h.app, h.panel, h.scope)
+	h.show()
+	h.requireEmptyRecent("失焦隐藏")
+}
 
-	// Windows 测试版 BlurWindow 只释放输入；原生窗口拿到前台才算真实失焦。
+// 原生 WaitUntil 不驱动应用定时器。在两次真实前台确认后分别推进一次轮询，避免误测宽限期超时。
+func blurNativeLauncher(test *testing.T, app *nsgotest.App, panel *nsgotest.Surface, scope *core.Scope) {
+	test.Helper()
+	panel.WaitUntil(2*time.Second, func() bool { return panel.WindowState().Focused })
+	app.Advance(launcherFocusPoll)
 	const title = "NSpark 原生失焦测试"
-	h.panel.Post(func() {
-		other := desktop.OpenWindow(h.scope, desktop.WindowOptions{
+	app.Post(func() {
+		other := desktop.OpenWindow(scope, desktop.WindowOptions{
 			Title: title, Width: 300, Height: 160, Hidden: true,
 		}, func(*core.Scope) core.Node { return core.Text{Content: title} })
 		other.Focus()
 	})
-	other := h.app.Surface("title:" + title)
+	other := app.Surface("title:" + title)
 	other.WaitUntil(2*time.Second, func() bool { return other.WindowState().Focused })
-	h.waitHidden()
-	h.show()
-	h.requireEmptyRecent("失焦隐藏")
+	app.Advance(launcherFocusPoll)
+	panel.WaitUntil(2*time.Second, func() bool { return !panel.WindowState().Visible })
 }
 
 func TestNativeLauncherFitsContent(t *testing.T) {

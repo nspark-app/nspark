@@ -10,8 +10,6 @@ import (
 	"testing/fstest"
 	"time"
 
-	"github.com/nsgo-dev/nsgo/core"
-	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
@@ -123,16 +121,7 @@ func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 
 	// 真实系统前台切换：同应用另一原生窗口取得焦点，主面板失焦隐藏；
 	// 恢复后仍是同一插件会话。只操作测试自建窗口，不强制激活其他应用。
-	const otherTitle = "NSpark 插件失焦测试"
-	h.app.Post(func() {
-		other := desktop.OpenWindow(h.scope, desktop.WindowOptions{
-			Title: otherTitle, Width: 300, Height: 160, Hidden: true,
-		}, func(*core.Scope) core.Node { return core.Text{Content: otherTitle} })
-		other.Focus()
-	})
-	other := h.app.Surface("title:" + otherTitle)
-	other.WaitUntil(2*time.Second, func() bool { return other.WindowState().Focused })
-	h.surface.WaitUntil(2*time.Second, func() bool { return !h.surface.WindowState().Visible })
+	blurNativeLauncher(t, h.app, h.surface, h.scope)
 	h.app.Post(h.panel.Focus)
 	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
 	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {

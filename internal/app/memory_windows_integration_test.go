@@ -14,14 +14,18 @@ import (
 	"testing/fstest"
 	"time"
 
+	"github.com/nsgo-dev/nsgo"
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
 	"github.com/nspark-dev/nspark/internal/platform/windows"
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	pluginstorage "github.com/nspark-dev/nspark/internal/plugin/storage"
+	"github.com/nspark-dev/nspark/internal/search"
 )
 
 // 各工况启动独立的原生测试进程，由外部 PowerShell 采样，避免将采样器计入宿主。
@@ -42,7 +46,9 @@ func TestNativeMemoryScenario(test *testing.T) {
 		}, testDesktopEnvironment())
 		window := app.Surface("id:memory-control")
 		window.WaitFor("id:memory-control", 5*time.Second)
-		waitMemorySample(test, directory)
+		if err := waitMemorySample(test.Context(), directory); err != nil {
+			test.Fatal(err)
+		}
 		if !window.WindowState().Visible || !window.Exists("id:memory-control") {
 			test.Fatal("采样结束时对照窗口不可用")
 		}
@@ -86,7 +92,9 @@ func TestNativeMemoryScenario(test *testing.T) {
 		panel.WaitUntil(5*time.Second, func() bool { return panel.Find("id:plugin-ui-value").Text == "1" })
 	}
 	app.Settle()
-	waitMemorySample(test, directory)
+	if err := waitMemorySample(test.Context(), directory); err != nil {
+		test.Fatal(err)
+	}
 	if !panel.WindowState().Visible || len(windowSurfaces(app)) != 1 {
 		test.Fatal("采样结束时窗口状态与预期不符")
 	}
@@ -98,11 +106,170 @@ func TestNativeMemoryScenario(test *testing.T) {
 	}
 }
 
-func waitMemorySample(test *testing.T, directory string) {
-	test.Helper()
+const memoryAppID = "dev.nspark.test.memory"
+
+// 独立消息循环使用真实系统时钟和托盘。只接受脚本为本轮创建的独占应用目录。
+func TestStandaloneMemoryScenario(test *testing.T) {
+	directory := os.Getenv("NSPARK_MEMORY_RUN_DIR")
+	if directory == "" || core.App().ID != memoryAppID {
+		test.Skip("仅供独立采样进程使用")
+	}
+	if !filepath.IsAbs(directory) || os.Getenv("APPDATA") != directory || os.Getenv("LOCALAPPDATA") != directory {
+		test.Fatal("未隔离采样进程的数据目录")
+	}
+	scenario := os.Getenv("NSPARK_MEMORY_SCENARIO")
+	if scenario != "cold-idle" && scenario != "plugin" && scenario != "control-window" {
+		test.Fatal("无效的采样工况")
+	}
+	root := test.TempDir()
+	if scenario == "plugin" {
+		const ready = `import { host } from "nsgo";
+const write = value => host.call("plugin.storage.setItem", {version: 1, key: "ready", value});
+host.on("plugin.entry.update", () => write("finished"));
+write("mounted");`
+		source, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(counterPluginSource + ready)}}, "main.tsx")
+		if err != nil {
+			test.Fatal(err)
+		}
+		record := pluginSearchRecord(test, uiPluginID, true)
+		record.Manifest.Capabilities = []string{capability.Storage}
+		record.Manifest.Singleton = true
+		writeUIPluginInstallation(test, root, record, source)
+	}
+	policy := installflow.DefaultPolicy()
+	policy.Host.Capabilities = capability.Supported()
+	opened := make(chan *install.Store, 1)
+	application := New(windows.SettingsEntries(), noApplications, nil, nil, nil, installflow.Options{
+		Policy: policy,
+		OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
+			store, err := install.OpenStore(ctx, root)
+			if err == nil {
+				opened <- store
+			}
+			return store, err
+		},
+	})
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	ctx, cancel := context.WithCancel(test.Context())
+	defer cancel()
+	finished := make(chan error, 1)
+	nsgo.Run(func(scope *core.Scope) {
+		if scope.DataDir() != filepath.Join(directory, memoryAppID) {
+			finished <- errors.New("采样目录与应用数据目录不匹配")
+			scope.Quit()
+			return
+		}
+		if scenario == "control-window" {
+			desktop.OpenWindow(scope, desktop.WindowOptions{Title: "NSpark 采样对照", Width: 800, Height: 520}, func(*core.Scope) core.Node {
+				return core.Text{Content: "NSpark"}
+			})
+		} else {
+			application.start(ctx, scope)
+		}
+		scope.Cleanup(cancel)
+		go func() {
+			err := runStandaloneSample(ctx, directory, scenario, scope, application, opened)
+			finished <- err
+			scope.Post(scope.Quit)
+		}()
+	}, nsgo.InstanceKey(directory), nsgo.LaunchFiles(nil))
+	cancel()
+	select {
+	case err := <-finished:
+		if err != nil {
+			test.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		test.Fatal("采样进程提前退出")
+	}
+}
+
+func runStandaloneSample(ctx context.Context, directory, scenario string, scope *core.Scope, application *Application, opened <-chan *install.Store) error {
+	startup, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	var data *pluginstorage.Plugin
+	if scenario != "control-window" {
+		select {
+		case store := <-opened:
+			if scenario == "plugin" {
+				var err error
+				data, err = store.PluginStorage(uiPluginID)
+				if err != nil {
+					return err
+				}
+				if err := openMemoryPlugin(startup, scope, application); err != nil {
+					return err
+				}
+				if err := waitMemoryPluginReceipt(startup, data, "mounted"); err != nil {
+					return err
+				}
+			}
+		case <-startup.Done():
+			return startup.Err()
+		}
+	}
+	select {
+	case <-startup.Done():
+		return startup.Err()
+	case <-time.After(time.Second):
+	}
+	cancel()
+	if err := waitMemorySample(ctx, directory); err != nil || data == nil {
+		return err
+	}
+	verify, stop := context.WithTimeout(ctx, 5*time.Second)
+	defer stop()
+	if err := openMemoryPlugin(verify, scope, application); err != nil {
+		return err
+	}
+	return waitMemoryPluginReceipt(verify, data, "finished")
+}
+
+func openMemoryPlugin(ctx context.Context, scope *core.Scope, application *Application) error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		result := make(chan error, 1)
+		scope.Post(func() {
+			result <- application.openPluginEntry(search.Entry{ID: "plugin:" + uiPluginID, Kind: search.Plugin})
+		})
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case err := <-result:
+			if !errors.Is(err, errPluginNotRunnable) {
+				return err
+			}
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func waitMemoryPluginReceipt(ctx context.Context, data *pluginstorage.Plugin, want string) error {
+	tick := time.NewTicker(100 * time.Millisecond)
+	defer tick.Stop()
+	for {
+		value, found, err := data.GetItem(ctx, "ready")
+		if err != nil || (found && value == want) {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-tick.C:
+		}
+	}
+}
+
+func waitMemorySample(ctx context.Context, directory string) error {
 	before := memoryScenarioStats()
 	if err := os.Mkdir(filepath.Join(directory, "ready-"+strconv.Itoa(os.Getpid())), 0o700); err != nil {
-		test.Fatal(err)
+		return err
 	}
 	// 采样期间不轮询视图树、不主动触发 GC，也不推进测试时钟。
 	deadline := time.NewTimer(3 * time.Minute)
@@ -111,27 +278,24 @@ func waitMemorySample(test *testing.T, directory string) {
 	defer poll.Stop()
 	for {
 		select {
-		case <-test.Context().Done():
-			test.Fatal(test.Context().Err())
+		case <-ctx.Done():
+			return ctx.Err()
 		case <-deadline.C:
-			test.Fatal("等待采样结束超时")
+			return errors.New("等待采样结束超时")
 		case <-poll.C:
 			_, err := os.Stat(filepath.Join(directory, "done"))
 			if errors.Is(err, os.ErrNotExist) {
 				continue
 			}
 			if err != nil {
-				test.Fatal(err)
+				return err
 			}
 			after := memoryScenarioStats()
 			data, err := json.Marshal(map[string]any{"before": before, "after": after, "pid": os.Getpid()})
 			if err != nil {
-				test.Fatal(err)
+				return err
 			}
-			if err := os.WriteFile(filepath.Join(directory, "runtime.json"), data, 0o600); err != nil {
-				test.Fatal(err)
-			}
-			return
+			return os.WriteFile(filepath.Join(directory, "runtime.json"), data, 0o600)
 		}
 	}
 }

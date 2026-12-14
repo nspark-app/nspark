@@ -500,9 +500,14 @@ Windows 原生应用测试已使用隔离的假凭据存储验证新增 WebDAV �
 ```powershell
 ./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Rounds 3 -Samples 60 -IntervalMs 1000 -WarmupSamples 10
 ./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Scenarios control-window -Rounds 3
+./scripts/Invoke-NSparkMemoryScenarios.ps1 -Standalone -Conditions $conditions -Scenarios plugin,cold-idle,control-window -Rounds 3 -Samples 12 -IntervalMs 500 -WarmupSamples 2
 ```
 
 默认的 `cold-idle` 使用空安装目录和可见搜索页，`plugin` 从搜索打开自制 TSX 计数器并点击一次。两者使用正式应用的启动逻辑、系统设置索引与临时安装根，关闭市场自动刷新，省略开始菜单扫描。`control-window` 只在同一测试程序中打开一个 800×520 的文本窗口。运行时保持测试窗口可见，测试时钟在采样期间不推进。脚本保留系统缓存，数据包含测试框架开销。正式验收还需在发布构建、完整应用索引及选定的代表性插件上复测。
+
+`-Standalone` 使用 `go test -c` 构建独立程序，应用 ID 为 `dev.nspark.test.memory`，每轮使用独立的 `APPDATA` 和 `LOCALAPPDATA`。该模式直接运行 NSGo 消息循环和真实时钟，启动器工况会创建托盘并尝试注册默认快捷键。插件工况通过宿主入口打开单例计数器，首次存储回执到达后静置一秒开始采样，结束时再发入口更新，收到同一实例的第二次回执才保留报告。它验证会话响应，窗口是否持续可见需另行核对。
+
+2026-12-15 在 i7-12700、约 32 GiB、Windows 10.0.26300、Ultra Performance、Go 1.27.4 和 NSGo 0.5.0 上运行了上述独立模式短测。按十进制 MB 计算，三轮空闲峰值为 136.5–136.8 MB，插件峰值为 139.8–141.5 MB，纯文本窗口对照为 125.6–126.4 MB。每轮 12 个样本，间隔 500 ms，前 2 个为预热，均未发现未知直接子进程。两种宿主工况均超过 100 MB。未清理系统缓存，未记录显示配置，构建仍包含 Go 测试代码，正式性能验收待完成。
 
 在 PowerShell 7.2+ 中用 `scripts/Measure-NSparkMemory.ps1` 采集已启动的宿主及其直接子进程。冷启动空闲使用 `cold-idle`，代表性插件稳定运行时使用 `plugin`。按同一机器和构建分别重复采样，每轮在 `Conditions` 中记录硬件、电源、显示器和缩放、初始化与静置步骤、插件组合及轮次。下面假设 `$hostProcessId`、`$build` 和 `$conditions` 已填写为本轮核对过的宿主 PID、构建提交和模式、测试条件。
 

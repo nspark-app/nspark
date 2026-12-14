@@ -3,6 +3,7 @@
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Conditions,
     [ValidateSet('cold-idle', 'plugin', 'control-window')][string[]]$Scenarios = @('cold-idle', 'plugin'),
+    [switch]$Standalone,
     [ValidateRange(1, 20)][int]$Rounds = 3,
     [ValidateRange(1, 120)][int]$Samples = 60,
     [ValidateRange(100, 1000)][int]$IntervalMs = 1000,
@@ -30,24 +31,42 @@ $build = "$commit | $goVersion | $nsgoVersion | windows integration test"
 $output = Join-Path (Resolve-Path -LiteralPath $OutputDirectory).Path ("nspark-memory-" + [guid]::NewGuid().ToString('N'))
 [void][System.IO.Directory]::CreateDirectory($output)
 Write-Host "采样目录 $output"
+$executable = ''
+if ($Standalone) {
+    $executable = Join-Path $output 'memory.test.exe'
+    go -C $repository test -c -mod=readonly -tags=integration -ldflags '-s -w -X github.com/nsgo-dev/nsgo/core.appID=dev.nspark.test.memory' -o $executable ./internal/app
+    if ($LASTEXITCODE -ne 0) { throw '独立测试程序构建失败。' }
+    $build += ' | standalone message loop'
+}
 
 for ($round = 1; $round -le $Rounds; $round++) {
     foreach ($name in $Scenarios) {
         $scenario = $name.ToLowerInvariant()
         $fixture = switch ($scenario) {
-            'plugin' { '内嵌 TSX 计数器，点击一次，系统设置索引，关闭市场自动刷新，无应用扫描' }
+            'plugin' {
+                $action = if ($Standalone) { '写入存储回执' } else { '点击一次' }
+                "内嵌 TSX 计数器，$action，系统设置索引，关闭市场自动刷新，无应用扫描"
+            }
             'cold-idle' { '空安装根，启动器搜索页，系统设置索引，关闭市场自动刷新，无应用扫描' }
             'control-window' { '同一测试程序，仅打开 800×520 的 NSGo 文本窗口' }
         }
         $directory = Join-Path $output "$round-$scenario"
         [void][System.IO.Directory]::CreateDirectory($directory)
-        $job = Start-Job -WorkingDirectory $repository -ArgumentList $directory, $scenario -ScriptBlock {
-            param($Directory, $Scenario)
+        $job = Start-Job -WorkingDirectory $repository -ArgumentList $directory, $scenario, $executable -ScriptBlock {
+            param($Directory, $Scenario, $Executable)
             [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-            $env:GOFLAGS = '-mod=readonly -tags=integration'
-            nsgo test -target windows -timeout 4m -run '^TestNativeMemoryScenario$' `
-                -env "NSPARK_MEMORY_RUN_DIR=$Directory" -env "NSPARK_MEMORY_SCENARIO=$Scenario" ./internal/app 2>&1 |
-                ForEach-Object { $_.ToString() }
+            if ($Executable) {
+                $env:APPDATA = $Directory
+                $env:LOCALAPPDATA = $Directory
+                $env:NSPARK_MEMORY_RUN_DIR = $Directory
+                $env:NSPARK_MEMORY_SCENARIO = $Scenario
+                & $Executable '-test.run=^TestStandaloneMemoryScenario$' '-test.timeout=4m' 2>&1 | ForEach-Object { $_.ToString() }
+            } else {
+                $env:GOFLAGS = '-mod=readonly -tags=integration'
+                nsgo test -target windows -timeout 4m -run '^TestNativeMemoryScenario$' `
+                    -env "NSPARK_MEMORY_RUN_DIR=$Directory" -env "NSPARK_MEMORY_SCENARIO=$Scenario" ./internal/app 2>&1 |
+                    ForEach-Object { $_.ToString() }
+            }
             if ($LASTEXITCODE -ne 0) { throw "原生测试失败，退出码 $LASTEXITCODE" }
         }
         try {

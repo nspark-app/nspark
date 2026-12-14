@@ -499,7 +499,7 @@ func pluginMarketUpdateEntries(records []catalog.Record, entries []market.Entry)
 	updates := make(map[string]market.Entry)
 	for _, entry := range entries {
 		current, ok := installed[entry.ID]
-		if ok && entry.SupportsPlatform("windows") && semver.Compare("v"+entry.Version, "v"+current) > 0 {
+		if ok && marketInstallStatus(entry, current) == marketUpdate {
 			updates[entry.ID] = entry
 		}
 	}
@@ -527,37 +527,45 @@ func pluginMarketUpdatesView(settings Options, colors settingsTheme, count int, 
 		}}
 }
 
+const (
+	marketInstall     = "安装"
+	marketUpdate      = "更新"
+	marketUnsupported = "暂不支持"
+	marketInstalled   = "已安装"
+	marketLocalNewer  = "已安装较新版本"
+)
+
+// marketInstallStatus 让更新数量、详情说明和操作按钮使用相同的平台与版本规则。
+func marketInstallStatus(entry market.Entry, current string) string {
+	if !entry.SupportsPlatform("windows") {
+		return marketUnsupported
+	}
+	if current == "" {
+		return marketInstall
+	}
+	switch semver.Compare("v"+entry.Version, "v"+current) {
+	case 0:
+		return marketInstalled
+	case -1:
+		return marketLocalNewer
+	default:
+		return marketUpdate
+	}
+}
+
 func pluginMarketInstallLabel(settings Options, state installflow.State, snapshot MarketState, entry market.Entry) (string, bool) {
 	if snapshot.Installing == entry.ID {
 		return "下载中…", false
 	}
-	if !entry.SupportsPlatform("windows") {
-		return "暂不支持", false
-	}
-	for _, record := range state.Records {
-		if record.Manifest.ID != entry.ID {
-			continue
-		}
-		switch semver.Compare("v"+entry.Version, "v"+record.Manifest.Version) {
-		case 0:
-			return "已安装", false
-		case -1:
-			return "已安装较新版本", false
-		default:
-			return "更新", pluginMarketInstallAllowed(settings, state, snapshot)
-		}
-	}
-	return "安装", pluginMarketInstallAllowed(settings, state, snapshot)
+	record, _ := marketInstalledRecord(state, entry.ID)
+	status := marketInstallStatus(entry, record.Manifest.Version)
+	return status, (status == marketInstall || status == marketUpdate) && pluginMarketInstallAllowed(settings, state, snapshot)
 }
 
 func pluginMarketInstallAllowed(settings Options, state installflow.State, snapshot MarketState) bool {
 	return settings.Plugins.State != nil && settings.Market.Install != nil && !snapshot.Refreshing() && snapshot.Installing == "" &&
 		!state.Busy() && state.Preview == nil && !state.RecoveryRequired &&
 		state.Phase != installflow.Unavailable && state.Phase != installflow.CleanupFailed && state.Phase != installflow.Closed
-}
-
-func sameMarketVersion(current, incoming string) bool {
-	return semver.Compare("v"+current, "v"+incoming) == 0
 }
 
 func marketFetchedLabel(value string) string {

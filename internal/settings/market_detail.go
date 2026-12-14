@@ -135,40 +135,47 @@ func marketDetailDescription(entry market.Entry, source string, colors settingsT
 
 func marketDetailUpdates(state installflow.State, entry market.Entry, colors settingsTheme) core.Node {
 	record, installed := marketInstalledRecord(state, entry.ID)
+	status := marketInstallStatus(entry, record.Manifest.Version)
 	children := []core.Node{
 		core.Text{TestID: "plugin-market-detail-update-version", Content: "市场版本 v" + entry.Version,
 			Style: core.Style{Color: colors.text, FontSize: 18, FontWeight: core.FontWeightSemibold}},
 		core.Text{Content: "发布于 " + marketFetchedLabel(entry.UpdatedAt), Style: core.Style{Color: colors.subtle, FontSize: 12}},
 	}
-	if !installed {
-		children = append(children,
-			core.Text{TestID: "plugin-market-detail-update-state", Content: "首次安装，当前没有已安装版本。",
-				Style: core.Style{Color: colors.text, FontSize: 13}},
-			pluginMarketPermissionRow(colors, "首次请求权限", entry.Permissions, "plugin-market-detail-requested-permissions"),
-		)
-	} else {
+	if installed {
+		children = append(children, pluginPreviewInfoRow(colors, "当前版本", record.Manifest.Version, "plugin-market-detail-installed-version"))
+	}
+	if status == marketUpdate {
 		changes := marketCapabilityChanges(&record, entry)
 		children = append(children,
-			pluginMarketPermissionRow(colors, "当前版本", []string{record.Manifest.Version}, "plugin-market-detail-installed-version"),
 			pluginMarketPermissionRow(colors, "新增权限", changes.Added, "plugin-market-detail-added-permissions"),
 			pluginMarketPermissionRow(colors, "移除权限", changes.Removed, "plugin-market-detail-removed-permissions"),
 		)
 		if len(changes.Unchanged) > 0 {
 			children = append(children, pluginMarketPermissionRow(colors, "保持权限", changes.Unchanged, "plugin-market-detail-unchanged-permissions"))
 		}
+		notice := "未发现新增权限，更新仍需通过安装预览确认。"
 		if len(changes.Added) > 0 {
-			notice := "新增权限将在更新确认时重新确认。"
-			if marketAddedSensitiveCapability(changes.Added) {
+			notice = "请在更新确认时核对新增权限。"
+			if slices.ContainsFunc(changes.Added, capability.NeedsConfirmation) {
 				notice += "其中敏感权限首次调用时仍需再次确认。"
 			}
-			children = append(children, core.Text{TestID: "plugin-market-detail-reauthorize-notice",
-				Content: notice,
-				Style:   core.Style{Color: colors.subtle, FontSize: 12}})
-		} else {
-			children = append(children, core.Text{TestID: "plugin-market-detail-reauthorize-notice",
-				Content: "未发现新增权限；更新仍需通过安装预览确认。",
-				Style:   core.Style{Color: colors.subtle, FontSize: 12}})
 		}
+		children = append(children, core.Text{TestID: "plugin-market-detail-reauthorize-notice",
+			Content: notice, Style: core.Style{Color: colors.subtle, FontSize: 12}})
+	} else {
+		message, label := "首次安装，当前没有已安装版本。", "首次请求权限"
+		switch status {
+		case marketUnsupported:
+			message, label = "此版本暂不支持 Windows。", "目录声明权限"
+		case marketInstalled:
+			message, label = "已安装相同版本，无需更新。", "目录声明权限"
+		case marketLocalNewer:
+			message, label = "本地版本比市场版本更新。", "目录声明权限"
+		}
+		children = append(children,
+			core.Text{TestID: "plugin-market-detail-update-state", Content: message, Style: core.Style{Color: colors.text, FontSize: 13}},
+			pluginMarketPermissionRow(colors, label, entry.Permissions, "plugin-market-detail-requested-permissions"),
+		)
 	}
 	children = append(children,
 		core.Text{Content: "发布者尚未提供详细更新日志。", Style: core.Style{Color: colors.text, FontSize: 13}},
@@ -185,7 +192,7 @@ func pluginMarketPermissionRow(colors settingsTheme, label string, capabilities 
 func marketInstalledRecord(state installflow.State, id string) (catalog.Record, bool) {
 	for _, record := range state.Records {
 		if record.Manifest.ID == id {
-			return record.Clone(), true
+			return record, true
 		}
 	}
 
@@ -201,26 +208,13 @@ func marketCapabilityChanges(record *catalog.Record, entry market.Entry) marketC
 	}
 	current = sortedMarketCapabilities(current)
 	next := sortedMarketCapabilities(entry.Permissions)
-	currentSet := make(map[string]struct{}, len(current))
-	nextSet := make(map[string]struct{}, len(next))
-	for _, name := range current {
-		currentSet[name] = struct{}{}
+	changes := marketCapabilityChangeSet{
+		Added:   pluginAddedCapabilities(current, next),
+		Removed: pluginRemovedCapabilities(current, next),
 	}
 	for _, name := range next {
-		nextSet[name] = struct{}{}
-	}
-
-	changes := marketCapabilityChangeSet{}
-	for _, name := range next {
-		if _, ok := currentSet[name]; ok {
+		if _, found := slices.BinarySearch(current, name); found {
 			changes.Unchanged = append(changes.Unchanged, name)
-			continue
-		}
-		changes.Added = append(changes.Added, name)
-	}
-	for _, name := range current {
-		if _, ok := nextSet[name]; !ok {
-			changes.Removed = append(changes.Removed, name)
 		}
 	}
 
@@ -232,10 +226,6 @@ func sortedMarketCapabilities(capabilities []string) []string {
 	slices.Sort(cleaned)
 
 	return cleaned
-}
-
-func marketAddedSensitiveCapability(capabilities []string) bool {
-	return slices.ContainsFunc(capabilities, capability.NeedsConfirmation)
 }
 
 func pluginMarketDetailInstallButton(settings Options, colors settingsTheme, entry market.Entry, label string, enabled bool) core.Node {

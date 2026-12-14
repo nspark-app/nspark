@@ -177,11 +177,13 @@ func TestRecordedPrepareRejectsBeforeRemote(test *testing.T) {
 
 func TestRecordedStageFailurePreventsUploadAndConsumesPlan(test *testing.T) {
 	for _, testCase := range []struct {
-		name    string
-		applied bool
+		name       string
+		applied    bool
+		loadFailed bool
 	}{
 		{name: "before save"},
 		{name: "save succeeded then error", applied: true},
+		{name: "cannot verify after error", loadFailed: true},
 	} {
 		test.Run(testCase.name, func(test *testing.T) {
 			journal := newJournal(test)
@@ -192,18 +194,32 @@ func TestRecordedStageFailurePreventsUploadAndConsumesPlan(test *testing.T) {
 			} else {
 				journal.stageErr = syncjournal.ErrIO
 			}
-			if _, err := plan.Commit(test.Context(), []byte(testPassphrase), nil); !errors.Is(err, syncflow.ErrRecoveryRequired) || !errors.Is(err, syncjournal.ErrIO) {
-				test.Fatal(err)
+			if testCase.loadFailed {
+				journal.loadErr = syncjournal.ErrIO
+			}
+			_, err := plan.Commit(test.Context(), []byte(testPassphrase), nil)
+			needsRecovery := testCase.applied || testCase.loadFailed
+			if errors.Is(err, syncflow.ErrRecoveryRequired) != needsRecovery ||
+				errors.Is(err, syncflow.ErrStageNotSaved) == needsRecovery || !errors.Is(err, syncjournal.ErrIO) {
+				test.Fatalf("日志保存失败，期望恢复状态 %v，实际错误 %v", needsRecovery, err)
 			}
 			if remote.writes != 0 || journal.confirms != 0 {
 				test.Fatal("failed staging reached remote or confirmation")
 			}
+			journal.loadErr = nil
 			state, err := journal.Load(test.Context())
 			if err != nil || (state.Pending != nil) != testCase.applied {
 				test.Fatalf("reloaded uncertain staging = %+v, %v", state, err)
 			}
 			if _, err := plan.Commit(test.Context(), []byte(testPassphrase), nil); !errors.Is(err, syncflow.ErrConsumed) {
 				test.Fatalf("failed staging allowed reuse: %v", err)
+			}
+			if !needsRecovery {
+				journal.stageErr = nil
+				retry := prepareRecorded(test, remote, journal)
+				if _, err := retry.Commit(test.Context(), []byte(testPassphrase), nil); err != nil || remote.writes != 1 {
+					test.Fatalf("重新预览后无法正常提交: %v", err)
+				}
 			}
 		})
 	}

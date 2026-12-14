@@ -1339,6 +1339,8 @@ func SyncTargetError(err error) string {
 		return "口令更换结果待核对。请先用新口令生成同步预览，若口令验证失败，再用相同的原口令和新口令重试更换。"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
 		return "同步结果需要恢复核对。请先核对恢复现场，再继续同步。"
+	case errors.Is(err, syncflow.ErrStageNotSaved):
+		return "本机未保存同步候选，未上传到远端。请检查本机存储后重新预览。"
 	case errors.Is(err, syncflow.ErrNoRecovery):
 		return "未找到待恢复的日志，请重启应用后核对同步状态。"
 	case errors.Is(err, ErrSyncPluginApply):

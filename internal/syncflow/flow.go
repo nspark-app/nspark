@@ -476,7 +476,7 @@ func (plan *Plan) Commit(
 	}
 	revision := ""
 	if plan.recorded != nil {
-		// Stage 失败也可能已经替换日志；消费计划，强制宿主重新读取恢复状态。
+		// 即使复查确认候选未保存，也必须重新预览，不能复用旧计划。
 		consumed = true
 		revision, err = plan.stage(ctx, sealed)
 		if err != nil {

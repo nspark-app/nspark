@@ -679,6 +679,7 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 		{errors.Join(syncflow.ErrCommitUncertain, syncremote.ErrUnavailable), "恢复核对"},
 		{errors.Join(syncflow.ErrRotationUncertain, syncflow.ErrCommitUncertain, context.Canceled), "重试更换"},
 		{errors.Join(syncflow.ErrRecoveryRequired, ErrSyncPluginApply), "恢复核对"},
+		{errors.Join(syncflow.ErrStageNotSaved, context.Canceled), "重新预览"},
 		{syncproto.ErrInvalidPassphrase, "1024 字节"},
 		{syncproto.ErrAuthentication, "口令不正确或加密数据已损坏"},
 		{syncremote.ErrUnauthorized, "账户权限"},

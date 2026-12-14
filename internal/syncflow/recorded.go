@@ -12,6 +12,7 @@ import (
 
 var (
 	ErrRecoveryRequired = errors.New("syncflow: local recovery requires inspection")
+	ErrStageNotSaved    = errors.New("syncflow: candidate was not staged")
 	ErrJournal          = errors.New("syncflow: recovery storage operation failed")
 )
 
@@ -122,6 +123,13 @@ func (plan *Plan) stage(ctx context.Context, sealed []byte) (string, error) {
 		ExpectedVersion: plan.condition.ExpectedVersion, RequireAbsent: plan.condition.RequireAbsent,
 	})
 	if err != nil {
+		// 替换可能已生效。仅在重新读到原修订且没有候选时，才允许重新预览。
+		verify, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		actual, loadErr := plan.recorded.journal.Load(verify)
+		if loadErr == nil && actual.Revision == plan.recorded.revision && actual.Pending == nil {
+			return "", errors.Join(ErrStageNotSaved, journalError(err))
+		}
 		return "", errors.Join(ErrRecoveryRequired, journalError(err))
 	}
 	return state.Revision, nil

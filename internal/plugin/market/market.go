@@ -24,8 +24,10 @@ const (
 	SourceOfficial = "official"
 	// SourceThirdParty 表示条目来自 GitHub topic 第三方发现。
 	SourceThirdParty = "third-party"
+	// officialRepository 同时维护官方目录和其插件包的 Release 资产。
+	officialRepository = "nspark-app/plugins"
 	// DefaultCatalogURL 是官方插件目录的发布地址。
-	DefaultCatalogURL = "https://raw.githubusercontent.com/nspark-app/plugins/master/catalog.json"
+	DefaultCatalogURL = "https://raw.githubusercontent.com/" + officialRepository + "/master/catalog.json"
 )
 
 // 目录字段的首发边界。
@@ -187,6 +189,9 @@ func validateEntry(entry Entry) error {
 	}
 	if len(entry.Repository) > maxRepositoryLength || !repositoryRegexp.MatchString(entry.Repository) {
 		return fmt.Errorf("%w: %s repository %q", ErrInvalidCatalog, entry.ID, entry.Repository)
+	}
+	if entry.Source == SourceOfficial && !strings.EqualFold(entry.Repository, officialRepository) {
+		return fmt.Errorf("%w: %s official release repository must be %s", ErrInvalidCatalog, entry.ID, officialRepository)
 	}
 	if !isStrictVersion(entry.Version) {
 		return fmt.Errorf("%w: %s version %q", ErrInvalidCatalog, entry.ID, entry.Version)

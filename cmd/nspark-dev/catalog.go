@@ -73,7 +73,8 @@ func runCatalogCheck(ctx context.Context, args []string, stdout, stderr io.Write
 func printCatalogCheckUsage(w io.Writer) {
 	fmt.Fprint(w, `用法: nspark-dev catalog-check <目录文件>
 
-校验官方目录 JSON 的结构、字段边界和插件 ID 唯一性；不联网、不安装、不执行。
+校验官方目录 JSON 的结构、字段边界、发布仓库和插件 ID 唯一性。
+官方包必须来自 nspark-app/plugins 的 Releases。此命令仅做本地校验。
 退出码:
   0  目录有效
   1  读取或校验失败

@@ -20,7 +20,8 @@ func testEntry() Entry {
 	return Entry{
 		ID:          "dev.nspark.example",
 		Name:        "示例插件",
-		Repository:  "nspark-dev/example",
+		Repository:  "nspark-app/plugins",
+		Source:      SourceOfficial,
 		Release:     Release{Tag: "v1.2.3", Asset: "example-1.2.3.nspp"},
 		Version:     "1.2.3",
 		Platforms:   []string{"windows"},
@@ -265,7 +266,7 @@ func TestDownloadWritesAsset(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Download() error = %v", err)
 	}
-	if gotPath != "/nspark-dev/example/releases/download/v1.2.3/example-1.2.3.nspp" {
+	if gotPath != "/nspark-app/plugins/releases/download/v1.2.3/example-1.2.3.nspp" {
 		t.Fatalf("request path = %q", gotPath)
 	}
 	if path != filepath.Join(dir, "example-1.2.3.nspp") {
@@ -292,6 +293,11 @@ func TestDownloadRejectsInvalidInput(t *testing.T) {
 	client := &Client{ReleaseBaseURL: "https://example.invalid"}
 
 	bad := testEntry()
+	bad.Repository = "community/plugins"
+	if _, err := client.Download(t.Context(), bad, dir); !errors.Is(err, ErrInvalidCatalog) {
+		t.Fatalf("下载接受了错误的官方发布仓库: %v", err)
+	}
+	bad = testEntry()
 	bad.Release.Asset = "../escape.nspp"
 	if _, err := client.Download(t.Context(), bad, dir); !errors.Is(err, ErrInvalidCatalog) {
 		t.Fatalf("Download() error = %v, want ErrInvalidCatalog", err)

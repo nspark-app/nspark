@@ -89,6 +89,31 @@ func TestThirdPartyCacheRestoresEntrySource(t *testing.T) {
 	}
 }
 
+func TestOfficialCacheRequiresOfficialReleaseRepository(t *testing.T) {
+	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json"), ExpectedSource: SourceOfficial}
+	snapshot := testSnapshot(t)
+	snapshot.Plugins[0].Repository = "NSpark-App/Plugins"
+	if err := cache.Save(snapshot); err != nil {
+		t.Fatal(err)
+	}
+	snapshot.Plugins[0].Repository = "community/plugins"
+	if err := cache.Save(snapshot); !errors.Is(err, ErrInvalidCache) || !errors.Is(err, ErrInvalidCatalog) {
+		t.Fatalf("Save() accepted an unofficial release repository: %v", err)
+	}
+	data, err := os.ReadFile(cache.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 模拟旧版已写入的缓存；读取时也要用当前的官方仓库规则复核。
+	old := bytes.Replace(data, []byte("NSpark-App/Plugins"), []byte("community/plugins"), 1)
+	if err := os.WriteFile(cache.Path, old, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := cache.Load(); !errors.Is(err, ErrInvalidCache) || !errors.Is(err, ErrInvalidCatalog) {
+		t.Fatalf("Load() accepted an unofficial release repository: %v", err)
+	}
+}
+
 func TestCacheMissing(t *testing.T) {
 	cache := Cache{Path: filepath.Join(t.TempDir(), "catalog.json")}
 	if _, err := cache.Load(); !errors.Is(err, os.ErrNotExist) {

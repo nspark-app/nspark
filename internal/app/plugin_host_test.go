@@ -203,6 +203,56 @@ func (h *hostInstallHarness) deliver(paths ...string) {
 	h.app.Settle()
 }
 
+func TestPluginUninstallCleanupRetainsFailuresForRetry(t *testing.T) {
+	cleanup := newPluginUninstallCleanup()
+	cleanup.schedule("dev.example.cleanup", true)
+
+	dataAttempts, grantAttempts := 0, 0
+	attempted, failed := cleanup.retry(installflow.State{}, func(string) error {
+		dataAttempts++
+		return errors.New("temporary storage failure")
+	}, func(string) error {
+		grantAttempts++
+		return nil
+	})
+	if !attempted || !failed || dataAttempts != 1 || grantAttempts != 1 {
+		t.Fatalf("first cleanup attempt = attempted %v, failed %v, data %d, grants %d",
+			attempted, failed, dataAttempts, grantAttempts)
+	}
+
+	attempted, failed = cleanup.retry(installflow.State{}, func(string) error {
+		dataAttempts++
+		return nil
+	}, func(string) error {
+		grantAttempts++
+		return nil
+	})
+	if !attempted || failed || dataAttempts != 2 || grantAttempts != 1 {
+		t.Fatalf("retry cleanup = attempted %v, failed %v, data %d, grants %d",
+			attempted, failed, dataAttempts, grantAttempts)
+	}
+	if attempted, failed = cleanup.retry(installflow.State{}, nil, nil); attempted || failed {
+		t.Fatalf("successful cleanup left pending work: attempted %v, failed %v", attempted, failed)
+	}
+}
+
+func TestPluginUninstallCleanupWaitsForRecordRemoval(t *testing.T) {
+	cleanup := newPluginUninstallCleanup()
+	cleanup.schedule("dev.example.cleanup", true)
+	state := installflow.State{Records: []catalog.Record{{Manifest: manifest.Manifest{ID: "dev.example.cleanup"}}}}
+
+	attempted, failed := cleanup.retry(state, func(string) error {
+		t.Fatal("data cleanup ran while record remained installed")
+		return nil
+	}, func(string) error {
+		t.Fatal("grant cleanup ran while record remained installed")
+		return nil
+	})
+	if attempted || failed {
+		t.Fatalf("cleanup with installed record = attempted %v, failed %v", attempted, failed)
+	}
+}
+
 func (h *hostInstallHarness) store(t *testing.T) *install.Store {
 	t.Helper()
 	select {

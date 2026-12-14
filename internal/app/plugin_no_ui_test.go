@@ -271,6 +271,8 @@ func TestNoUIEntryCloseCancelsTasksAndLimitsConcurrency(t *testing.T) {
 		t.Fatalf("Start() over task limit error = %v", results[maxConcurrentNoUIEntries])
 	}
 
+	// 等图线程取得全部会话的所有权，再断言关闭宿主会立即请求关闭这些会话。
+	h.waitMountCount(t, maxConcurrentNoUIEntries)
 	h.app.Post(h.host.Close)
 	h.app.Settle()
 	h.waitTaskCount(t, 0)
@@ -281,6 +283,43 @@ func TestNoUIEntryCloseCancelsTasksAndLimitsConcurrency(t *testing.T) {
 		default:
 			t.Fatal("closing no-UI host did not close a session")
 		}
+	}
+}
+
+func TestNoUIEntryCloseDuringOpen(t *testing.T) {
+	opening := make(chan context.Context, 1)
+	resume := make(chan struct{})
+	release := sync.OnceFunc(func() { close(resume) })
+	defer release()
+	session := newFakeNoUIEntrySession()
+	h := startNoUIEntryHarness(t, func(ctx context.Context, _ catalog.Record, _ pluginEntryPayload, _ pluginPermissionSnapshot) (pluginSession, error) {
+		opening <- ctx
+		<-resume
+		return session, nil
+	})
+	if err := h.start(t); err != nil {
+		t.Fatal(err)
+	}
+	var ctx context.Context
+	select {
+	case ctx = <-opening:
+	case <-time.After(2 * time.Second):
+		t.Fatal("后台任务未开始打开会话")
+	}
+	h.app.Post(h.host.Close)
+	h.app.Settle()
+	if !errors.Is(ctx.Err(), context.Canceled) || h.taskCount(t) != 0 {
+		t.Fatal("关闭宿主未取消并移除打开中的任务")
+	}
+	// opener 在取消后才交回会话，宿主必须回收，且不能再挂载窗口。
+	release()
+	select {
+	case <-session.Done():
+	case <-time.After(2 * time.Second):
+		t.Fatal("取消后返回的会话未关闭")
+	}
+	if h.mountCount(t) != 0 {
+		t.Fatal("取消后仍然挂载了会话")
 	}
 }
 

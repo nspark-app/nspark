@@ -73,7 +73,11 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			}
 		})
 	})
+	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
+	market.prepareSource = installer.PrepareExpectedFromSource
+	// NSGo 逆序执行清理。先停止下载，再关闭安装器，最后由市场会话删除源包。
 	cx.Cleanup(func() {
+		market.stop()
 		err := installer.Close()
 		if err != nil {
 			// 退出时只追加一次有界次数的同步清理重试，不重启 worker 或接受新包。
@@ -96,8 +100,6 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		}
 		notice.Set("")
 	}
-	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
-	market.prepareSource = installer.PrepareExpectedFromSource
 	settings := settingsview.Options{
 		Section: section,
 		Market:  market.options(),

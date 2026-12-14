@@ -45,6 +45,7 @@ type marketSession struct {
 
 	refreshing atomic.Bool
 	installing atomic.Bool
+	workers    sync.WaitGroup
 
 	tempMu sync.Mutex
 	temps  []string
@@ -151,7 +152,7 @@ func (session *marketSession) startupRefresh(enabled func() bool) {
 
 // refresh 在后台拉取目录；已有刷新或下载进行时忽略重复请求。
 func (session *marketSession) refresh() {
-	if session == nil || !session.refreshing.CompareAndSwap(false, true) {
+	if session == nil || session.ctx.Err() != nil || !session.refreshing.CompareAndSwap(false, true) {
 		return
 	}
 	if session.installing.Load() {
@@ -165,7 +166,7 @@ func (session *marketSession) refresh() {
 		state.Error = ""
 		state.ThirdPartyError = ""
 	})
-	go func() {
+	session.workers.Go(func() {
 		var (
 			official     market.Snapshot
 			refreshErr   error
@@ -176,6 +177,10 @@ func (session *marketSession) refresh() {
 		requests.Go(func() { official, refreshErr = session.client.Refresh(session.ctx) })
 		requests.Go(func() { thirdParty, discoveryErr = session.client.DiscoverThirdParty(session.ctx) })
 		requests.Wait()
+		if session.ctx.Err() != nil {
+			session.refreshing.Store(false)
+			return
+		}
 
 		snapshot := official
 		thirdPartyFetchedAt := ""
@@ -192,7 +197,7 @@ func (session *marketSession) refresh() {
 		}
 		session.cx.Post(func() {
 			session.refreshing.Store(false)
-			if session.cx.Disposed() {
+			if session.ctx.Err() != nil || session.cx.Disposed() {
 				return
 			}
 			next := marketSnapshotState(snapshot, refreshErr)
@@ -205,28 +210,29 @@ func (session *marketSession) refresh() {
 			next.Installing = session.state.Get().Installing
 			session.state.Set(&next)
 		})
-	}()
+	})
 }
 
 // install 下载用户选择的条目并交给现有安装器预览；失败使用固定中文提示。
 func (session *marketSession) install(entry market.Entry) {
-	if session == nil || (session.prepare == nil && session.prepareSource == nil) || !session.installing.CompareAndSwap(false, true) {
+	if session == nil || session.ctx.Err() != nil || (session.prepare == nil && session.prepareSource == nil) || !session.installing.CompareAndSwap(false, true) {
 		return
 	}
 	session.updateState(func(state *settingsview.MarketState) {
 		state.Installing = entry.ID
 		state.Error = ""
 	})
-	go func() {
+	session.workers.Go(func() {
 		dir, err := os.MkdirTemp("", "nspark-market-")
 		var downloadErr, prepareErr error
 		if err != nil {
 			downloadErr = err
 		} else {
-			session.trackTemp(dir)
 			path, err := session.client.Download(session.ctx, entry, dir)
 			if err != nil {
 				downloadErr = err
+			} else if session.ctx.Err() != nil {
+				downloadErr = session.ctx.Err()
 			} else {
 				// 目录条目的 ID/版本必须与包内清单一致，安装器在预览发布前核对。
 				if session.prepareSource != nil {
@@ -235,10 +241,20 @@ func (session *marketSession) install(entry market.Entry) {
 					prepareErr = session.prepare(path, entry.ID, entry.Version)
 				}
 			}
+			// 安装器受理后还要异步读取包，未受理的目录可立即清理。
+			if downloadErr == nil && prepareErr == nil {
+				session.trackTemp(dir)
+			} else if err := os.RemoveAll(dir); err != nil {
+				session.trackTemp(dir)
+			}
+		}
+		if session.ctx.Err() != nil {
+			session.installing.Store(false)
+			return
 		}
 		session.cx.Post(func() {
 			session.installing.Store(false)
-			if session.cx.Disposed() {
+			if session.ctx.Err() != nil || session.cx.Disposed() {
 				return
 			}
 			session.updateState(func(state *settingsview.MarketState) {
@@ -252,7 +268,7 @@ func (session *marketSession) install(entry market.Entry) {
 				session.notice.Set(installflow.ErrorMessage(prepareErr))
 			}
 		})
-	}()
+	})
 }
 
 // marketEntrySource 把客户端已确认的市场来源转换为安装记录来源。
@@ -408,12 +424,18 @@ func (session *marketSession) trackTemp(dir string) {
 	session.tempMu.Unlock()
 }
 
-// close 取消网络请求并清理本次下载目录；缓存文件保留给下次启动。
+// stop 与刷新、安装入口均由图线程调用。后台任务只投递结果，不等待图线程回调。
+func (session *marketSession) stop() {
+	session.cancel()
+	session.workers.Wait()
+}
+
+// close 在安装器释放源文件后清理本次下载目录，缓存文件保留给下次启动。
 func (session *marketSession) close() {
 	if session == nil {
 		return
 	}
-	session.cancel()
+	session.stop()
 	session.iconMu.Lock()
 	clear(session.icons)
 	session.icons = nil

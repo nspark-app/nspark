@@ -190,6 +190,99 @@ func TestMarketSessionReportsDownloadFailure(t *testing.T) {
 	}
 }
 
+func TestMarketSessionDownloadDirectoryLifetime(test *testing.T) {
+	for _, scenario := range []string{"accepted", "rejected"} {
+		test.Run(scenario, func(test *testing.T) {
+			paths := make(chan string, 1)
+			app, session, _ := startMarketSessionTest(test, []byte(marketTestCatalog), []byte("fixture"),
+				func(path, _, _ string) error {
+					paths <- path
+					if scenario == "rejected" {
+						return errors.New("preview rejected")
+					}
+					return nil
+				})
+			app.Post(session.refresh)
+			app.WaitUntil(3*time.Second, func() bool { return marketSessionState(test, app, session).entries == 1 })
+			app.Post(func() { session.install(session.options().State().Entries[0]) })
+			app.WaitUntil(3*time.Second, func() bool {
+				return len(paths) != 0 && marketSessionState(test, app, session).installing == ""
+			})
+			path := <-paths
+			app.Post(session.stop)
+			app.Settle()
+			if scenario == "accepted" {
+				data, err := os.ReadFile(path)
+				if err != nil || string(data) != "fixture" {
+					test.Fatalf("安装器释放前已清理源包: %v", err)
+				}
+			} else if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+				test.Fatalf("安装器拒绝后仍保留下载目录: %v", err)
+			}
+			app.Post(session.close)
+			app.Settle()
+			if _, err := os.Stat(filepath.Dir(path)); !errors.Is(err, os.ErrNotExist) {
+				test.Fatalf("会话关闭后仍保留下载目录: %v", err)
+			}
+		})
+	}
+}
+
+type pendingMarketRequests struct {
+	started chan struct{}
+	ended   atomic.Int32
+}
+
+func (requests *pendingMarketRequests) Do(request *http.Request) (*http.Response, error) {
+	requests.started <- struct{}{}
+	<-request.Context().Done()
+	requests.ended.Add(1)
+	return nil, request.Context().Err()
+}
+
+func TestMarketSessionCloseDrainsRequests(test *testing.T) {
+	for _, scenario := range []string{"refresh", "download"} {
+		test.Run(scenario, func(test *testing.T) {
+			var prepared atomic.Bool
+			app, session, _ := startMarketSessionTest(test, nil, nil, func(_, _, _ string) error {
+				prepared.Store(true)
+				return nil
+			})
+			catalog, err := market.ParseCatalog([]byte(marketTestCatalog))
+			if err != nil {
+				test.Fatal(err)
+			}
+			requests := &pendingMarketRequests{started: make(chan struct{}, 4)}
+			want := 2
+			if scenario == "download" {
+				want = 1
+			}
+			app.Post(func() {
+				session.client.HTTPClient = requests
+				if scenario == "download" {
+					session.install(catalog.Plugins[0])
+				} else {
+					session.refresh()
+				}
+			})
+			app.WaitUntil(3*time.Second, func() bool { return len(requests.started) == want })
+			var drained int32
+			app.Post(func() {
+				session.close()
+				drained = requests.ended.Load()
+				session.refresh()
+				session.install(catalog.Plugins[0])
+				session.close()
+			})
+			app.Settle()
+			if int(drained) != want || len(requests.started) != want || prepared.Load() ||
+				session.refreshing.Load() || session.installing.Load() || len(session.temps) != 0 {
+				test.Fatalf("退出后任务未清理或再次启动，完成 %d，启动 %d", drained, len(requests.started))
+			}
+		})
+	}
+}
+
 func TestMarketEntrySourcePreservesOrigin(t *testing.T) {
 	for _, test := range []struct {
 		name   string

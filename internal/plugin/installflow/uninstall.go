@@ -142,9 +142,9 @@ func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record
 	if err == nil && result.Committed {
 		// 临时数据与持久化数据分开：卸载始终清理临时目录，持久化数据仅在显式
 		// 选择时删除，且两者都在卸载提交后执行，避免“数据丢了、插件还在”。
-		tempErr = p.store.RemovePluginTemp(ctx, expected.Manifest.ID)
+		tempErr = p.removePluginTemp(ctx, expected.Manifest.ID)
 		if deleteData {
-			dataErr = p.store.RemovePluginData(ctx, expected.Manifest.ID)
+			dataErr = p.removePluginData(ctx, expected.Manifest.ID)
 		}
 	}
 	p.finishUninstalled(expected, result, err, deleteData, dataErr, tempErr)
@@ -172,6 +172,13 @@ func (p *Installer) finishUninstalled(
 			p.state.Message = MessageUninstalledDataCleared
 		}
 		p.state.Error = false
+		pending := uninstallCleanupPending{data: deleteData && dataErr != nil, temp: tempErr != nil}
+		if pending.data || pending.temp {
+			if p.uninstallCleanup == nil {
+				p.uninstallCleanup = make(map[string]uninstallCleanupPending)
+			}
+			p.uninstallCleanup[expected.Manifest.ID] = pending
+		}
 	}
 	if err != nil {
 		message, isError, blocked := uninstallFailureState(err)
@@ -200,4 +207,18 @@ func (p *Installer) finishUninstalled(
 	if publish != nil {
 		publish(snapshot)
 	}
+}
+
+func (p *Installer) removePluginData(ctx context.Context, id string) error {
+	if p.removePluginDataForTest != nil {
+		return p.removePluginDataForTest(ctx, id)
+	}
+	return p.store.RemovePluginData(ctx, id)
+}
+
+func (p *Installer) removePluginTemp(ctx context.Context, id string) error {
+	if p.removePluginTempForTest != nil {
+		return p.removePluginTempForTest(ctx, id)
+	}
+	return p.store.RemovePluginTemp(ctx, id)
 }

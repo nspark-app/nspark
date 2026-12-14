@@ -47,6 +47,11 @@ type pluginWorkerCommand struct {
 	source          catalog.Source
 }
 
+type uninstallCleanupPending struct {
+	data bool
+	temp bool
+}
+
 // pluginWorkerCancel 只标识要清理的操作代次，不传递 Session 或其它资源 owner。
 // 旧请求晚于新导入到达时，不得作用于新代次的会话。
 type pluginWorkerCancel struct {
@@ -140,6 +145,8 @@ type Installer struct {
 	// session 是唯一预览或清理失败后仍需重试 Close 的 owner；epoch 固定为准备时的代次。
 	session      *install.Session
 	sessionEpoch uint64
+	// uninstallCleanup 保留已提交卸载后的数据清理失败，供后续 Refresh 重试。
+	uninstallCleanup map[string]uninstallCleanupPending
 	// pending 表示已预留的命令尚未完成，保证最多一个待处理动作。
 	pending bool
 	// snapshotLeases 阻止同步预览期间改变安装清单；取消预览仍不受影响。
@@ -159,9 +166,12 @@ type Installer struct {
 	operationTimeout time.Duration
 	previewIdle      time.Duration
 
-	// 测试注入的清理步骤；nil 时使用真实 Close。只在单次测试中替换。
+	// 测试注入的资源关闭步骤；nil 时使用真实 Close。只在单次测试中替换。
 	sessionCloser func(*install.Session) error
 	storeCloser   func(*install.Store) error
+	// 测试注入卸载后清理故障；nil 时使用真实 Store 方法。
+	removePluginDataForTest func(context.Context, string) error
+	removePluginTempForTest func(context.Context, string) error
 	// operationHookForTest 在通过取消版本检查后、登记 active cancel 前调用，
 	// 用于稳定复现 Cancel 与操作登记之间的时序；生产环境保持 nil。
 	operationHookForTest func()
@@ -815,18 +825,72 @@ func (p *Installer) handleRefresh(ctx context.Context) {
 
 		return
 	}
+	dataCleanupFailed, tempCleanupFailed := p.retryUninstallCleanup(ctx)
 
 	records := p.storeSnapshot()
 	p.mu.Lock()
 	p.state.Records = records
-	if !hasSession {
-		p.state.Phase = Idle
+	switch {
+	case dataCleanupFailed:
+		p.state.Message = MessageUninstallDataFailed
+		p.state.Error = true
+	case tempCleanupFailed:
+		p.state.Message = MessageUninstallTempFailed
+		p.state.Error = true
+	case p.state.Message == MessageUninstallDataFailed || p.state.Message == MessageUninstallTempFailed:
 		p.state.Message = ""
 		p.state.Error = false
+	}
+	if !hasSession {
+		p.state.Phase = Idle
+		if !dataCleanupFailed && !tempCleanupFailed {
+			p.state.Message = ""
+			p.state.Error = false
+		}
 	}
 	p.pending = false
 	p.mu.Unlock()
 	p.publishState()
+}
+
+// retryUninstallCleanup 只清理已不在 Catalog 中的插件，并逐项保留失败标记。
+// 如果同 ID 已重新安装，旧卸载的清理意图失效，不能删除新安装的数据或临时目录。
+func (p *Installer) retryUninstallCleanup(ctx context.Context) (dataFailed, tempFailed bool) {
+	p.mu.Lock()
+	pending := make(map[string]uninstallCleanupPending, len(p.uninstallCleanup))
+	for id, cleanup := range p.uninstallCleanup {
+		pending[id] = cleanup
+	}
+	p.mu.Unlock()
+
+	for id, cleanup := range pending {
+		if _, installed := p.store.Lookup(id); installed {
+			p.mu.Lock()
+			delete(p.uninstallCleanup, id)
+			p.mu.Unlock()
+			continue
+		}
+		if cleanup.temp && p.removePluginTemp(ctx, id) != nil {
+			tempFailed = true
+		} else {
+			cleanup.temp = false
+		}
+		if cleanup.data && p.removePluginData(ctx, id) != nil {
+			dataFailed = true
+		} else {
+			cleanup.data = false
+		}
+
+		p.mu.Lock()
+		if cleanup.data || cleanup.temp {
+			p.uninstallCleanup[id] = cleanup
+		} else {
+			delete(p.uninstallCleanup, id)
+		}
+		p.mu.Unlock()
+	}
+
+	return dataFailed, tempFailed
 }
 
 // handlePrepare 打开安装根、准备会话并发布预览；准备失败时不发布半成品。

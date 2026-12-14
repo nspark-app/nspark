@@ -111,6 +111,177 @@ func TestPluginWorkerUninstallWithDataRemovesData(t *testing.T) {
 	}
 }
 
+// TestPluginWorkerUninstallDataCleanupFailureRetriesOnRefresh 验证卸载已提交后
+// 删除持久数据失败会保留待处理项，并由下次刷新通过同一 worker 重试。
+func TestPluginWorkerUninstallDataCleanupFailureRetriesOnRefresh(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "pending", "keep until retry"); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	installer.removePluginDataForTest = func(ctx context.Context, id string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("temporary data deletion failure")
+		}
+		return installer.store.RemovePluginData(ctx, id)
+	}
+	revision := installer.Snapshot().Revision
+	if err := installer.UninstallWithData(record, true, nil); err != nil {
+		t.Fatalf("UninstallWithData() error = %v", err)
+	}
+	state := waitForState(t, installer, "持久数据清理失败", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle && state.Message == MessageUninstallDataFailed
+	})
+	if len(state.Records) != 0 || !state.Error || state.RecoveryRequired {
+		t.Fatalf("卸载后的清理失败状态不符：%+v", state)
+	}
+	if value, found, err := pluginData.GetItem(t.Context(), "pending"); err != nil || !found || value != "keep until retry" {
+		t.Fatalf("清理失败后插件数据未保留：(%q, %v, %v)", value, found, err)
+	}
+
+	revision = state.Revision
+	if err := installer.Refresh(); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	state = waitForState(t, installer, "刷新重试持久数据清理", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle && state.Message == ""
+	})
+	if state.Error || state.RecoveryRequired || attempts != 2 {
+		t.Fatalf("刷新后的清理结果不符：state=%+v attempts=%d", state, attempts)
+	}
+	dataPath := filepath.Join(dataDir, storeDirname, "plugin-data", record.Manifest.ID)
+	if _, err := os.Lstat(dataPath); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("刷新后插件数据目录仍存在或检查失败：%v", err)
+	}
+}
+
+// TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData 验证待处理删除只针对
+// 已卸载记录；同 ID 重新安装后刷新不能清理新实例共用的数据空间。
+func TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData(t *testing.T) {
+	t.Parallel()
+	installer, _, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "state", "before uninstall"); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	installer.removePluginDataForTest = func(ctx context.Context, id string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("temporary data deletion failure")
+		}
+		return installer.store.RemovePluginData(ctx, id)
+	}
+	if err := installer.UninstallWithData(record, true, nil); err != nil {
+		t.Fatalf("UninstallWithData() error = %v", err)
+	}
+	waitForState(t, installer, "卸载清理待处理", func(state State) bool {
+		return state.Phase == Idle && state.Message == MessageUninstallDataFailed
+	})
+
+	filename := testPackage(t, t.TempDir(), "reinstalled.nspp", "1.0.1", true)
+	if err := installer.Prepare(filename); err != nil {
+		t.Fatalf("Prepare() after uninstall = %v", err)
+	}
+	waitForState(t, installer, "重新安装预览", func(state State) bool {
+		return state.Phase == Previewing && state.Preview != nil
+	})
+	if err := installer.Confirm(); err != nil {
+		t.Fatalf("Confirm() after uninstall = %v", err)
+	}
+	waitForState(t, installer, "重新安装完成", func(state State) bool {
+		return state.Phase == Complete && len(state.Records) == 1
+	})
+	if err := pluginData.SetItem(t.Context(), "state", "after reinstall"); err != nil {
+		t.Fatalf("SetItem() after reinstall = %v", err)
+	}
+
+	revision := installer.Snapshot().Revision
+	if err := installer.Refresh(); err != nil {
+		t.Fatalf("Refresh() after reinstall = %v", err)
+	}
+	state := waitForState(t, installer, "重新安装后刷新", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle
+	})
+	if state.Error || attempts != 1 {
+		t.Fatalf("重新安装后错误重试旧清理：state=%+v attempts=%d", state, attempts)
+	}
+	if value, found, err := pluginData.GetItem(t.Context(), "state"); err != nil || !found || value != "after reinstall" {
+		t.Fatalf("刷新误删了重新安装后的数据：(%q, %v, %v)", value, found, err)
+	}
+}
+
+// TestPluginWorkerUninstallTempCleanupFailureRetriesOnRefresh 验证临时目录清理失败
+// 会保留独立待处理项，重试不会删除按产品规则默认保留的持久数据。
+func TestPluginWorkerUninstallTempCleanupFailureRetriesOnRefresh(t *testing.T) {
+	t.Parallel()
+	installer, dataDir, record := newEnabledInstaller(t)
+	pluginData, err := installer.PluginStorage(record.Manifest.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := pluginData.SetItem(t.Context(), "retained", "value"); err != nil {
+		t.Fatal(err)
+	}
+	tempDirectory, err := pluginData.TemporaryDirectory(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(tempDirectory, "scratch.tmp"), []byte("temporary"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	attempts := 0
+	installer.removePluginTempForTest = func(ctx context.Context, id string) error {
+		attempts++
+		if attempts == 1 {
+			return errors.New("temporary directory deletion failure")
+		}
+		return installer.store.RemovePluginTemp(ctx, id)
+	}
+	revision := installer.Snapshot().Revision
+	if err := installer.Uninstall(record, nil); err != nil {
+		t.Fatalf("Uninstall() error = %v", err)
+	}
+	state := waitForState(t, installer, "临时目录清理失败", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle && state.Message == MessageUninstallTempFailed
+	})
+	if len(state.Records) != 0 || !state.Error || state.RecoveryRequired {
+		t.Fatalf("卸载后的临时清理失败状态不符：%+v", state)
+	}
+	if _, err := os.Stat(filepath.Join(tempDirectory, "scratch.tmp")); err != nil {
+		t.Fatalf("首次清理失败时临时数据应保留：%v", err)
+	}
+
+	revision = state.Revision
+	if err := installer.Refresh(); err != nil {
+		t.Fatalf("Refresh() error = %v", err)
+	}
+	state = waitForState(t, installer, "刷新重试临时目录清理", func(state State) bool {
+		return state.Revision > revision && state.Phase == Idle && state.Message == ""
+	})
+	if state.Error || state.RecoveryRequired || attempts != 2 {
+		t.Fatalf("刷新后的临时清理结果不符：state=%+v attempts=%d", state, attempts)
+	}
+	if _, err := os.Lstat(filepath.Join(dataDir, storeDirname, "plugin-temp", record.Manifest.ID)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("刷新后临时目录仍存在或检查失败：%v", err)
+	}
+	if value, found, err := pluginData.GetItem(t.Context(), "retained"); err != nil || !found || value != "value" {
+		t.Fatalf("卸载重试误删持久化数据：(%q, %v, %v)", value, found, err)
+	}
+}
+
 // TestPluginWorkerUninstallWithDataKeepsDataWhenUninstallFails 验证卸载冲突时
 // 即使请求了删除数据也不能触碰数据目录。
 func TestPluginWorkerUninstallWithDataKeepsDataWhenUninstallFails(t *testing.T) {

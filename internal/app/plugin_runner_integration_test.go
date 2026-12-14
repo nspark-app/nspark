@@ -79,9 +79,8 @@ func TestPluginRunnerRunsInstalledUIBundle(t *testing.T) {
 }
 
 // TestPluginRunnerUIStateSurvivesNativeHideRestore 在真实 Windows 面板上验证：
-// 关闭请求隐藏、快捷键 Toggle 恢复及另一原生窗口取得前台后的失焦隐藏，
-// 在恢复期内都保留同一插件会话与页面状态，期满后重新打开为新会话。
-// 该用例覆盖真实 TSX 视图与同应用前台切换，不验证外部应用切换、墙钟时长或 DPI/多屏。
+// 关闭请求隐藏和快捷键 Toggle 恢复在恢复期内保留同一插件会话与页面状态，
+// 期满后重新打开为新会话。不要求抢占系统前台，也不验证墙钟时长或 DPI/多屏。
 func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 	if nsgotest.Target() != "windows" {
 		t.Skip("需要 Windows 原生窗口的隐藏与恢复")
@@ -119,15 +118,6 @@ func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 		t.Fatalf("快捷键恢复后插件页面状态 = %q，期望保留 1", got)
 	}
 
-	// 真实系统前台切换：同应用另一原生窗口取得焦点，主面板失焦隐藏；
-	// 恢复后仍是同一插件会话。只操作测试自建窗口，不强制激活其他应用。
-	blurNativeLauncher(t, h.app, h.surface, h.scope)
-	h.app.Post(h.panel.Focus)
-	h.surface.WaitUntil(time.Second, func() bool { return h.surface.WindowState().Visible })
-	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
-		t.Fatalf("真实失焦恢复后插件页面状态 = %q，期望保留 1", got)
-	}
-
 	// 恢复期届满后关闭真实会话；重新打开必须得到新会话，而不是旧页面状态。
 	if h.surface.Close() {
 		t.Fatal("恢复期届满前的关闭请求不应销毁主面板")
@@ -149,6 +139,33 @@ func TestPluginRunnerUIStateSurvivesNativeHideRestore(t *testing.T) {
 	}
 	h.surface.Key("Escape")
 	h.surface.WaitFor("id:launcher-query", time.Second)
+}
+
+// TestPluginRunnerUIStateSurvivesNativeBlurRestore 仅在显式允许前台切换的桌面运行。
+// Windows 可拒绝后台进程取得前台；脚本输入和 Visible 都不能代替真实 Focused 断言。
+func TestPluginRunnerUIStateSurvivesNativeBlurRestore(t *testing.T) {
+	if nsgotest.Target() != "windows" || os.Getenv("NSPARK_TEST_FOREGROUND") != "1" {
+		t.Skip("需在允许测试窗口切换前台的 Windows 桌面设置 NSPARK_TEST_FOREGROUND=1")
+	}
+	h := startUIPluginHost(t)
+	h.surface.Press("id:plugin-ui-add")
+	h.app.WaitUntil(3*time.Second, func() bool {
+		return h.surface.Find("id:plugin-ui-value").Text == "1"
+	})
+
+	// 只切换测试自建窗口，不强制激活其他应用；恢复后仍须使用同一插件会话。
+	blurNativeLauncher(t, h.app, h.surface, h.scope)
+	h.app.Post(h.panel.Focus)
+	h.surface.WaitUntil(time.Second, func() bool {
+		state := h.surface.WindowState()
+		return state.Visible && state.Focused
+	})
+	if got := h.surface.Find("id:plugin-ui-value").Text; got != "1" {
+		t.Fatalf("真实失焦恢复后插件页面状态 = %q，期望保留 1", got)
+	}
+	if h.surface.Exists("id:plugin-runtime-loading") || h.surface.Exists("id:plugin-runtime-error") {
+		t.Fatal("失焦隐藏或恢复重建了插件会话")
+	}
 }
 
 // writeUIPluginInstallation 只在隔离测试根写入已启用记录与编译后的自制入口。

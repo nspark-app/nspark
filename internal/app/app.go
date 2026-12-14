@@ -240,6 +240,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) func([]string) 
 	brand := core.MustParseSVG(brandSVG)
 	host := &launcherHost{
 		app: a, cx: cx, index: staticIndex.Get, brand: brand, log: a.log,
+		lastPluginError: core.NewSignal(cx, ""),
 	}
 	telemetryManager, telemetrySettings := a.startTelemetry(ctx, cx)
 	host.telemetry = telemetryManager
@@ -291,6 +292,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) func([]string) 
 	})
 	cx.Cleanup(host.dynamicSearch.Close)
 	host.noUIEntries = newNoUIEntryHost(cx, a.log, host.openNoUISession, host.mountDynamicSession)
+	host.noUIEntries.onError = host.lastPluginError.Set
 	cx.Cleanup(host.noUIEntries.Close)
 	// 禁用、卸载或更新后立即释放对应隐藏会话，旧查询结果不再展示。
 	if settings.Plugins.State != nil {
@@ -342,12 +344,7 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) func([]string) 
 		StartedAt:    startedAt,
 		CheckUpdates: func() { updater.Check(cx) },
 		// 最近一次插件失败由各运行器写入宿主信号，诊断导出和关于页据此展示。
-		LastPluginError: func() string {
-			if host.lastPluginError == nil {
-				return ""
-			}
-			return host.lastPluginError.Get()
-		},
+		LastPluginError: host.lastPluginError.Get,
 	}
 	// 搜索入口按目标分组打开同一唯一设置实例，避免只落到默认页。
 	a.openSettingsSection = func(section string) {

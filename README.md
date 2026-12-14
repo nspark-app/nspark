@@ -219,7 +219,8 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 - 插件 bundle 可导入宿主实际注册的 NSGo 沙箱模块。正式运行时注册 `nsgo/ui` 的基础组件（Button、Input、Switch 等）；`tsx.SandboxModules` 中的其他模块名只有在宿主导入对应注册包后才可解析，未注册模块会在加载时结束当前会话，宿主只显示固定提示。正文在主面板内使用确定高度，可承载滚动或自适应布局。
 - Esc、返回按钮或菜单“结束运行”关闭会话并回到搜索。主面板失焦隐藏后默认保留会话 5 分钟，期间通过快捷键或托盘恢复同一正文；期满关闭并回到搜索。恢复期可在“设置 → 通用 → 基础”配置为立即关闭、1、5、15 或 30 分钟，修改只影响之后的隐藏；应用退出不恢复会话。
 - 普通会话只开放清单声明且已授予的能力：插件持久化、网络、受限 scheme 的系统链接、通用文件读写、宿主管理子窗口和清单登记的包内辅助程序；入口 Host 只提供对应入口数据，动态搜索只开放查询桥。子窗口和辅助程序由实例 owner 管理，插件会话关闭时回收；它们不是 OS 沙箱。运行限制不代表性能验收结果。
-- `entries[]` 可声明 `mode: "none"`。用户显式选择匹配结果后，宿主在不显示插件页面的隐藏窗口中运行一次性任务；任务最长 30 秒、最多并发 4 项，插件最后调用 `host.post("plugin.entry.complete")` 通知宿主回收。禁用、卸载、事务变化与应用退出会取消任务。该合同不提供 `backgroundRunning`、常驻服务或 OS 强隔离。
+- `entries[]` 可声明 `mode: "none"`。用户显式选择匹配结果后，宿主在不显示插件页面的隐藏窗口中运行一次性任务。任务最长 30 秒、最多并发 4 项，插件最后调用 `host.post("plugin.entry.complete")` 通知宿主回收。禁用、卸载、事务变化与应用退出会取消任务。该合同不提供 `backgroundRunning`、常驻服务或 OS 强隔离。
+- 关于页的最近插件错误会记录无界面任务失败 `NSP-PLUGIN-004` 或超时 `NSP-PLUGIN-005`。主动停止任务不会覆盖已有诊断。导出时需勾选最近插件错误，仅包含固定文案与错误码。
 - 内嵌页面隐藏后默认保留五分钟。宿主通过页面内的调度适配层暂停 `setTimeout`、`setInterval` 与 `requestAnimationFrame`，恢复时按剩余延迟继续，跳过隐藏期间的周期。需要继续调度的插件应在 `capabilities` 中声明 `backgroundRunning` 并取得授权。该权限不会延长恢复期，也不会阻止 Esc 或宿主退出。独立窗口与子窗口各自运行。此机制只降低页面调度，无法冻结整个 JS 引擎、在途 I/O 或外部进程。
 - 普通已安装会话可在清单声明并获 `plugin.resource` 授权后读取自身当前安装事务中的包内资源。调用 `plugin.resource.read` 时传入包内规范相对路径，响应为标准 Base64 和字节数；单次最多 16 MiB、每会话最多 4 项并发，关闭会话或子窗口会取消在途读取。该能力与 `filesystem.read` 分离，不访问用户指定文件；动态搜索和迁移会话不开放。资源桥不拦截 NSGo 的 `asset:`、媒体或 WebView。
 - 更新确认已接入受控数据迁移。应用关闭并等待目标插件会话后，在隐藏窗口中运行仅开放 `plugin.storage` 与完成通知的迁移入口。成功后由 `ConfirmWithDataMigration` 联合提交代码版本与数据代次，失败时回滚。`TestStoreCrashRecoveryWithForcedTermination` 在 Windows 临时目录中验证了发布 `current.json` 前后强制结束测试子进程的恢复路径。实机窗口与断电恢复仍待验证，跨资源原子性没有保证。

@@ -1,8 +1,11 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"errors"
+	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -39,6 +42,7 @@ type noUIEntryHarness struct {
 	record  catalog.Record
 	opened  chan *fakeNoUIEntrySession
 	mounted int
+	failure string
 }
 
 func startNoUIEntryHarness(t *testing.T, opener noUIEntryOpener) *noUIEntryHarness {
@@ -60,6 +64,7 @@ func startNoUIEntryHarness(t *testing.T, opener noUIEntryOpener) *noUIEntryHarne
 			h.mounted++
 			return nil, nil
 		})
+		h.host.onError = func(message string) { h.failure = message }
 		cx.Cleanup(h.host.Close)
 	}, testDesktopEnvironment())
 
@@ -167,6 +172,9 @@ func TestNoUIEntryCompletesAndReleasesSession(t *testing.T) {
 
 	session.complete()
 	h.waitTaskCount(t, 0)
+	if h.failure != "" {
+		t.Fatalf("正常完成被记为失败：%q", h.failure)
+	}
 	select {
 	case <-session.Done():
 	default:
@@ -189,11 +197,18 @@ func TestNoUIEntryTimeoutCancelsOpeningSession(t *testing.T) {
 	if got := h.mountCount(t); got != 0 {
 		t.Fatalf("timed out opening session was mounted %d times", got)
 	}
+	if !strings.Contains(h.failure, "NSP-PLUGIN-005") {
+		t.Fatalf("启动超时未记录固定错误码：%q", h.failure)
+	}
 }
 
 func TestNoUIEntryTimeoutCancelsRunningSession(t *testing.T) {
 	h := startNoUIEntryHarness(t, nil)
-	h.app.Post(func() { h.host.timeout = 10 * time.Millisecond })
+	var logs bytes.Buffer
+	h.app.Post(func() {
+		h.host.timeout = 100 * time.Millisecond
+		h.host.log = slog.New(slog.NewJSONHandler(&logs, nil))
+	})
 	h.app.Settle()
 	if err := h.start(t); err != nil {
 		t.Fatal(err)
@@ -205,6 +220,44 @@ func TestNoUIEntryTimeoutCancelsRunningSession(t *testing.T) {
 	case <-session.Done():
 	default:
 		t.Fatal("timed out no-UI session was not closed")
+	}
+	if !strings.Contains(logs.String(), `"reason":"timeout"`) || !strings.Contains(logs.String(), `"error_id":"NSP-PLUGIN-005"`) ||
+		!strings.Contains(h.failure, "NSP-PLUGIN-005") {
+		t.Fatalf("运行中的任务超时后缺少诊断：%q，日志为 %q", h.failure, logs.String())
+	}
+}
+
+func TestNoUIEntryDiagnosticsOmitPrivateErrors(test *testing.T) {
+	for _, phase := range []string{"open", "mount", "run"} {
+		test.Run(phase, func(test *testing.T) {
+			private := errors.New(`private-input C:\private\file.txt`)
+			var open noUIEntryOpener
+			if phase == "open" {
+				open = func(context.Context, catalog.Record, pluginEntryPayload, pluginPermissionSnapshot) (pluginSession, error) {
+					return nil, private
+				}
+			}
+			harness := startNoUIEntryHarness(test, open)
+			var logs bytes.Buffer
+			harness.app.Post(func() {
+				harness.host.log = slog.New(slog.NewJSONHandler(&logs, nil))
+				if phase == "mount" {
+					harness.host.mount = func(pluginSession) (*core.Window, error) { return nil, private }
+				}
+			})
+			if err := harness.start(test); err != nil {
+				test.Fatal(err)
+			}
+			if phase == "run" {
+				harness.waitMountCount(test, 1)
+				harness.session(test).crash(private)
+			}
+			harness.waitTaskCount(test, 0)
+			if harness.failure != "无界面插件任务执行失败。(NSP-PLUGIN-004)" || strings.Contains(logs.String(), "private") ||
+				!strings.Contains(logs.String(), `"error_id":"NSP-PLUGIN-004"`) {
+				test.Fatalf("任务错误未脱敏或缺少错误码：%q，日志为 %q", harness.failure, logs.String())
+			}
+		})
 	}
 }
 
@@ -244,6 +297,9 @@ func TestNoUIEntrySyncRecordsStopsDisabledOrUpdatedPlugin(t *testing.T) {
 			h.app.Post(func() { h.host.SyncRecords([]catalog.Record{record}) })
 			h.app.Settle()
 			h.waitTaskCount(t, 0)
+			if h.failure != "" {
+				t.Fatalf("插件状态变化取消任务被记为失败：%q", h.failure)
+			}
 			select {
 			case <-session.Done():
 			default:

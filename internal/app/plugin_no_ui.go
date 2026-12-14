@@ -16,6 +16,8 @@ import (
 const (
 	noUIEntryTimeout         = 30 * time.Second
 	maxConcurrentNoUIEntries = 4
+	noUIFailureID            = "NSP-PLUGIN-004"
+	noUITimeoutID            = "NSP-PLUGIN-005"
 )
 
 var (
@@ -47,6 +49,7 @@ type noUIEntryHost struct {
 	cx      *core.Scope
 	parent  context.Context
 	log     *slog.Logger
+	onError func(string)
 	open    noUIEntryOpener
 	mount   noUIEntryMounter
 	timeout time.Duration
@@ -103,7 +106,7 @@ func (h *noUIEntryHost) opened(task *noUIEntryTask, session pluginSession, err e
 		}
 		return
 	}
-	if err == nil && task.ctx.Err() != nil {
+	if task.ctx.Err() != nil {
 		err = task.ctx.Err()
 	}
 	if err == nil && session == nil {
@@ -133,16 +136,22 @@ func (h *noUIEntryHost) opened(task *noUIEntryTask, session pluginSession, err e
 		session.Close()
 	}
 	go func() {
+		var cause error
 		select {
 		case <-completion.EntryCompleted():
 			session.Close()
 		case <-session.Done():
+			cause = task.ctx.Err()
 		case <-task.ctx.Done():
+			// 主动关闭可能产生正常终态，先固定宿主观察到的超时原因。
+			cause = task.ctx.Err()
 			session.Close()
 		}
 		<-session.Done()
-		state := session.State()
-		h.cx.Post(func() { h.finish(task, session, state.Err) })
+		if cause == nil {
+			cause = session.State().Err
+		}
+		h.cx.Post(func() { h.finish(task, session, cause) })
 	}()
 }
 
@@ -173,13 +182,21 @@ func (h *noUIEntryHost) finish(task *noUIEntryTask, session pluginSession, err e
 	}
 	task.session = nil
 	task.cancel()
-	if err != nil && !task.stopped && h.log != nil {
-		reason := "failed"
-		if errors.Is(err, context.DeadlineExceeded) {
-			reason = "timeout"
-		}
+	if err == nil || task.stopped || h.closed || h.parent.Err() != nil || errors.Is(err, context.Canceled) {
+		return
+	}
+	reason, errorID := "failed", noUIFailureID
+	message := "无界面插件任务执行失败。"
+	if errors.Is(err, context.DeadlineExceeded) {
+		reason, errorID = "timeout", noUITimeoutID
+		message = "无界面插件任务超时，已结束。"
+	}
+	if h.onError != nil {
+		h.onError(message + "(" + errorID + ")")
+	}
+	if h.log != nil {
 		h.log.Warn("无界面插件入口未正常完成",
-			"plugin_id", task.record.Manifest.ID, "entry_code", task.payload.code, "reason", reason)
+			"plugin_id", task.record.Manifest.ID, "entry_code", task.payload.code, "reason", reason, "error_id", errorID)
 	}
 }
 

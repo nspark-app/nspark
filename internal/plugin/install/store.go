@@ -183,6 +183,19 @@ type Store struct {
 // 加载 Catalog。第二个写入 Store 会因文件锁冲突失败；进程终止后锁由 OS
 // 释放。非 Windows 平台返回 ErrUnsupportedPlatform。
 func OpenStore(ctx context.Context, root string) (*Store, error) {
+	store, err := openStoreHandles(ctx, root)
+	if err != nil {
+		return nil, err
+	}
+	if err := store.Recover(ctx); err != nil {
+		return nil, errors.Join(err, store.Close())
+	}
+
+	return store, nil
+}
+
+// 未完成恢复的句柄只供包内复核，不能交给安装器或运行时。
+func openStoreHandles(ctx context.Context, root string) (*Store, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -229,12 +242,6 @@ func OpenStore(ctx context.Context, root string) (*Store, error) {
 
 		return nil, err
 	}
-	if err := store.Recover(ctx); err != nil {
-		_ = store.closeHandles()
-
-		return nil, err
-	}
-
 	return store, nil
 }
 

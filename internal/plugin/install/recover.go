@@ -30,7 +30,7 @@ func (s *Store) recoverLocked(ctx context.Context) error {
 	if err := s.recoverUninstallStaging(ctx); err != nil {
 		return err
 	}
-	if err := s.loadCatalog(); err != nil {
+	if err := s.loadCatalog(ctx); err != nil {
 		return err
 	}
 
@@ -226,14 +226,18 @@ func (s *Store) recoverDataMigration(ctx context.Context, migration *dataMigrati
 }
 
 // loadCatalog 从 current.json 构建完整内存快照并校验版本树。
-func (s *Store) loadCatalog() error {
+func (s *Store) loadCatalog(ctx context.Context) error {
 	entries, err := readDirLimited(s.root, ".", maxMetadataEntries)
 	if err != nil {
 		return fmt.Errorf("%w: scan install root: %w", ErrRecovery, err)
 	}
 
 	records := make([]catalog.Record, 0, len(entries))
+	var missing *MissingResourceError
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		name := entry.Name()
 		if name == storeLockFilename || name == stagingDirname || name == uninstallCleanupDirname {
 			continue
@@ -266,7 +270,14 @@ func (s *Store) loadCatalog() error {
 		}
 
 		if err := s.verifyInstalledVersion(record); err != nil {
-			return fmt.Errorf("%w: plugin %q: %w", ErrRecovery, name, err)
+			if !s.missingInstalledResource(ctx, record, err) {
+				return fmt.Errorf("%w: plugin %q: %w", ErrRecovery, name, err)
+			}
+			// 继续核对其余记录，任何元数据冲突都优先于资源缺失提示。
+			if missing == nil || name < missing.record.Manifest.ID {
+				missing = &MissingResourceError{root: s.rootPath, record: record.Clone(), cause: err}
+			}
+			continue
 		}
 		records = append(records, record)
 		if len(records) > maxMetadataEntries {
@@ -274,6 +285,9 @@ func (s *Store) loadCatalog() error {
 		}
 	}
 
+	if missing != nil {
+		return missing
+	}
 	if err := s.catalog.Replace(records); err != nil {
 		return fmt.Errorf("%w: load catalog: %w", ErrRecovery, err)
 	}

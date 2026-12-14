@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -12,6 +13,85 @@ import (
 
 // storeTestTxAlt 是第二个合法事务 ID，全部由允许字符 B 组成。
 const storeTestTxAlt = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+
+func TestMissingResourceRecoveryUninstall(test *testing.T) {
+	for _, scenario := range []string{"entry", "icon", "repaired", "changed", "invalid icon", "unfinished transaction", "other corrupt record"} {
+		test.Run(scenario, func(test *testing.T) {
+			test.Parallel()
+			store, record, root := uninstallFixture(test)
+			if err := store.Close(); err != nil {
+				test.Fatal(err)
+			}
+			resource := record.Manifest.Entry
+			if scenario == "icon" || scenario == "invalid icon" {
+				resource = record.Manifest.Icon
+			}
+			filename := filepath.Join(versionDir(root, record), filepath.FromSlash(resource))
+			if err := os.Remove(filename); err != nil {
+				test.Fatal(err)
+			}
+			switch scenario {
+			case "other corrupt record":
+				other := filepath.Join(root, "zz.other")
+				if err := os.Mkdir(other, 0o700); err != nil {
+					test.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(other, currentFilename), []byte("{"), 0o600); err != nil {
+					test.Fatal(err)
+				}
+			case "invalid icon":
+				if err := os.Mkdir(filename, 0o700); err != nil {
+					test.Fatal(err)
+				}
+			case "unfinished transaction":
+				writeJournalFile(test, root, transactionJournal{
+					FormatVersion: journalFormatVersion, TransactionID: record.TransactionID,
+					Staging: stagingDirname + "/" + stagingPattern + "pending", Record: record,
+				})
+			}
+			opened, err := OpenStore(test.Context(), root)
+			if opened != nil || !errors.Is(err, ErrRecovery) {
+				test.Fatalf("资源异常时正常打开了安装根：%v", err)
+			}
+			issue, ok := errors.AsType[*MissingResourceError](err)
+			if scenario == "invalid icon" || scenario == "unfinished transaction" || scenario == "other corrupt record" {
+				if ok {
+					test.Fatal("资源类型错误或未完成事务不应提供卸载入口")
+				}
+				return
+			}
+			if !ok || !reflect.DeepEqual(issue.Record(), record) {
+				test.Fatalf("未提供缺失资源的完整记录：%v", err)
+			}
+			switch scenario {
+			case "repaired":
+				if err := os.WriteFile(filename, []byte("restored"), 0o600); err != nil {
+					test.Fatal(err)
+				}
+			case "changed":
+				record.Enabled = !record.Enabled
+				writeCurrentFile(test, root, record)
+			}
+			result, err := issue.Uninstall(test.Context(), scenario == "icon")
+			if scenario == "repaired" || scenario == "changed" {
+				if result.Committed || !errors.Is(err, ErrTransactionConflict) || !reflect.DeepEqual(readCurrentRecord(test, root, record.Manifest.ID), record) {
+					test.Fatalf("旧确认未被拒绝或改变了安装记录：%+v, %v", result, err)
+				}
+				return
+			}
+			if !result.Committed || err != nil {
+				test.Fatalf("卸载缺失资源的插件失败：%+v, %v", result, err)
+			}
+			reopened := openStore(test, root)
+			defer reopened.Close()
+			pending, err := reopened.PendingUninstallCleanups(test.Context())
+			if err != nil || len(reopened.Snapshot()) != 0 || len(pending) != 1 || !pending[0].GrantPending ||
+				pending[0].DataPending != (scenario == "icon") || pending[0].LegacyStoragePending != pending[0].DataPending {
+				test.Fatalf("卸载后清理意图异常：%+v, %v", pending, err)
+			}
+		})
+	}
+}
 
 func TestRecoverRollsBackFirstInstall(t *testing.T) {
 	t.Parallel()

@@ -68,7 +68,7 @@ func openMigrationStorage(t *testing.T, id string) *pluginstorage.Plugin {
 func TestNewMigrationCreatesStorageOnlyNoUISession(t *testing.T) {
 	t.Parallel()
 	reader := &candidateBundleReader{bundle: install.CandidateBundle{
-		Manifest: migrationManifest(t, []string{capability.Storage, capability.Network}),
+		Manifest: migrationManifest(t, []string{capability.Storage, capability.Network, capability.Resource}),
 		Source:   "migration source",
 	}}
 	plugin := openMigrationStorage(t, "dev.example.migration")
@@ -87,9 +87,12 @@ func TestNewMigrationCreatesStorageOnlyNoUISession(t *testing.T) {
 	if session.entry == nil || session.EntryCompleted() == nil || session.storage == nil {
 		t.Fatal("migration session lacks completion or storage bridge")
 	}
-	if session.filesystem != nil || session.windows != nil || session.processes != nil ||
+	if session.filesystem != nil || session.resources != nil || session.windows != nil || session.processes != nil ||
 		session.dynamicSearch != nil || !reflect.DeepEqual(session.capabilities, []string{capability.Storage}) {
 		t.Fatal("migration session exposed a non-storage capability")
+	}
+	if slices.Contains(session.sandbox().Capabilities.Host, ResourceReadMethod) {
+		t.Fatal("migration session exposed package resource access")
 	}
 	if slices.Contains(session.sandbox().Capabilities.Host, PluginStorageGetTempDirectoryMethod) {
 		t.Fatal("迁移会话暴露了正式插件临时目录")

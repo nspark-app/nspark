@@ -29,6 +29,7 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nspark", "dynamic-search.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "entry.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "filesystem.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "resource.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "storage.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "window.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "process.d.ts"),
@@ -103,6 +104,31 @@ func TestSyncWritesFilesystemDTO(t *testing.T) {
 	for _, want := range []string{
 		`"filesystem.read"`, `"filesystem.write"`, "version: 1", "maxBytes?: number",
 		"base64", "32 MiB", "逐路径 ACL", "bytes: number",
+	} {
+		if !strings.Contains(string(data), want) {
+			t.Errorf("declarations missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"export declare", "declare module", "host.call("} {
+		if strings.Contains(string(data), forbidden) {
+			t.Errorf("declarations promise runtime code: %q", forbidden)
+		}
+	}
+}
+
+func TestSyncWritesResourceDTO(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	if _, err := Sync(dir); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, ".nsgo", "types", "nspark", "resource.d.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`"plugin.resource.read"`, "version: 1", "maxBytes?: number", "16 MiB", "标准 Base64",
+		"已安装版本", "文件句柄",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("declarations missing %q", want)

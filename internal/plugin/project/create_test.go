@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"testing"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
@@ -75,7 +77,7 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	}
 	for _, want := range []string{
 		"nspark-dev pack", "当前边界", SupportedNSGoVersion, "category", "32 个 Unicode 字符",
-		"filesystem.read", "filesystem.write", "32 MiB", "逐路径 ACL",
+		"plugin.resource", "nspark/resource", "16 MiB", "filesystem.read", "filesystem.write", "32 MiB", "逐路径 ACL",
 		"titleSearch.configure", "process.launch", "辅助程序", "nspark/title-search",
 		"nspark-dev preview", "提供受限 Host", "host.available() 只表示当前作用域绑定了 Host",
 		`host.call("process.query"`, "stdout, exitCode", "nspark/process", "首次调用时分别确认",
@@ -156,6 +158,36 @@ func TestCreateWritesMinimalProject(t *testing.T) {
 	want := []string{".", ".github", ".github/workflows", ".github/workflows/release.yml", ".gitignore", "README.md", "manifest.json", "src", "src/main.tsx", "tsconfig.json"}
 	if strings.Join(names, "\n") != strings.Join(want, "\n") {
 		t.Fatalf("project files = %v, want %v", names, want)
+	}
+}
+
+func TestCreateResourceExampleIncludesReadOnlyResourceWorkflow(t *testing.T) {
+	options := testCreateOptions()
+	options.Example = "resource"
+	directory := filepath.Join(t.TempDir(), "resource")
+	plugin, err := Create(t.Context(), directory, options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(plugin.Capabilities, []string{capability.Resource}) {
+		t.Fatalf("resource example capabilities = %v", plugin.Capabilities)
+	}
+	resource, err := os.ReadFile(filepath.Join(directory, "assets", "example.txt"))
+	if err != nil || string(resource) != "NSpark 包内资源示例。\n" {
+		t.Fatalf("resource fixture = %q, %v", resource, err)
+	}
+	source, err := os.ReadFile(filepath.Join(directory, "src", "main.tsx"))
+	if err != nil || !strings.Contains(string(source), `host.call<ResourceReadResponse>("plugin.resource.read"`) {
+		t.Fatalf("resource example source = %q, %v", source, err)
+	}
+	readme, err := os.ReadFile(filepath.Join(directory, "README.md"))
+	if err != nil || !strings.Contains(string(readme), "pack -capability plugin.resource -resource assets/example.txt") ||
+		!strings.Contains(string(readme), "nspark/resource") {
+		t.Fatalf("resource example README missing pack or DTO guidance: %v", err)
+	}
+	workflow, err := os.ReadFile(filepath.Join(directory, ".github", "workflows", "release.yml"))
+	if err != nil || !strings.Contains(string(workflow), "pack -capability plugin.resource -resource assets/example.txt") {
+		t.Fatalf("resource example workflow missing explicit capability/resource: %v", err)
 	}
 }
 

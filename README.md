@@ -219,6 +219,7 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 - 普通会话只开放清单声明且已授予的能力：插件持久化、网络、受限 scheme 的系统链接、通用文件读写、宿主管理子窗口和清单登记的包内辅助程序；入口 Host 只提供对应入口数据，动态搜索只开放查询桥。子窗口和辅助程序由实例 owner 管理，插件会话关闭时回收；它们不是 OS 沙箱。运行限制不代表性能验收结果。
 - `entries[]` 可声明 `mode: "none"`。用户显式选择匹配结果后，宿主在不显示插件页面的隐藏窗口中运行一次性任务；任务最长 30 秒、最多并发 4 项，插件最后调用 `host.post("plugin.entry.complete")` 通知宿主回收。禁用、卸载、事务变化与应用退出会取消任务。该合同不提供 `backgroundRunning`、常驻服务或 OS 强隔离。
 - 内嵌页面隐藏后默认保留五分钟。宿主通过页面内的调度适配层暂停 `setTimeout`、`setInterval` 与 `requestAnimationFrame`，恢复时按剩余延迟继续，跳过隐藏期间的周期。需要继续调度的插件应在 `capabilities` 中声明 `backgroundRunning` 并取得授权。该权限不会延长恢复期，也不会阻止 Esc 或宿主退出。独立窗口与子窗口各自运行。此机制只降低页面调度，无法冻结整个 JS 引擎、在途 I/O 或外部进程。
+- 普通已安装会话可在清单声明并获 `plugin.resource` 授权后读取自身当前安装事务中的包内资源。调用 `plugin.resource.read` 时传入包内规范相对路径，响应为标准 Base64 和字节数；单次最多 16 MiB、每会话最多 4 项并发，关闭会话或子窗口会取消在途读取。该能力与 `filesystem.read` 分离，不访问用户指定文件；动态搜索和迁移会话不开放。资源桥不拦截 NSGo 的 `asset:`、媒体或 WebView。
 - 更新确认已接入受控数据迁移。应用关闭并等待目标插件会话后，在隐藏窗口中运行仅开放 `plugin.storage` 与完成通知的迁移入口。成功后由 `ConfirmWithDataMigration` 联合提交代码版本与数据代次，失败时回滚。`TestStoreCrashRecoveryWithForcedTermination` 在 Windows 临时目录中验证了发布 `current.json` 前后强制结束测试子进程的恢复路径。实机窗口与断电恢复仍待验证，跨资源原子性没有保证。
 - 正式入口在标准日志出口对 `console` 输出做 8 KiB 单行截断和每秒 256 KiB 窗口限速，超出部分丢弃并在每个窗口提示一次；其他 NSGo 日志原样输出。该限速只在 `cmd/nspark` 安装，不改动测试或其他入口的全局 logger。
 
@@ -250,7 +251,7 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 
 `nspark-dev create` 在不存在的新目录中创建最小原生 TSX 项目，包括 `manifest.json`、`src/main.tsx`、项目说明、发布工作流和项目自身的 `.gitignore`。默认插件版本为 `0.1.0`，不声明能力、不生成图标；已有目录即使为空也拒绝。
 
-可用 `-example` 选择 `minimal`（默认无权限）、`storage`（保存计数）、`file-read`（读取小文件并显示大小）、`file-write`（在指定测试目录写入带时间戳的文本文件，同名会替换）、`network`（请求 example.com）、`open-url`（浏览器打开 example.com）、`window`（创建并聚焦子窗口）或 `background`（在内嵌页面隐藏恢复期继续计时）。例如运行 `nspark-dev create -id dev.example.counter -name 计数器 -host-api 1 -nsgo 0.5.0 -example storage counter`。
+可用 `-example` 选择 `minimal`（默认无权限）、`storage`（保存计数）、`resource`（读取随包资源）、`file-read`（读取小文件并显示大小）、`file-write`（在指定测试目录写入带时间戳的文本文件，同名会替换）、`network`（请求 example.com）、`open-url`（浏览器打开 example.com）、`window`（创建并聚焦子窗口）或 `background`（在内嵌页面隐藏恢复期继续计时）。例如运行 `nspark-dev create -id dev.example.counter -name 计数器 -host-api 1 -nsgo 0.5.0 -example storage counter`。
 
 权限示例只声明一项能力，点击按钮才发起操作。生成的 README 和 Windows 发布工作流已为打包、校验、安装演练填写对应的 `-capability` 参数，市场说明也沿用项目的 ID、名称和权限。执行 `run` 可以检查界面，实际调用需要在宿主安装并授权。
 

@@ -422,6 +422,21 @@ func (p *Installer) ReadBundle(ctx context.Context, id, expectedTransactionID st
 	return store.ReadBundle(ctx, id, expectedTransactionID, policy)
 }
 
+// ReadResource 在安装器仍持有 Store 时只读转交固定版本内的资源，不执行包内容。
+// 它沿用 ReadBundle 的 Store 生命周期边界，调用方只能读取已安装事务中的路径。
+func (p *Installer) ReadResource(ctx context.Context, id, expectedTransactionID, resourcePath string,
+	policy install.ResourcePolicy,
+) (install.Resource, error) {
+	p.mu.Lock()
+	store, closed := p.store, p.closed
+	p.mu.Unlock()
+	if closed || store == nil {
+		return install.Resource{}, ErrUnavailable
+	}
+
+	return store.ReadResource(ctx, id, expectedTransactionID, resourcePath, policy)
+}
+
 // PluginStorage 返回已打开安装 Store 中的持久化空间，不会自行打开或创建安装根。
 func (p *Installer) PluginStorage(id string) (*pluginstorage.Plugin, error) {
 	p.mu.Lock()

@@ -78,7 +78,7 @@ jobs:
       - name: Prepare output directory
         run: New-Item -ItemType Directory -Path dist -Force | Out-Null
       - name: Pack plugin
-        run: nspark-dev pack%[1]s -output dist/plugin.nspp .
+        run: nspark-dev pack%[1]s%[2]s -output dist/plugin.nspp .
       - name: Check package
         shell: pwsh
         run: |
@@ -166,6 +166,10 @@ mainPush: true 时参与动态搜索：
 与 process.query 允许宿主启动清单登记的包内辅助程序或执行受限查询；不提供逐路径 ACL 或 OS 沙箱。动态搜索隐藏会话不授予这些能力。
 backgroundRunning 允许内嵌页面在隐藏恢复期内继续调度定时器和动画帧。恢复期满、
 用户按 Esc 或宿主退出仍会结束会话。开发窗口无法模拟这一隐藏策略。
+plugin.resource 允许读取当前已安装版本随包携带的资源，例如 assets/example.txt；
+它不访问用户指定文件，也不返回安装路径。请求通过 nspark/resource 的类型声明和
+host.call("plugin.resource.read", { version: 1, path: "assets/example.txt" }) 发起，
+单次最多 16 MiB，返回标准 Base64 和字节数。
 安装预览会展示能力声明并要求确认。文件读写、辅助程序启动与查询首次调用时分别确认。用户
 可在设置中查看、撤销或重新授权，重启插件后生效。未声明或已撤销时运行时拒绝
 对应调用，但这不构成操作系统级隔离。
@@ -186,7 +190,7 @@ nspark-dev pack、check 与 test-install 默认不声明任何能力。清单新
 
     nspark-dev run .
     nspark-dev types .
-    nspark-dev pack%[4]s -output plugin.nspp .
+    nspark-dev pack%[4]s%[6]s -output plugin.nspp .
     nspark-dev check -host-api %[2]d -nsgo 0.5.0%[4]s plugin.nspp
     nspark-dev test-install -host-api %[2]d -nsgo 0.5.0%[4]s plugin.nspp
 
@@ -481,6 +485,10 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest, 
 	if example.permission != "" {
 		capabilityFlag = " -capability " + example.permission
 	}
+	var resourceFlag string
+	if example.resourcePath != "" {
+		resourceFlag = " -resource " + example.resourcePath
+	}
 	// 市场用 Markdown 围栏定位元数据，用户文本中的反引号不能提前结束或伪造围栏。
 	readme := fmt.Sprintf(readmeFormat,
 		strings.ReplaceAll(plugin.Name, "`", "&#96;"),
@@ -488,6 +496,7 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest, 
 		example.description,
 		capabilityFlag,
 		strings.ReplaceAll(string(metadata), "`", `\u0060`),
+		resourceFlag,
 	)
 
 	// 使用 JSON 字符串字面量而不是 Go 的 strconv.Quote：JSON 转义同时是
@@ -511,10 +520,15 @@ func writeProject(root *os.Root, manifestData []byte, plugin manifest.Manifest, 
 		{"tsconfig.json", []byte(tsconfigTemplate)},
 		{"README.md", []byte(readme)},
 		{".gitignore", []byte(gitignoreTemplate)},
-		{".github/workflows/release.yml", []byte(fmt.Sprintf(ciWorkflowTemplate, capabilityFlag))},
+		{".github/workflows/release.yml", []byte(fmt.Sprintf(ciWorkflowTemplate, capabilityFlag, resourceFlag))},
 	}
 	for _, file := range files {
 		if err := writeExclusiveFile(root, file.name, file.data); err != nil {
+			return err
+		}
+	}
+	if example.resourcePath != "" {
+		if err := writeExclusiveFile(root, example.resourcePath, []byte(example.resourceData)); err != nil {
 			return err
 		}
 	}

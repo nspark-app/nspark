@@ -8,6 +8,9 @@ const (
 	// Storage 允许插件使用按插件 ID 隔离的持久化 KV 分区。
 	// 数据位于宿主应用存储的独立分区，多实例共享，卸载默认保留。
 	Storage = "plugin.storage"
+	// Resource 允许插件读取自身当前已安装事务中的包内资源。
+	// 该能力不授予用户文件系统访问，也不返回安装路径或文件句柄。
+	Resource = "plugin.resource"
 	// Network 允许插件通过运行时 fetch 访问网络；宿主按声明披露，不代理请求。
 	// 未声明或已撤销时运行时拒绝 fetch，但不表示操作系统级网络隔离。
 	Network = "network"
@@ -34,7 +37,7 @@ const (
 // 声明且对应模块启用时放行。
 func Supported() []string {
 	return []string{
-		Storage, Network, OpenURL, FilesystemRead, FilesystemWrite,
+		Storage, Resource, Network, OpenURL, FilesystemRead, FilesystemWrite,
 		WindowCreateManage, ProcessLaunch, ProcessQuery, BackgroundRunning,
 	}
 }

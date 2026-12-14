@@ -100,6 +100,8 @@ func snapshotError(err error) error {
 type Options struct {
 	ManifestBytes int64
 	BundleBytes   int64
+	// Resources 读取当前已安装插件自身的包内文件；nil 时沿用 BundleReader 的实现。
+	Resources ResourceReader
 	// GrantedCapabilities 是宿主已授予的能力集合；nil 表示沿用安装确认的
 	// 全部声明能力，非 nil（含空切片）则只按该集合放行。
 	GrantedCapabilities []string
@@ -198,6 +200,8 @@ type Session struct {
 	capabilities []string
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
 	filesystem *filesystemBridge
+	// resources 只为普通已安装会话提供当前事务内的只读资源访问。
+	resources *resourceBridge
 	// windows 仅在普通会话具有 window.create/manage 能力时创建；动态搜索
 	// 隐藏会话不能创建宿主窗口。
 	windows *windowBridge
@@ -214,6 +218,16 @@ func (s *Session) detachFilesystemHost(host *core.Host) {
 	filesystem := s.filesystem
 	s.mu.Unlock()
 	filesystem.detach(host)
+}
+
+func (s *Session) detachResourceHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	resources := s.resources
+	s.mu.Unlock()
+	resources.detach(host)
 }
 
 func (s *Session) detachStorageHost(host *core.Host) {
@@ -321,6 +335,10 @@ func New(
 		}
 	}
 	life, cancel := context.WithCancelCause(ctx)
+	resourceReader := options.Resources
+	if resourceReader == nil {
+		resourceReader, _ = reader.(ResourceReader)
+	}
 	s := &Session{
 		identity: Identity{
 			PluginID: bundle.Record.Manifest.ID, InstanceID: rand.Text(),
@@ -358,6 +376,9 @@ func New(
 		}
 	}
 	gate, methods := newPermissionGate(s.identity, bundle.Record.Manifest.Capabilities, granted, gateOptions)
+	if !options.DynamicSearch && resourceReader != nil && containsCapability(methods, capability.Resource) {
+		s.resources = newResourceBridge(life, s.identity, resourceReader, options.ManifestBytes)
+	}
 	if !options.DynamicSearch && (slices.Contains(methods, capability.FilesystemRead) ||
 		slices.Contains(methods, capability.FilesystemWrite)) {
 		s.filesystem = newFilesystemBridge(life, methods)
@@ -629,6 +650,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	entry := s.entry
+	storage, filesystem, resources, windows, processes := s.storage, s.filesystem, s.resources, s.windows, s.processes
 	granted := slices.Clone(s.capabilities)
 	s.mu.Unlock()
 
@@ -678,14 +700,16 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = entry.capabilities()
 	}
 	if dynamic == nil {
-		if s.storage != nil || s.filesystem != nil || s.windows != nil || s.processes != nil {
+		if storage != nil || filesystem != nil || resources != nil || windows != nil || processes != nil {
 			if sandbox.Host == nil {
 				sandbox.Host = core.NewHost()
 			}
-			if s.storage != nil {
-				s.storage.attach(sandbox.Host)
+			if storage != nil {
+				storage.attach(sandbox.Host)
 			}
-			s.filesystem.attach(sandbox.Host)
+			if filesystem != nil {
+				filesystem.attach(sandbox.Host)
+			}
 		}
 		// Host 桥只列出自身方法；合并服务能力时各复制一份，避免改写桥或入口
 		// 快照，也保留 Capabilities 与 Grant 互不共享可变值的既有约束。
@@ -693,30 +717,36 @@ func (s *Session) sandbox() tsx.Sandbox {
 		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
 		capabilities.FS, grant.FS = services.FS, services.FS
-		if s.storage != nil {
-			methods := s.storage.methods()
+		if storage != nil {
+			methods := storage.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
-		if s.filesystem != nil {
-			methods := s.filesystem.methods()
+		if filesystem != nil {
+			methods := filesystem.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
-		if s.windows != nil {
-			methods := s.windows.methods()
+		if resources != nil {
+			resources.attach(sandbox.Host)
+			methods := resources.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
+		if windows != nil {
+			methods := windows.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
 		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
 	}
-	if s.processes != nil {
+	if processes != nil {
 		if sandbox.Host == nil {
 			sandbox.Host = core.NewHost()
 		}
-		s.processes.attach(sandbox.Host)
+		processes.attach(sandbox.Host)
 		capabilities, grant := *sandbox.Capabilities, *sandbox.Grant
-		methods := s.processes.methods()
+		methods := processes.methods()
 		capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 		grant.Host = append(slices.Clone(grant.Host), methods...)
 		sandbox.Capabilities, sandbox.Grant = &capabilities, &grant
@@ -794,6 +824,7 @@ func (s *Session) requestClose(reason error) {
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	resources := s.resources
 	windows := s.windows
 	processes := s.processes
 	s.mu.Unlock()
@@ -805,6 +836,7 @@ func (s *Session) requestClose(reason error) {
 	entry.close()
 	storage.close()
 	filesystem.close()
+	resources.close()
 	windows.close()
 	processes.close()
 	cause := diagnostic
@@ -860,10 +892,11 @@ func (s *Session) finish() {
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	resources := s.resources
 	windows := s.windows
 	processes := s.processes
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.storage, s.filesystem, s.windows, s.processes =
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.storage, s.filesystem, s.resources, s.windows, s.processes =
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
@@ -873,6 +906,7 @@ func (s *Session) finish() {
 	entry.close()
 	storage.close()
 	filesystem.close()
+	resources.close()
 	windows.close()
 	processes.close()
 	if stop != nil {

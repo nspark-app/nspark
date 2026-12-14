@@ -41,6 +41,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 		denied     bool
 	}{
 		{name: "storage", permission: capability.Storage},
+		{name: "resource", permission: capability.Resource},
 		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
@@ -71,7 +72,11 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			policy := installflow.DefaultPolicy()
 			policy.Host.Capabilities = capability.Supported()
 			archive := filepath.Join(test.TempDir(), "example.nspp")
-			if _, err := project.Pack(test.Context(), projectDir, archive, project.PackOptions{Policy: policy}); err != nil {
+			packOptions := project.PackOptions{Policy: policy}
+			if source == "resource" {
+				packOptions.Resources = []string{"assets/example.txt"}
+			}
+			if _, err := project.Pack(test.Context(), projectDir, archive, packOptions); err != nil {
 				test.Fatal(err)
 			}
 			root := test.TempDir()
@@ -147,6 +152,8 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			switch source {
 			case "storage":
 				verifyGeneratedStorage(test, harness)
+			case "resource":
+				verifyGeneratedResource(test, harness)
 			case "file-read":
 				verifyGeneratedFileRead(test, harness)
 			case "file-write":
@@ -165,6 +172,14 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			}
 		})
 	}
+}
+
+func verifyGeneratedResource(test *testing.T, harness *runnerHarness) {
+	test.Helper()
+	harness.surface.Press("id:example-action")
+	harness.app.WaitUntil(5*time.Second, func() bool {
+		return strings.Contains(harness.surface.Find("id:example-status").Text, "已读取包内资源，共 ")
+	})
 }
 
 // pluginSessionWithFetcher 为单个示例会话注入隔离网络响应。

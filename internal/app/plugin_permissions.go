@@ -313,6 +313,8 @@ func pluginPermissionPromptView(request *permissionPromptRequest) core.Node {
 
 func pluginPermissionDescription(name string) (string, string) {
 	switch name {
+	case capability.Resource:
+		return "读取包内资源", "该插件可读取自身当前已安装版本中的包内资源，不访问用户指定文件。"
 	case capability.FilesystemRead:
 		return "读取文件", "该插件可读取你指定的普通文件；授权不限定在选择器曾选过的路径。"
 	case capability.FilesystemWrite:

@@ -8,7 +8,7 @@ import (
 func TestSupportedIncludesImplementedCapabilities(t *testing.T) {
 	t.Parallel()
 	want := []string{
-		Storage, Network, OpenURL, FilesystemRead, FilesystemWrite,
+		Storage, Resource, Network, OpenURL, FilesystemRead, FilesystemWrite,
 		WindowCreateManage, ProcessLaunch, ProcessQuery, BackgroundRunning,
 	}
 	got := Supported()

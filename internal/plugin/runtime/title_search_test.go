@@ -51,7 +51,7 @@ func TestBindTitleSearch(t *testing.T) {
 	}
 	other := newFixtureSession(t, t.Context(), store, record)
 	if other.sandbox().Host != nil || len(other.sandbox().Capabilities.Host) != 0 {
-		t.Fatal("unbound session inherited host")
+		t.Fatalf("unbound session host = %v, methods = %v", other.sandbox().Host, other.sandbox().Capabilities.Host)
 	}
 	if err := other.BindTitleSearch(titlesearch.New(root)); err != nil {
 		t.Fatal(err)

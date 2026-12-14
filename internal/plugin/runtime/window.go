@@ -195,6 +195,7 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 				b.session.detachEntryHost(childHost)
 				b.session.detachStorageHost(childHost)
 				b.session.detachFilesystemHost(childHost)
+				b.session.detachResourceHost(childHost)
 				b.session.detachProcessHost(childHost)
 			}
 		})
@@ -445,6 +446,7 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	resources := s.resources
 	windows := s.windows
 	processes := s.processes
 	s.mu.Unlock()
@@ -467,6 +469,10 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	if filesystem != nil {
 		filesystem.attach(host)
 		methods = append(methods, filesystem.methods()...)
+	}
+	if resources != nil {
+		resources.attach(host)
+		methods = append(methods, resources.methods()...)
 	}
 	if windows != nil {
 		methods = append(methods, windows.methods()...)

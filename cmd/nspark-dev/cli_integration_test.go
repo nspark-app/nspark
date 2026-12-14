@@ -35,15 +35,16 @@ func runCLI(t *testing.T, args ...string) (int, string, string) {
 }
 
 func TestCLIExampleProjects(t *testing.T) {
-	for _, test := range []struct{ name, permission, operation string }{
-		{"minimal", "", "mount(App)"},
-		{"storage", "plugin.storage", "plugin.storage.setItem"},
-		{"file-read", "filesystem.read", "filesystem.read"},
-		{"file-write", "filesystem.write", "filesystem.write"},
-		{"background", "backgroundRunning", "clearInterval("},
-		{"network", "network", "fetch("},
-		{"open-url", "system.openURL", "openUrl("},
-		{"window", "window.create/manage", "window.create"},
+	for _, test := range []struct{ name, permission, operation, resource string }{
+		{"minimal", "", "mount(App)", ""},
+		{"storage", "plugin.storage", "plugin.storage.setItem", ""},
+		{"resource", "plugin.resource", "plugin.resource.read", "assets/example.txt"},
+		{"file-read", "filesystem.read", "filesystem.read", ""},
+		{"file-write", "filesystem.write", "filesystem.write", ""},
+		{"background", "backgroundRunning", "clearInterval(", ""},
+		{"network", "network", "fetch(", ""},
+		{"open-url", "system.openURL", "openUrl(", ""},
+		{"window", "window.create/manage", "window.create", ""},
 	} {
 		t.Run(test.name, func(t *testing.T) {
 			base := t.TempDir()
@@ -84,6 +85,9 @@ func TestCLIExampleProjects(t *testing.T) {
 					args = append(args, "-host-api", "1", "-nsgo", "0.5.0")
 				}
 				args = append(args, flags...)
+				if command == "pack" && test.resource != "" {
+					args = append(args, "-resource", test.resource)
+				}
 				prefix := "nspark-dev " + strings.Join(args, " ") + " "
 				if !strings.Contains(readme, prefix) || !strings.Contains(workflow, prefix) {
 					t.Fatalf("missing generated command %q", prefix)

@@ -1490,6 +1490,9 @@ func pluginCapabilityNotice(declared []string) string {
 	if slices.Contains(declared, capability.FilesystemRead) || slices.Contains(declared, capability.FilesystemWrite) {
 		notes = append(notes, "文件权限按声明允许读取或写入当前用户可访问的普通文件，范围不限于手动选择的文件。")
 	}
+	if slices.Contains(declared, capability.Resource) {
+		notes = append(notes, "包内资源权限只允许读取插件自身当前已安装版本中的资源，不访问用户指定文件。")
+	}
 	if slices.Contains(declared, capability.ProcessLaunch) || slices.Contains(declared, capability.ProcessQuery) {
 		notes = append(notes, "随包辅助程序以当前用户权限运行。撤销插件授权无法收回辅助程序已取得的系统权限。")
 	}
@@ -1505,6 +1508,8 @@ func pluginCapabilityLabel(name string) string {
 	switch name {
 	case capability.Storage:
 		return "持久化存储"
+	case capability.Resource:
+		return "读取包内资源"
 	case capability.Network:
 		return "访问网络"
 	case capability.OpenURL:

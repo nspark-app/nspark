@@ -8,9 +8,11 @@ import (
 
 // 示例只从内置列表选择，命令行文本不直接参与 TSX 或发布命令拼接。
 type projectExample struct {
-	permission  string
-	description string
-	source      string
+	permission   string
+	description  string
+	source       string
+	resourcePath string
+	resourceData string
 }
 
 func selectExample(name string) (projectExample, error) {
@@ -31,6 +33,21 @@ async function run() {
   return "已保存计数 " + value;
 }
 ` + exampleView("保存次数 +1", ""),
+		}, nil
+	case "resource":
+		return projectExample{
+			permission: capability.Resource, description: "读取随包打包的文本资源，并显示读取字节数。",
+			resourcePath: "assets/example.txt", resourceData: "NSpark 包内资源示例。\n",
+			source: `import { host } from "nsgo";
+import type { ResourceReadResponse } from "nspark/resource";
+
+async function run() {
+  const resource = await host.call<ResourceReadResponse>("plugin.resource.read", {
+    version: 1, path: "assets/example.txt",
+  });
+  return "已读取包内资源，共 " + resource.bytes + " 字节";
+}
+` + exampleView("读取包内资源", ""),
 		}, nil
 	case "file-read":
 		return projectExample{

@@ -167,6 +167,28 @@ export interface FilesystemRequests {
 // path 是用户文件系统绝对路径；该能力不构成逐路径 ACL 或 OS 沙箱。
 `
 
+// ResourceDeclarations 只描述当前插件包内资源的 raw Host DTO，不提供 JS 文件操作函数。
+const ResourceDeclarations = `// NSpark 插件包内资源读取 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
+export type ResourceMethod = "plugin.resource.read";
+export interface ResourceReadRequest {
+  version: 1;
+  /** 包内规范相对文件路径，不是 URI，也不接受绝对路径或路径穿越。 */
+  path: string;
+  /** 缺省为 16 MiB；0 表示使用默认上限。 */
+  maxBytes?: number;
+}
+export interface ResourceReadResponse {
+  version: 1;
+  /** 资源原始字节的标准 Base64；空文件返回空字符串。 */
+  data: string;
+  bytes: number;
+}
+export interface ResourceRequests {
+  "plugin.resource.read": ResourceReadRequest;
+}
+// 只读取当前插件已安装版本，不返回安装路径、文件句柄或资源元数据。
+`
+
 // PluginStorageDeclarations 描述按插件身份隔离的持久化 KV Host DTO。
 const PluginStorageDeclarations = `// NSpark 插件持久化 KV v1，仅类型声明；调用仍通过 nsgo 的 host.call。
 export type PluginStorageMethod =
@@ -296,6 +318,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "filesystem.d.ts"), []byte(FilesystemDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write filesystem types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "resource.d.ts"), []byte(ResourceDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write resource types: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "storage.d.ts"), []byte(PluginStorageDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write plugin storage types: %w", err)

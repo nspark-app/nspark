@@ -380,6 +380,8 @@ GitHub 登录用于选择同步仓库，不会自动开始同步：
 
 授权请求使用 `repo read:user` scope，涵盖私有仓库访问。请在 GitHub 授权页确认账号与授权范围；撤销授权需在 GitHub 账户设置中操作。删除本机同步凭据不会撤销 GitHub 端的 OAuth 授权。
 
+`go test -mod=readonly -tags integration ./internal/app -run '^TestGitHubDeviceFlowConfiguresTargetAndStoresToken$' -count=1` 使用本地 TLS 假 API 串联 Device Flow、用户与私有仓库读取/创建及同步目标配置，只使用隔离的内存凭据库，不访问公网或真实账户。
+
 `internal/syncremote` 提供 WebDAV 对象与 GitHub 自有仓库文件的读写适配器。宿主在用户启用同步后按需创建连接，`internal/syncflow` 在本机完成加密后才交给适配器上传。
 
 - 只接受无内嵌凭据、查询串和片段的 HTTPS 目标，禁止所有重定向；每次请求受调用方取消及 20 秒超时约束。错误不回显目标路径、凭据或响应正文。

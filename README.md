@@ -516,7 +516,7 @@ go test -mod=readonly -tags integration ./internal/plugin/project ./internal/plu
 go vet -mod=readonly -tags integration ./internal/plugin/project ./internal/plugin/install ./internal/plugin/installflow ./internal/app ./cmd/nspark-dev
 ```
 
-`TestPluginPackageSearchAndHiddenEntries` 在隔离目录打包真实 `.nspp`，通过搜索框和 Enter 验证静态匹配不提前执行、隐藏启动器后一次性任务仍可写入、动态选择传参进入正文和空闲回收。无头模式模拟拖放安装和托盘唤起。Windows 原生模式通过安装器预装同一包，再从设置入口唤回面板，并在动态结果发布后读取隐藏窗口的可见性和焦点。测试时钟显式推进，任务栏观感、物理拖放和完整焦点切换过程仍需实机核对。
+`TestPluginPackageSearchAndHiddenEntries` 在隔离目录打包真实 `.nspp`，通过搜索框和 Enter 验证静态匹配不提前执行、隐藏启动器后一次性任务仍可写入、动态选择传参进入正文和空闲回收。无头模式模拟拖放安装和托盘唤起。Windows 原生模式通过安装器预装同一测试包，再从设置入口唤回面板，并在动态结果发布后读取隐藏窗口的可见性和焦点。2026-12-14 在 `internal/app` 运行 `TestPluginRunnerRunsInstalledUIBundle` 与 `TestPluginPackageSearchAndHiddenEntries`，2 passed、0 failed、0 skipped；插件包与 TSX 均由测试生成，不使用真实用户插件。测试时钟显式推进，任务栏观感、物理拖放和完整焦点切换过程仍需实机核对。
 
 `go test` 中的常规 UI 用例使用 `nsgotest` 无头运行。在 Windows 上使用已安装的 NSGo 0.5.0 CLI，顺序运行启动器、应用面板和设置正文测试，可验证原生输入、实时窗口尺寸、工作区边界和关闭行为：
 

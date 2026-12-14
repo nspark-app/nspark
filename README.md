@@ -140,6 +140,14 @@ try {
 
 官方目录和第三方发现分别缓存。网络失败、目录无效或请求限流时，市场会提示原因并显示可用的上次缓存和时间。收到限流响应后，客户端按来源主机暂停请求，优先使用响应中的重试时间和配额重置时间，缺少有效时间时默认等待一分钟，单次等待最长一天。下载错误单独显示在市场列表和对应插件详情中。
 
+Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/market -run 'ReleasePreview|PublicThirdPartyDiscovery' -count=1 -v` 验证发布流程。默认只用临时模板项目、本地 HTTPS 服务和实际打包的 `.nspp` 验证第三方发现、缓存回读、下载和安装预览。联网用例需在测试进程中显式设置环境变量。
+
+- `NSPARK_TEST_OFFICIAL_PLUGIN_ID` 指定官方目录中的 Windows 插件 ID，核对对应 Release 的安装预览。
+- `NSPARK_TEST_PUBLIC_DISCOVERY=1` 查询公开的 `nspark-plugin` 仓库并回读临时缓存。空结果只能验证搜索与缓存路径。
+- 同时设置 `NSPARK_TEST_THIRD_PARTY_PLUGIN_ID` 时，要求发现该 Windows 插件并核对对应的 Release。未指定 ID 时不会下载第三方资产。
+
+预览使用独立临时安装目录，核对包内 ID、版本和市场来源后关闭，不确认安装或运行插件。联网用例使用 Go 标准 HTTP 客户端，可按当前网络配置 `HTTPS_PROXY`。
+
 ## 已安装插件详情、启用状态与卸载
 
 设置“插件”列表项可进入右侧详情，从详情右上角“插件设置”下拉切换“启用插件”，通过“打开”按钮运行，或通过“卸载”按钮打开二次确认。层级与操作参考 ZTools：详情覆盖当前右侧内容，保留设置侧栏，默认复用同一主面板的宽度与位置，只有明确分离才新开设置窗口；运行可从详情工具栏或搜索结果发起，也可在详情中单独清除数据。

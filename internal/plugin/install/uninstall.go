@@ -95,7 +95,7 @@ func (s *Store) uninstall(ctx context.Context, expected catalog.Record,
 		return UninstallResult{}, err
 	}
 	if cleanup != nil {
-		if err := s.discardUninstallCleanupsForPlugin(id); err != nil {
+		if err := s.discardUninstallCleanupsForPlugin(ctx, id); err != nil {
 			return UninstallResult{}, err
 		}
 	}

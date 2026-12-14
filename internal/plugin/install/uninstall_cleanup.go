@@ -376,7 +376,7 @@ func (s *Store) uninstallCleanupCommitted(transactionID string) (bool, error) {
 	return s.uninstallCleanupMarkerDone(transactionID, "committed")
 }
 
-func (s *Store) discardUninstallCleanupsForPlugin(id string) error {
+func (s *Store) discardUninstallCleanupsForPlugin(ctx context.Context, id string) error {
 	if err := s.ensureUninstallCleanupDir(); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
@@ -390,10 +390,18 @@ func (s *Store) discardUninstallCleanupsForPlugin(id string) error {
 	if err != nil {
 		return fmt.Errorf("%w: scan stale uninstall cleanup records: %w", ErrRecovery, err)
 	}
+	journalCount := 0
 	for _, entry := range entries {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
 		transactionID, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || !isTransactionID(transactionID) {
 			continue
+		}
+		journalCount++
+		if journalCount > maxJournals {
+			return fmt.Errorf("%w: more than %d uninstall cleanup records", ErrMetadataLimit, maxJournals)
 		}
 		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return fmt.Errorf("%w: uninstall cleanup record %q is not a regular file", ErrRecovery, entry.Name())
@@ -426,6 +434,7 @@ func (s *Store) recoverUninstallCleanupIntents(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("%w: scan uninstall cleanup records: %w", ErrRecovery, err)
 	}
+	journalCount := 0
 	for _, entry := range entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -433,6 +442,10 @@ func (s *Store) recoverUninstallCleanupIntents(ctx context.Context) error {
 		transactionID, ok := strings.CutSuffix(entry.Name(), ".json")
 		if !ok || !isTransactionID(transactionID) {
 			continue
+		}
+		journalCount++
+		if journalCount > maxJournals {
+			return fmt.Errorf("%w: more than %d uninstall cleanup records", ErrMetadataLimit, maxJournals)
 		}
 		if entry.Type()&os.ModeSymlink != 0 || !entry.Type().IsRegular() {
 			return fmt.Errorf("%w: uninstall cleanup record %q is not a regular file", ErrRecovery, entry.Name())

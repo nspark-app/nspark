@@ -183,8 +183,10 @@ host.call("titleSearch.configure", {version:1, placeholder:"输入法验证"}).t
 		t.Fatalf("原生组合期提前发布查询：state=%+v，events=%q", state, app.Find("id:search-events").Text)
 	}
 	app.Commit("id:title-search", "你")
-	app.Post(func() { state, _ = search.Read() })
-	app.Settle()
+	app.WaitUntil(time.Second, func() bool {
+		state, _ = search.Read()
+		return !state.Composing && state.Query == "你"
+	})
 	if state.Composing || state.Text != "你" || state.Query != "你" {
 		t.Fatalf("原生 IME 完成没有发布最终输入：%+v", state)
 	}

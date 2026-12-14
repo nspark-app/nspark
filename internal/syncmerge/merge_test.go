@@ -141,6 +141,48 @@ func TestMergeTombstoneRules(t *testing.T) {
 	}
 }
 
+func TestRecordConflictShowsOnlyChangesOnSurvivingSide(test *testing.T) {
+	base := snapshot(record("item", map[string]string{"name": `"原名"`, "enabled": "true", "removed": "1"}, false))
+	changed := snapshot(record("item", map[string]string{"name": `"新名"`, "enabled": "true", "added": "2"}, false))
+	deleted := snapshot(record("item", nil, true))
+	for _, scenario := range []string{"local deletion", "remote deletion", "no baseline"} {
+		test.Run(scenario, func(test *testing.T) {
+			baseline, local, remote := base, deleted, changed
+			want := []string{"added", "name", "removed"}
+			choice := ChoiceRemote
+			if scenario == "remote deletion" {
+				local, remote, choice = changed, deleted, ChoiceLocal
+			}
+			if scenario == "no baseline" {
+				baseline = nil
+				want = []string{"added", "enabled", "name"}
+			}
+			result, err := Merge(baseline, local, remote)
+			if err != nil || len(result.Conflicts) != 1 || !result.Conflicts[0].Key.Record {
+				test.Fatalf("整条记录应只需一次决议: %v", err)
+			}
+			conflict := result.Conflicts[0]
+			if len(conflict.Changes) != len(want) {
+				test.Fatalf("字段变化数量不符: %v", conflict.Changes)
+			}
+			for index, name := range want {
+				change := conflict.Changes[index]
+				if change.Field != name || !bytes.Equal(change.Base.Value, baseline["item"].Fields[name]) ||
+					!bytes.Equal(change.Local.Value, local["item"].Fields[name]) || !bytes.Equal(change.Remote.Value, remote["item"].Fields[name]) {
+					test.Fatalf("字段 %s 的三方差异不符: %+v", name, change)
+				}
+			}
+			if _, err := result.Resolve(nil); !errors.Is(err, ErrUnresolvedConflict) {
+				test.Fatal("展示明细后自动选择了冲突结果")
+			}
+			resolved, err := result.Resolve(map[ConflictKey]ResolutionChoice{conflict.Key: choice})
+			if err != nil || !reflect.DeepEqual(resolved, changed) {
+				test.Fatalf("未完整保留所选记录: %v", err)
+			}
+		})
+	}
+}
+
 func TestMergeRequiresTombstoneForMissingExistingRecord(t *testing.T) {
 	base := snapshot(record("settings", map[string]string{"theme": `"system"`}, false))
 	_, err := Merge(base, Snapshot{}, base)

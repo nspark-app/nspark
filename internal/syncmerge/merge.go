@@ -9,6 +9,7 @@ import (
 	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sort"
 	"unicode/utf8"
@@ -67,6 +68,30 @@ type Conflict struct {
 	Base   ValueState
 	Local  ValueState
 	Remote ValueState
+	// Changes 仅说明记录删除冲突中另一侧的修改，不产生额外决议。
+	Changes []FieldChange
+}
+
+type FieldChange struct {
+	Field  string
+	Base   ValueState
+	Local  ValueState
+	Remote ValueState
+}
+
+// Clone 使预览中的 JSON 与计划持有的值互不影响。
+func (conflict Conflict) Clone() Conflict {
+	conflict.Base.Value = conflict.Base.Value.Clone()
+	conflict.Local.Value = conflict.Local.Value.Clone()
+	conflict.Remote.Value = conflict.Remote.Value.Clone()
+	conflict.Changes = slices.Clone(conflict.Changes)
+	for index := range conflict.Changes {
+		change := &conflict.Changes[index]
+		change.Base.Value = change.Base.Value.Clone()
+		change.Local.Value = change.Local.Value.Clone()
+		change.Remote.Value = change.Remote.Value.Clone()
+	}
+	return conflict
 }
 
 // ResolutionChoice 表示用户要保留哪一侧的冲突值。
@@ -93,7 +118,7 @@ type MergeResult struct {
 	local      Snapshot
 	remote     Snapshot
 	autoMerged Snapshot
-	conflicts  []Conflict
+	conflicts  []ConflictKey
 }
 
 // Merge 比较共同基线、本地快照和远端快照，返回自动合并结果及待用户处理的冲突。
@@ -131,7 +156,9 @@ func Merge(base, local, remote Snapshot) (MergeResult, error) {
 		result.Conflicts = append(result.Conflicts, conflicts...)
 	}
 	result.autoMerged = result.AutoMerged.Clone()
-	result.conflicts = cloneConflicts(result.Conflicts)
+	for _, conflict := range result.Conflicts {
+		result.conflicts = append(result.conflicts, conflict.Key)
+	}
 
 	return result, nil
 }
@@ -140,31 +167,31 @@ func Merge(base, local, remote Snapshot) (MergeResult, error) {
 // 选择表必须覆盖全部冲突且不能包含未知键；没有冲突时可传 nil。
 func (result MergeResult) Resolve(choices map[ConflictKey]ResolutionChoice) (Snapshot, error) {
 	conflicts := make(map[ConflictKey]struct{}, len(result.conflicts))
-	for _, conflict := range result.conflicts {
-		conflicts[conflict.Key] = struct{}{}
+	for _, key := range result.conflicts {
+		conflicts[key] = struct{}{}
 	}
 	for key := range choices {
 		if _, ok := conflicts[key]; !ok {
 			return nil, fmt.Errorf("%w: %q", ErrUnknownConflict, key.RecordID)
 		}
 	}
-	for _, conflict := range result.conflicts {
-		if _, ok := choices[conflict.Key]; !ok {
-			return nil, fmt.Errorf("%w: %q", ErrUnresolvedConflict, conflict.Key.RecordID)
+	for _, key := range result.conflicts {
+		if _, ok := choices[key]; !ok {
+			return nil, fmt.Errorf("%w: %q", ErrUnresolvedConflict, key.RecordID)
 		}
 	}
 
 	resolved := result.autoMerged.Clone()
-	for _, conflict := range result.conflicts {
-		choice := choices[conflict.Key]
+	for _, key := range result.conflicts {
+		choice := choices[key]
 		if choice != ChoiceBase && choice != ChoiceLocal && choice != ChoiceRemote {
 			return nil, fmt.Errorf("%w: %d", ErrInvalidChoice, choice)
 		}
-		if conflict.Key.Record {
-			applyRecordChoice(resolved, conflict.Key.RecordID, choice, result)
+		if key.Record {
+			applyRecordChoice(resolved, key.RecordID, choice, result)
 			continue
 		}
-		applyFieldChoice(resolved, conflict.Key, choice, result)
+		applyFieldChoice(resolved, key, choice, result)
 	}
 	if err := Validate(resolved); err != nil {
 		return nil, fmt.Errorf("%w: resolved: %v", ErrInvalidSnapshot, err)
@@ -200,17 +227,6 @@ func (record Record) Clone() Record {
 	cloned.Fields = make(map[string]jsontext.Value, len(record.Fields))
 	for name, value := range record.Fields {
 		cloned.Fields[name] = value.Clone()
-	}
-	return cloned
-}
-
-func cloneConflicts(conflicts []Conflict) []Conflict {
-	cloned := make([]Conflict, len(conflicts))
-	for index, conflict := range conflicts {
-		conflict.Base.Value = conflict.Base.Value.Clone()
-		conflict.Local.Value = conflict.Local.Value.Clone()
-		conflict.Remote.Value = conflict.Remote.Value.Clone()
-		cloned[index] = conflict
 	}
 	return cloned
 }
@@ -299,8 +315,7 @@ func mergeRecord(id string, base, local, remote Snapshot) (*Record, []Conflict, 
 	return &merged, conflicts, nil
 }
 
-func mergeFields(id string, base Record, baseOK bool, local, remote Record) (Record, []Conflict) {
-	merged := Record{ID: id, Fields: map[string]jsontext.Value{}}
+func sortedFields(base, local, remote Record) []string {
 	fieldNames := make(map[string]struct{}, len(base.Fields)+len(local.Fields)+len(remote.Fields))
 	for name := range base.Fields {
 		fieldNames[name] = struct{}{}
@@ -311,14 +326,13 @@ func mergeFields(id string, base Record, baseOK bool, local, remote Record) (Rec
 	for name := range remote.Fields {
 		fieldNames[name] = struct{}{}
 	}
-	names := make([]string, 0, len(fieldNames))
-	for name := range fieldNames {
-		names = append(names, name)
-	}
-	slices.Sort(names)
+	return slices.Sorted(maps.Keys(fieldNames))
+}
 
+func mergeFields(id string, base Record, baseOK bool, local, remote Record) (Record, []Conflict) {
+	merged := Record{ID: id, Fields: map[string]jsontext.Value{}}
 	conflicts := make([]Conflict, 0)
-	for _, name := range names {
+	for _, name := range sortedFields(base, local, remote) {
 		baseState := fieldState(base, baseOK, name)
 		localState := fieldState(local, true, name)
 		remoteState := fieldState(remote, true, name)
@@ -372,12 +386,26 @@ func recordState(present bool, record Record) ValueState {
 }
 
 func recordConflict(id string, baseOK bool, base, local, remote Record) Conflict {
-	return Conflict{
+	conflict := Conflict{
 		Key:    ConflictKey{RecordID: id, Record: true},
 		Base:   recordState(baseOK, base),
 		Local:  recordState(true, local),
 		Remote: recordState(true, remote),
 	}
+	for _, name := range sortedFields(base, local, remote) {
+		change := FieldChange{
+			Field: name, Base: fieldState(base, baseOK, name),
+			Local: fieldState(local, true, name), Remote: fieldState(remote, true, name),
+		}
+		modified := change.Local
+		if local.Tombstone {
+			modified = change.Remote
+		}
+		if !statesEqual(change.Base, modified) {
+			conflict.Changes = append(conflict.Changes, change)
+		}
+	}
+	return conflict
 }
 
 func baseRecordForPreview(baseOK bool, record Record) *Record {

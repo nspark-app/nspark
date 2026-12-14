@@ -87,6 +87,17 @@ func TestConfigurationV2EncryptedInventoryDeletionConflict(test *testing.T) {
 	if err != nil || len(preview.Conflicts) != 1 || !preview.Conflicts[0].Key.Record {
 		test.Fatalf("expected uninstall-versus-disable conflict: %v", err)
 	}
+	changes := preview.Conflicts[0].Changes
+	if len(changes) != 1 || changes[0].Field != "enabled" || string(changes[0].Base.Value) != "true" ||
+		changes[0].Local.Present || string(changes[0].Remote.Value) != "false" {
+		test.Fatal("卸载与禁用的冲突未显示启用状态变化")
+	}
+	changes[0].Remote.Value[0] = 'x'
+	changes[0].Field = "changed"
+	repeated, err := plan.Preview()
+	if err != nil || repeated.Conflicts[0].Changes[0].Field != "enabled" || string(repeated.Conflicts[0].Changes[0].Remote.Value) != "false" {
+		test.Fatal("修改预览明细影响了冻结计划")
+	}
 	if _, err := plan.Commit(test.Context(), []byte(testPassphrase), nil); !errors.Is(err, syncflow.ErrUnresolved) {
 		test.Fatalf("inventory conflict silently resolved: %v", err)
 	}

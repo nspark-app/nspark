@@ -385,10 +385,7 @@ func (plan *Plan) Preview() (Preview, error) {
 	}
 	conflicts := make([]syncmerge.Conflict, len(plan.merged.Conflicts))
 	for index, conflict := range plan.merged.Conflicts {
-		conflict.Base.Value = conflict.Base.Value.Clone()
-		conflict.Local.Value = conflict.Local.Value.Clone()
-		conflict.Remote.Value = conflict.Remote.Value.Clone()
-		conflicts[index] = conflict
+		conflicts[index] = conflict.Clone()
 	}
 	return Preview{
 		Generation: plan.generation, AutoMerged: plan.merged.AutoMerged.Clone(), Conflicts: conflicts,

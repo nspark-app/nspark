@@ -78,7 +78,7 @@ Windows 下运行 `go test -tags integration ./internal/settings ./internal/sync
 
 通用设置的匿名统计行提供“重置匿名标识”：保存新随机标识后丢弃旧标识的待发送事件，并请求取消进行中的发送；不会开启已关闭的统计，不会修改其他配置，也不声称删除历史聚合数据或撤回已被远端接收的报告。保存失败保留旧标识，页面只显示固定错误并允许重试，不显示匿名标识或底层存储错误。
 
-正式 Windows 入口在同时配置 `NSPARK_TELEMETRY_ENDPOINT` 和 `NSPARK_TELEMETRY_INGEST_TOKEN` 时注入 HTTPS `Sender`。端点必须是无查询参数、无片段和无用户信息的 HTTPS URL，未配置或配置无效时保持离线。令牌只进入 `Authorization` 请求头。请求中的 `os_version` 只发送 Windows 大版本（如 `11`），无法识别时使用 `unknown`，不发送构建号或补丁号。关闭统计会清空队列并取消进行中的请求。客户端测试使用受控 HTTP 客户端验证请求边界和取消路径，不访问真实 Worker。服务端聚合、保留期和隐私政策上线需分别验收。NSGo 的本地 KV 写入接受也不代表已验证异常退出后的持久化。
+正式 Windows 入口在同时配置 `NSPARK_TELEMETRY_ENDPOINT` 和 `NSPARK_TELEMETRY_INGEST_TOKEN` 时注入 HTTPS `Sender`。端点必须是无查询参数、无片段和无用户信息的 HTTPS URL，未配置或配置无效时保持离线。令牌只进入 `Authorization` 请求头。请求中的 `os_version` 只发送 Windows 大版本（如 `11`），无法识别时使用 `unknown`，不发送构建号或补丁号。关闭统计会清空队列并取消进行中的请求。客户端测试使用受控 HTTP 客户端验证请求边界和取消路径，不访问真实 Worker。2026-12-14 配套 `worker` 仓库本地验证通过：`npm test` 3 项、`go test ./...` 30 项，`npm run deploy:dry-run` 编译成功并识别 Durable Object 绑定；未部署到 Cloudflare。`go test -race ./...` 因本机 `CGO_ENABLED=0` 且无 C 编译器未能运行。服务端聚合、保留期和隐私政策上线仍需分别验收。NSGo 的本地 KV 写入接受也不代表已验证异常退出后的持久化。
 
 ## 诊断导出
 

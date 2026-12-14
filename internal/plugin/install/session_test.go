@@ -442,8 +442,8 @@ func TestSessionConcurrentMigrationPreparationAndClose(t *testing.T) {
 		t.Fatalf("Session.Close() = %v", err)
 	}
 	if result.migration != nil {
-		if _, err := result.migration.Plugin(); !errors.Is(err, pluginstorage.ErrClosed) {
-			t.Fatalf("migration Plugin() after close error = %v, want ErrClosed (prepare error: %v)", err, result.err)
+		if _, err := result.migration.Plugin(); !errors.Is(err, pluginstorage.ErrMigrationClosed) {
+			t.Fatalf("migration Plugin() after close error = %v, want ErrMigrationClosed (prepare error: %v)", err, result.err)
 		}
 	}
 }

@@ -66,12 +66,16 @@ func loadTaskbarIcon(view *core.Scope, loadIcon func(context.Context) ([]byte, e
 		if err != nil || len(data) == 0 || ctx.Err() != nil {
 			return
 		}
+		icon, err := platformwindows.DecodeWindowIcon(data)
+		if err != nil || ctx.Err() != nil {
+			return
+		}
 		view.Post(func() {
 			handle, ok := desktop.NativeWindow(view)
 			if !ok || handle.Kind != core.NativeHandleWin32 || handle.Handle == 0 {
 				return
 			}
-			release, err := platformwindows.SetWindowIconFromPNG(handle.Handle, data)
+			release, err := icon.Apply(handle.Handle)
 			if err != nil {
 				return
 			}

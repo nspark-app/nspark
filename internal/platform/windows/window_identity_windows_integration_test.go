@@ -3,10 +3,7 @@
 package windows
 
 import (
-	"bytes"
 	"image"
-	"image/color"
-	"image/png"
 	"runtime"
 	"syscall"
 	"testing"
@@ -22,30 +19,41 @@ func TestWindowIconFromPNGRoundTrip(test *testing.T) {
 	handle := createIdentityTestWindow(test)
 	test.Cleanup(func() { user32.NewProc("DestroyWindow").Call(handle) })
 
-	imageData := image.NewNRGBA(image.Rect(0, 0, 32, 32))
-	for y := 0; y < 32; y++ {
-		for x := 0; x < 32; x++ {
-			imageData.SetNRGBA(x, y, color.NRGBA{R: 40, G: 90, B: 210, A: 255})
-		}
-	}
-	var pngData bytes.Buffer
-	if err := png.Encode(&pngData, imageData); err != nil {
+	prepared, err := DecodeWindowIcon(windowIconPNG(test, image.Pt(512, 512)))
+	if err != nil {
 		test.Fatal(err)
 	}
-	release, err := SetWindowIconFromPNG(handle, pngData.Bytes())
+	release, err := prepared.Apply(handle)
 	if err != nil {
 		test.Fatal(err)
 	}
 	test.Cleanup(func() {
-		procSendMessageW.Call(handle, wmSetIcon, iconBig, 0)
-		procSendMessageW.Call(handle, wmSetIcon, iconSmall, 0)
-		release()
+		if release != nil {
+			release()
+		}
 	})
 	runtime.GC()
 	for _, iconType := range []uintptr{iconBig, iconSmall} {
 		icon, _, _ := procSendMessageW.Call(handle, wmGetIcon, iconType, 0)
 		if icon == 0 {
 			test.Fatalf("WM_GETICON(%d) 没有返回已设置的图标", iconType)
+		}
+	}
+	releaseNew, err := prepared.Apply(handle)
+	if err != nil {
+		test.Fatal(err)
+	}
+	release()
+	release = nil
+	for _, iconType := range []uintptr{iconBig, iconSmall} {
+		if icon, _, _ := procSendMessageW.Call(handle, wmGetIcon, iconType, 0); icon == 0 {
+			test.Errorf("释放旧图标影响了新的窗口图标 %d", iconType)
+		}
+	}
+	releaseNew()
+	for _, iconType := range []uintptr{iconBig, iconSmall} {
+		if icon, _, _ := procSendMessageW.Call(handle, wmGetIcon, iconType, 0); icon != 0 {
+			test.Fatalf("释放后 WM_GETICON(%d) 仍返回图标 %d", iconType, icon)
 		}
 	}
 }

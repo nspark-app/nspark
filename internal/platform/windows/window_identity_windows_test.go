@@ -7,6 +7,8 @@ import (
 	"encoding/binary"
 	"image"
 	"image/color"
+	"image/draw"
+	"image/png"
 	"runtime"
 	"testing"
 	"unsafe"
@@ -59,12 +61,68 @@ func TestIconDIBLayout(t *testing.T) {
 	}
 }
 
-// TestSetWindowIconFromPNGRejectsInvalidInput 验证空句柄与无效 PNG 不会调用系统 API。
-func TestSetWindowIconFromPNGRejectsInvalidInput(t *testing.T) {
-	if _, err := SetWindowIconFromPNG(0, []byte("png")); err == nil {
-		t.Fatal("空 HWND 应返回错误")
+func TestWindowIconRejectsInvalidInput(test *testing.T) {
+	if _, err := (&WindowIcon{}).Apply(1); err == nil {
+		test.Fatal("空位图应返回错误")
 	}
-	if _, err := SetWindowIconFromPNG(1, []byte("not a png")); err == nil {
-		t.Fatal("无效 PNG 应返回错误")
+	if _, err := DecodeWindowIcon([]byte("not a png")); err == nil {
+		test.Fatal("无效 PNG 应返回错误")
+	}
+	for _, size := range []image.Point{{2049, 1}, {1, 2049}, {1025, 1024}} {
+		if _, err := DecodeWindowIcon(windowIconPNG(test, size)); err == nil {
+			test.Errorf("不应接受超限图标 %v", size)
+		}
+	}
+	data := windowIconPNG(test, image.Pt(32, 32))
+	if _, err := DecodeWindowIcon(append(data, make([]byte, maxWindowIconBytes)...)); err == nil {
+		test.Fatal("不应接受超过字节限额的图标")
+	}
+}
+
+func windowIconPNG(test *testing.T, size image.Point) []byte {
+	test.Helper()
+	pixels := image.NewRGBA(image.Rectangle{Max: size})
+	draw.Draw(pixels, pixels.Bounds(), image.NewUniform(color.RGBA{R: 40, G: 90, B: 210, A: 255}), image.Point{}, draw.Src)
+	var data bytes.Buffer
+	if err := png.Encode(&data, pixels); err != nil {
+		test.Fatal(err)
+	}
+	return data.Bytes()
+}
+
+// 直接检查 DIB 不透明区域，确保非方形资源居中且没有拉伸或裁切。
+func TestDecodeWindowIconFitsCanvas(test *testing.T) {
+	for _, scenario := range []struct {
+		size image.Point
+		side int
+		want image.Rectangle
+	}{
+		{image.Pt(32, 32), 32, image.Rect(0, 0, 32, 32)},
+		{image.Pt(1024, 1024), 256, image.Rect(0, 0, 256, 256)},
+		{image.Pt(512, 256), 256, image.Rect(0, 64, 256, 192)},
+		{image.Pt(24, 48), 48, image.Rect(12, 0, 36, 48)},
+		{image.Pt(1, 2048), 256, image.Rect(127, 0, 128, 256)},
+	} {
+		icon, err := DecodeWindowIcon(windowIconPNG(test, scenario.size))
+		if err != nil {
+			test.Fatal(err)
+		}
+		if _, err := icon.Apply(0); err == nil {
+			test.Fatal("空 HWND 应返回错误")
+		}
+		side := int(binary.LittleEndian.Uint32(icon.dib[4:]))
+		if side != scenario.side || int(binary.LittleEndian.Uint32(icon.dib[8:])) != side*2 {
+			test.Fatalf("输入 %v 生成的 DIB 画布尺寸异常", scenario.size)
+		}
+		for row := range side {
+			for column := range side {
+				offset := 40 + 4*((side-1-row)*side+column)
+				alpha := icon.dib[offset+3]
+				inside := image.Pt(column, row).In(scenario.want)
+				if (inside && alpha < 254) || (!inside && alpha != 0) {
+					test.Fatalf("输入 %v 在 (%d,%d) 的 alpha 为 %d，预期内容区域 %v", scenario.size, column, row, alpha, scenario.want)
+				}
+			}
+		}
 	}
 }

@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"syscall"
 	"unsafe"
+
+	"golang.org/x/image/draw"
 )
 
 // Windows 按窗口设置 AppUserModelID 所需的最小 COM 互操作。
@@ -136,31 +138,55 @@ const (
 	iconSmall  = 0
 	iconBig    = 1
 	iconResVer = 0x00030000
-	// 图标位图头 + 系统要求的上限，用于拒绝异常大图。
-	maxIconSide = 256
+	// 输入沿用安装器的 PNG 重编码边界，窗口位图另设尺寸上限。
+	maxWindowIconBytes  = 1 << 20
+	maxWindowIconPixels = 1 << 20
+	maxWindowIconSide   = 2048
+	maxIconSide         = 256
 )
 
-// SetWindowIconFromPNG 把 PNG 设为窗口的大/小图标，返回销毁图标句柄的清理函数。
-//
-// 先把 PNG 解码为 32bpp DIB（RT_ICON 布局）再调用 CreateIconFromResourceEx，
-// 不依赖 PNG 是否被系统直接接受。调用方应在窗口销毁时执行 release，避免 GDI
-// 句柄泄漏；失败时返回错误且窗口图标保持不变。
-func SetWindowIconFromPNG(hwnd uintptr, pngData []byte) (func(), error) {
-	if hwnd == 0 {
-		return nil, errors.New("windows: window handle is empty")
+// WindowIcon 只持有已准备好的位图，可在后台创建，尚未分配 GDI 句柄。
+type WindowIcon struct {
+	dib []byte
+}
+
+// DecodeWindowIcon 在完整解码前检查尺寸，将图标等比缩小并居中到透明方形画布。
+func DecodeWindowIcon(pngData []byte) (*WindowIcon, error) {
+	if len(pngData) > maxWindowIconBytes {
+		return nil, errors.New("windows: icon PNG exceeds size limit")
+	}
+	config, err := png.DecodeConfig(bytes.NewReader(pngData))
+	if err != nil {
+		return nil, fmt.Errorf("windows: read icon PNG header: %w", err)
+	}
+	width, height := config.Width, config.Height
+	if width > maxWindowIconSide || height > maxWindowIconSide || width*height > maxWindowIconPixels {
+		return nil, fmt.Errorf("windows: icon size %dx%d is unsupported", width, height)
 	}
 	img, err := png.Decode(bytes.NewReader(pngData))
 	if err != nil {
 		return nil, fmt.Errorf("windows: decode icon PNG: %w", err)
 	}
-	bounds := img.Bounds()
-	width, height := bounds.Dx(), bounds.Dy()
-	if width <= 0 || height <= 0 || width > maxIconSide || height > maxIconSide {
-		return nil, fmt.Errorf("windows: icon size %dx%d is unsupported", width, height)
+	longest := max(width, height)
+	side := min(longest, maxIconSide)
+	if width != side || height != side {
+		width = max(1, (width*side+longest/2)/longest)
+		height = max(1, (height*side+longest/2)/longest)
+		canvas := image.NewRGBA(image.Rect(0, 0, side, side))
+		target := image.Rect(0, 0, width, height).Add(image.Pt((side-width)/2, (side-height)/2))
+		draw.CatmullRom.Scale(canvas, target, img, img.Bounds(), draw.Src, nil)
+		img = canvas
 	}
-	dib := iconDIB(img, width, height)
+	return &WindowIcon{dib: iconDIB(img, side, side)}, nil
+}
+
+// Apply 给窗口设置大、小图标，调用方在窗口关闭时释放本次创建的句柄。
+func (icon *WindowIcon) Apply(hwnd uintptr) (func(), error) {
+	if hwnd == 0 || icon == nil || len(icon.dib) == 0 {
+		return nil, errors.New("windows: window handle or icon is empty")
+	}
 	handle, _, _ := procCreateIconFromResEx.Call(
-		uintptr(unsafe.Pointer(&dib[0])), uintptr(len(dib)), 1, iconResVer, 0, 0, 0,
+		uintptr(unsafe.Pointer(&icon.dib[0])), uintptr(len(icon.dib)), 1, iconResVer, 0, 0, 0,
 	)
 	if handle == 0 {
 		return nil, errors.New("windows: CreateIconFromResourceEx failed")
@@ -168,7 +194,15 @@ func SetWindowIconFromPNG(hwnd uintptr, pngData []byte) (func(), error) {
 	procSendMessageW.Call(hwnd, wmSetIcon, iconBig, handle)
 	procSendMessageW.Call(hwnd, wmSetIcon, iconSmall, handle)
 
-	return func() { procDestroyIcon.Call(handle) }, nil
+	return func() {
+		// 窗口清理可能早于 HWND 销毁，只解绑自己仍持有的图标。
+		for _, kind := range []uintptr{iconBig, iconSmall} {
+			if current, _, _ := procSendMessageW.Call(hwnd, wmGetIcon, kind, 0); current == handle {
+				procSendMessageW.Call(hwnd, wmSetIcon, kind, 0)
+			}
+		}
+		procDestroyIcon.Call(handle)
+	}, nil
 }
 
 // iconDIB 把图像编码为 CreateIconFromResourceEx 接受的 32bpp 图标位图。

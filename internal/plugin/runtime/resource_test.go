@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -15,6 +16,22 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
+
+func TestDynamicSearchExcludesGrantedResource(test *testing.T) {
+	store, record, _ := sessionFixture(test, "ignored", func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Resource}
+	})
+	options := sessionOptions()
+	options.DynamicSearch = true
+	session, err := New(test.Context(), store, record.Manifest.ID, record.TransactionID, options)
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(session.Close)
+	if session.resources != nil || slices.Contains(session.sandbox().Capabilities.Host, ResourceReadMethod) {
+		test.Fatal("dynamic search exposed package resource reads")
+	}
+}
 
 type resourceReaderFunc func(context.Context, string, string, string, install.ResourcePolicy) (install.Resource, error)
 

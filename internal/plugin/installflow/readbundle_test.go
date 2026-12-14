@@ -70,3 +70,28 @@ func TestInstallerReadBundleUnavailableWithoutStore(t *testing.T) {
 		t.Fatalf("unconfigured ReadBundle() error = %v, want ErrUnavailable", err)
 	}
 }
+
+func TestInstallerReadResourceFollowsStore(test *testing.T) {
+	policy := install.ResourcePolicy{ManifestBytes: 1 << 16, ResourceBytes: 1 << 20, Host: testPolicy().Host}
+	unopened := New(test.Context(), test.TempDir(), Options{}, nil)
+	if _, err := unopened.ReadResource(test.Context(), "dev.example.x", "AAAAAAAAAAAAAAAAAAAAAAAAAA", "icon.png", policy); !errors.Is(err, ErrUnavailable) {
+		test.Fatalf("unopened ReadResource() error = %v, want ErrUnavailable", err)
+	}
+	installer, _, record := newEnabledInstaller(test)
+	read := func(transaction string) (install.Resource, error) {
+		return installer.ReadResource(test.Context(), record.Manifest.ID, transaction, record.Manifest.Entry, policy)
+	}
+	resource, err := read(record.TransactionID)
+	if err != nil || resource.Record.TransactionID != record.TransactionID || string(resource.Data) != "console.log('1.0.0');" {
+		test.Fatalf("ReadResource() = %+v, %v", resource, err)
+	}
+	if _, err := read("AAAAAAAAAAAAAAAAAAAAAAAAAA"); !errors.Is(err, install.ErrTransactionConflict) {
+		test.Fatalf("stale ReadResource() error = %v, want ErrTransactionConflict", err)
+	}
+	if err := installer.Close(); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := read(record.TransactionID); !errors.Is(err, ErrUnavailable) {
+		test.Fatalf("closed ReadResource() error = %v, want ErrUnavailable", err)
+	}
+}

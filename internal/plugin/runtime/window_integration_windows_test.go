@@ -3,6 +3,7 @@
 package runtime
 
 import (
+	"encoding/base64"
 	"encoding/json/v2"
 	"strings"
 	"testing"
@@ -21,13 +22,17 @@ const windowPluginSource = `import { mount, signal, Text, View, host } from "nsg
 export function Child(props) {
   const entry = signal("ready");
   const storage = signal("waiting");
+  const resource = signal("waiting");
   host.on("plugin.entry.update", value => entry.set(JSON.stringify(value)));
   host.call("plugin.storage.setItem", {version: 1, key: "subwindow", value: "written"})
     .then(() => storage.set("written"), error => storage.set("error:" + error.code));
+  host.call("plugin.resource.read", {version: 1, path: "assets/data.bin"})
+    .then(result => resource.set(result.data), error => resource.set("error:" + error.code));
   return <View>
     <Text testID="plugin-child-window">{props.label}</Text>
     <Text testID="plugin-child-entry-update">{entry}</Text>
     <Text testID="plugin-child-storage">{storage()}</Text>
+    <Text testID="plugin-child-resource">{resource()}</Text>
   </View>;
 }
 const output = signal("waiting");
@@ -61,11 +66,13 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 		t.Skip("需要 Windows 原生窗口")
 	}
 	code := compileSessionSource(t, windowPluginSource)
-	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
-		record.Manifest.Capabilities = []string{capability.Storage, capability.WindowCreateManage}
+	store, record, root := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.Storage, capability.WindowCreateManage, capability.Resource}
 		record.Manifest.Singleton = true
 		record.Manifest.Entries = []manifest.Entry{{Code: "clock", Title: "Clock"}}
 	})
+	data := []byte("child resource")
+	writeResourceFixture(t, root, record, data)
 	options := sessionOptions()
 	options.EntryCode = "clock"
 	options.Storage = store
@@ -118,6 +125,12 @@ func TestWindowHostCreatesAndManagesNativePluginWindow(t *testing.T) {
 	})
 	if got := child.Find("id:plugin-child-storage").Text; got != "written" {
 		t.Fatalf("subwindow storage result = %q", got)
+	}
+	child.WaitUntil(5*time.Second, func() bool {
+		return child.Find("id:plugin-child-resource").Text != "waiting"
+	})
+	if got := child.Find("id:plugin-child-resource").Text; got != base64.StdEncoding.EncodeToString(data) {
+		t.Fatalf("subwindow resource result = %q", got)
 	}
 	pluginData, err := store.PluginStorage(record.Manifest.ID)
 	if err != nil {

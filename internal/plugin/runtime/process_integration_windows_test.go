@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/tsx/bundler"
 
 	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -125,6 +127,32 @@ func processSessionFixtureWithCapability(t *testing.T, source, capabilityName st
 		t.Fatal(err)
 	}
 	return store, record, root
+}
+
+func playgroundProcessSession(t *testing.T) *Session {
+	t.Helper()
+	project := os.Getenv("NSPARK_EXAMPLE_PROJECT")
+	if project == "" {
+		t.Skip("需用 NSPARK_EXAMPLE_PROJECT 指定本地插件测试台源码目录")
+	}
+	source, err := bundler.Compile(os.DirFS(project), "src/main.tsx")
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, record, root := sessionFixture(t, source, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.ProcessLaunch}
+		record.Manifest.Processes = []manifest.Process{{ID: "calculator", Path: "tools/calculator.exe"}}
+	})
+	helperPath := filepath.Join(root, filepath.FromSlash(record.Directory), "tools", "calculator.exe")
+	if err := os.MkdirAll(filepath.Dir(helperPath), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	build := exec.CommandContext(t.Context(), "go", "build", "-o", helperPath, filepath.Join(project, "tools", "calculator.go"))
+	build.Dir = project
+	if output, err := build.CombinedOutput(); err != nil {
+		t.Fatalf("构建示例计算器辅助程序失败: %v\n%s", err, output)
+	}
+	return newFixtureSession(t, t.Context(), store, record)
 }
 
 func TestProcessHostQueriesRegisteredHelper(t *testing.T) {
@@ -371,5 +399,29 @@ func TestProcessHostStopsChildOnSessionClose(t *testing.T) {
 	}
 	if child.cmd.ProcessState == nil || child.cmd.ProcessState.Success() {
 		t.Fatalf("helper remained running after Session close: %+v", child.cmd.ProcessState)
+	}
+}
+
+func TestPlaygroundProcessDemo(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生进程启动")
+	}
+	session := playgroundProcessSession(t)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	}, nsgotest.Size(800, 620))
+	app.WaitFor("id:title-search-card", 5*time.Second)
+	app.ScrollIntoView("id:process-card")
+	app.Press("id:run-helper-process")
+	app.WaitUntil(15*time.Second, func() bool {
+		return strings.HasPrefix(app.FindMounted("id:process-status").Text, "验证成功：12 + 30 = 42")
+	})
+	status := app.FindMounted("id:process-status").Text
+	if !strings.HasPrefix(status, "验证成功：12 + 30 = 42（PID ") || !strings.HasSuffix(status, "）") {
+		t.Fatalf("示例辅助程序结果 = %q", status)
 	}
 }

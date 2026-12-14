@@ -48,6 +48,16 @@ type Options struct {
 	// RunDataMigration 在确认阶段执行受控迁移入口。回调负责关闭旧运行会话、
 	// 创建并运行候选迁移会话；返回的代次必须来自传入 Session。
 	RunDataMigration func(context.Context, *install.Session) (*pluginstorage.DataMigration, func(), error)
+	// UninstallCleanup 提供应用层在卸载提交后清理宿主资源的回调。
+	// 回调运行在安装 worker，必须自行把图线程资源投递回拥有它的线程。
+	UninstallCleanup UninstallCleanupHooks
+}
+
+// UninstallCleanupHooks 描述卸载后由宿主负责的持久化清理步骤。
+// 两个回调均未配置时，新卸载只登记目录清理。已登记的宿主步骤缺少回调时保留待重试。
+type UninstallCleanupHooks struct {
+	ClearStorage func(context.Context, string) error
+	ResetGrants  func(context.Context, string) error
 }
 
 // DefaultPolicy 返回正式本地安装使用的显式策略副本。

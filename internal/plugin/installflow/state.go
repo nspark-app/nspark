@@ -46,10 +46,17 @@ type State struct {
 	Preview  *install.Preview
 	// EnabledResult 只包含本次启用动作已确认的精确记录，不表示能力已授权或插件已运行。
 	// 同值成功也会设置；未提交失败或结果不确定时保持 nil。
-	EnabledResult    *catalog.Record
-	Message          string
-	Error            bool
-	RecoveryRequired bool
+	EnabledResult     *catalog.Record
+	Message           string
+	Error             bool
+	RecoveryRequired  bool
+	uninstallRevision uint64
+}
+
+// ConfirmedUninstallSnapshot 仅对已提交卸载或刷新已核实清单的当次快照生效。
+// 即使清理失败，搜索仍应使用这份清单。后续操作不能沿用旧的确认。
+func (state State) ConfirmedUninstallSnapshot() bool {
+	return state.Revision != 0 && state.uninstallRevision == state.Revision
 }
 
 // Clone 不与来源共享清单切片或当前安装记录。

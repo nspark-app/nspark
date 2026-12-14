@@ -125,6 +125,8 @@ func TestPluginSearchIndexEligibleStates(t *testing.T) {
 		{name: "unavailable", state: installflow.State{Phase: installflow.Unavailable}},
 		{name: "closed", state: installflow.State{Phase: installflow.Closed}},
 		{name: "idle error", state: installflow.State{Phase: installflow.Idle, Error: true}},
+		{name: "unconfirmed cleanup", state: installflow.State{Phase: installflow.Idle, Error: true, Message: installflow.MessageUninstallTempFailed}},
+		{name: "unconfirmed removal", state: installflow.State{Phase: installflow.Removing, Message: installflow.MessageUninstalled}},
 		{name: "committed cleanup error", state: installflow.State{Phase: installflow.Complete, Error: true}},
 		{name: "recovery", state: installflow.State{Phase: installflow.Idle, RecoveryRequired: true}},
 	} {

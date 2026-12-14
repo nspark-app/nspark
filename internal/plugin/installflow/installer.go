@@ -818,11 +818,12 @@ func (p *Installer) handleRefresh(ctx context.Context) {
 
 		return
 	}
-	dataCleanupFailed, tempCleanupFailed, cleanupErr := p.retryUninstallCleanup(ctx)
+	cleanupMessage, cleanupErr := p.retryUninstallCleanup(ctx)
 
 	records := p.storeSnapshot()
 	p.mu.Lock()
 	p.state.Records = records
+	p.state.Revision++
 	switch {
 	case cleanupErr != nil:
 		p.blocked = true
@@ -830,57 +831,67 @@ func (p *Installer) handleRefresh(ctx context.Context) {
 		p.state.Message = MessageUninstallRecovery
 		p.state.Error = true
 		p.state.RecoveryRequired = true
-	case dataCleanupFailed:
-		p.state.Message = MessageUninstallDataFailed
+	case cleanupMessage != "":
+		p.state.Message = cleanupMessage
 		p.state.Error = true
-	case tempCleanupFailed:
-		p.state.Message = MessageUninstallTempFailed
-		p.state.Error = true
-	case p.state.Message == MessageUninstallDataFailed || p.state.Message == MessageUninstallTempFailed:
+		p.state.uninstallRevision = p.state.Revision
+	case !hasSession || p.state.Message == MessageUninstallDataFailed ||
+		p.state.Message == MessageUninstallTempFailed ||
+		p.state.Message == MessageUninstallHostCleanupFailed:
 		p.state.Message = ""
 		p.state.Error = false
 	}
-	if !hasSession {
-		if cleanupErr == nil {
-			p.state.Phase = Idle
-		}
-		if !dataCleanupFailed && !tempCleanupFailed && cleanupErr == nil {
-			p.state.Message = ""
-			p.state.Error = false
-		}
+	if !hasSession && cleanupErr == nil {
+		p.state.Phase = Idle
 	}
 	p.pending = false
+	snapshot := p.state.Clone()
+	publish := p.publish
 	p.mu.Unlock()
-	p.publishState()
+	if publish != nil {
+		publish(snapshot)
+	}
 }
 
 // retryUninstallCleanup 只执行 Store 持久化记录的卸载后清理步骤。
 //
 // 成功步骤会先写完成标记，再允许后续刷新或重启继续其他步骤；新事务已安装时，
 // Store 会丢弃旧意图而不触碰按插件 ID 共享的数据目录。
-func (p *Installer) retryUninstallCleanup(ctx context.Context) (dataFailed, tempFailed bool, resultErr error) {
+func (p *Installer) retryUninstallCleanup(ctx context.Context) (string, error) {
 	cleanups, err := p.store.PendingUninstallCleanups(ctx)
 	if err != nil {
-		return false, false, err
+		return "", err
 	}
+	var message string
 	for _, cleanup := range cleanups {
-		if cleanup.TempPending {
-			if err := p.removePluginTemp(ctx, cleanup.PluginID); err != nil {
-				tempFailed = true
-			} else if err := p.store.CompleteUninstallTempCleanup(ctx, cleanup.PluginID, cleanup.TransactionID); err != nil {
-				return dataFailed, true, err
+		for _, step := range []struct {
+			pending  bool
+			run      func(context.Context, string) error
+			complete func(context.Context, string, string) error
+			failure  string
+		}{
+			{cleanup.TempPending, p.removePluginTemp, p.store.CompleteUninstallTempCleanup, MessageUninstallTempFailed},
+			{cleanup.DataPending, p.removePluginData, p.store.CompleteUninstallDataCleanup, MessageUninstallDataFailed},
+			{cleanup.LegacyStoragePending, p.options.UninstallCleanup.ClearStorage, p.store.CompleteUninstallLegacyStorageCleanup, MessageUninstallHostCleanupFailed},
+			{cleanup.GrantPending, p.options.UninstallCleanup.ResetGrants, p.store.CompleteUninstallGrantCleanup, MessageUninstallHostCleanupFailed},
+		} {
+			if !step.pending {
+				continue
 			}
-		}
-		if cleanup.DataPending {
-			if err := p.removePluginData(ctx, cleanup.PluginID); err != nil {
-				dataFailed = true
-			} else if err := p.store.CompleteUninstallDataCleanup(ctx, cleanup.PluginID, cleanup.TransactionID); err != nil {
-				return true, tempFailed, err
+			// 单项失败保留待办并继续其他步骤，只有日志错误需要停止写入。
+			if step.run == nil || step.run(ctx, cleanup.PluginID) != nil {
+				if message == "" || step.failure == MessageUninstallDataFailed {
+					message = step.failure
+				}
+				continue
+			}
+			if err := step.complete(ctx, cleanup.PluginID, cleanup.TransactionID); err != nil {
+				return "", err
 			}
 		}
 	}
 
-	return dataFailed, tempFailed, nil
+	return message, nil
 }
 
 // handlePrepare 打开安装根、准备会话并发布预览；准备失败时不发布半成品。
@@ -895,10 +906,21 @@ func (p *Installer) handlePrepare(ctx context.Context, command pluginWorkerComma
 	p.mu.Unlock()
 	p.publishState()
 
+	firstOpen := p.store == nil
 	if err := p.ensureStore(ctx); err != nil {
 		p.finishFailure(err, false)
 
 		return
+	}
+	// 启动时文件交付可能占用自动刷新槽位，只在首次打开时补做恢复。
+	var cleanupMessage string
+	if firstOpen {
+		var cleanupErr error
+		cleanupMessage, cleanupErr = p.retryUninstallCleanup(ctx)
+		if cleanupErr != nil {
+			p.finishFailure(install.ErrNeedsRecovery, false)
+			return
+		}
 	}
 
 	p.mu.Lock()
@@ -954,8 +976,8 @@ func (p *Installer) handlePrepare(ctx context.Context, command pluginWorkerComma
 	p.sessionEpoch = epoch
 	p.state.Preview = &preview
 	p.state.Phase = Previewing
-	p.state.Message = ""
-	p.state.Error = false
+	p.state.Message = cleanupMessage
+	p.state.Error = cleanupMessage != ""
 	p.state.RecoveryRequired = false
 	p.pending = false
 	p.mu.Unlock()

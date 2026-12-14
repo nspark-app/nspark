@@ -91,16 +91,9 @@ func pluginSearchEntries(records []catalog.Record) ([]search.Entry, error) {
 // pluginSearchIndex 仅为稳定的安装快照或已确认的状态结果构建索引。
 // 状态已发布但收尾失败时仍需应用禁用结果；未知结果保留 last-good，不猜测成功。
 func pluginSearchIndex(state installflow.State) *search.Index {
-	if pluginUninstallCommittedState(state) {
-		entries, err := pluginSearchEntries(state.Records)
-		if err != nil {
-			return nil
-		}
-		return search.NewIndex(entries)
-	}
 	stable := state.Phase == installflow.Idle || state.Phase == installflow.Complete
 	failed := state.Error || state.RecoveryRequired
-	if !stable || (failed && !pluginEnabledResultMatches(state)) {
+	if !stable || (failed && !state.ConfirmedUninstallSnapshot() && !pluginEnabledResultMatches(state)) {
 		return nil
 	}
 
@@ -109,21 +102,6 @@ func pluginSearchIndex(state installflow.State) *search.Index {
 		return nil
 	}
 	return search.NewIndex(entries)
-}
-
-// pluginUninstallCommittedState 识别已确认移除安装记录、但收尾清理仍失败的状态。
-// 这类状态必须清空搜索索引，不能因为 Error 保留已卸载插件的旧入口。
-func pluginUninstallCommittedState(state installflow.State) bool {
-	switch state.Message {
-	case installflow.MessageUninstalled,
-		installflow.MessageUninstalledDataCleared,
-		installflow.MessageUninstallDataFailed,
-		installflow.MessageUninstallTempFailed,
-		installflow.MessageUninstallFinalize:
-		return true
-	default:
-		return false
-	}
 }
 
 // pluginEnabledResultMatches 要求确认记录完整地存在于同一快照，不凭一个 bool 放宽失败门槛。

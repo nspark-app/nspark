@@ -1,17 +1,104 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io/fs"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 
+	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
+	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
+
+func TestPluginUninstallHostStorageAndGrants(test *testing.T) {
+	for _, scenario := range []struct {
+		name       string
+		deleteData bool
+		wantValue  string
+	}{
+		{name: "keep legacy storage", wantValue: "retained"},
+		{name: "delete legacy storage", deleteData: true},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			harness := startHostInstallHarness(test)
+			record := pluginSearchRecord(test, hostTestPluginID, true)
+			record.Manifest.Capabilities = []string{"plugin.storage"}
+			writeSearchInstallation(test, harness.root, record)
+			harness.app.Post(func() {
+				part := harness.scope.Child()
+				part.Run(func() {
+					part.ProvideStorage(hostTestPluginID, 0)
+					if err := part.Storage().SetItem("legacy", "retained"); err != nil {
+						test.Error(err)
+					}
+				})
+				part.Dispose()
+				if err := settingsview.SavePluginGrants(harness.scope, hostTestPluginID, record.Manifest.Capabilities, nil); err != nil {
+					test.Error(err)
+				}
+				harness.startup()
+			})
+			harness.app.Settle()
+			store := harness.store(test)
+			harness.app.WaitUntil(3*time.Second, func() bool { return len(harness.state(test).Records) == 1 })
+			harness.app.Post(func() {
+				if grants := harness.settings.Plugins.CapabilityGrants(record).Granted; len(grants) != 0 {
+					test.Errorf("卸载前的撤销记录无效：%v", grants)
+				}
+				harness.settings.Plugins.Uninstall(record, scenario.deleteData)
+			})
+			harness.app.WaitUntil(3*time.Second, func() bool { return harness.state(test).ConfirmedUninstallSnapshot() })
+			if state := harness.state(test); state.Error || len(state.Records) != 0 {
+				test.Fatalf("卸载状态异常：%+v", state)
+			}
+			if value := readPartition(test, harness.app, harness.scope, hostTestPluginID, "legacy"); value != scenario.wantValue {
+				test.Fatalf("旧分区值 = %q，期望 %q", value, scenario.wantValue)
+			}
+			harness.app.Post(func() {
+				if grants := harness.settings.Plugins.CapabilityGrants(record).Granted; !slices.Equal(grants, record.Manifest.Capabilities) {
+					test.Errorf("卸载未重置授权记录：%v", grants)
+				}
+			})
+			harness.app.Settle()
+			if pending, err := store.PendingUninstallCleanups(test.Context()); err != nil || len(pending) != 0 {
+				test.Fatalf("宿主清理完成后仍有记录：%+v, %v", pending, err)
+			}
+		})
+	}
+}
+
+// 令图线程先等待操作取消，再处理已排队的清理请求，模拟退出时的交错。
+func TestPluginUninstallCanceledPostSkipsCleanup(test *testing.T) {
+	var scope *core.Scope
+	app := nsgotest.StartApp(test, func(owner *core.Scope) { scope = owner }, testDesktopEnvironment())
+	app.Post(func() {
+		ctx, cancel := context.WithTimeout(test.Context(), 30*time.Millisecond)
+		defer cancel()
+		result := make(chan error, 1)
+		go func() {
+			result <- postPluginCleanup(ctx, scope, func() error {
+				test.Error("已取消的图线程回调仍执行了清理")
+				return nil
+			})
+		}()
+		select {
+		case err := <-result:
+			if !errors.Is(err, context.DeadlineExceeded) {
+				test.Errorf("等待超时返回 %v", err)
+			}
+		case <-time.After(time.Second):
+			test.Error("图线程等待清理时无法取消")
+		}
+	})
+	app.Settle()
+}
 
 // TestPluginUninstallFromDetailRemovesInstallation 走真实安装器、设置详情和二次确认，
 // 验证卸载完成快照、磁盘目录与列表状态，不执行夹具入口。

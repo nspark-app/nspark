@@ -38,7 +38,16 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 	pluginChangeTracker := &pluginTelemetryTracker{recordTelemetry: recordTelemetry}
 	var pendingGrants pluginGrantUpdate
-	pendingUninstallCleanup := newPluginUninstallCleanup()
+	options.UninstallCleanup = installflow.UninstallCleanupHooks{
+		ClearStorage: func(cleanupCtx context.Context, id string) error {
+			return postPluginCleanup(cleanupCtx, cx, func() error { return clearPluginStorage(cx, id) })
+		},
+		ResetGrants: func(cleanupCtx context.Context, id string) error {
+			return postPluginCleanup(cleanupCtx, cx, func() error {
+				return settingsview.ResetPluginGrants(cx, id)
+			})
+		},
+	}
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
 		candidate := pluginSearchIndex(snapshot)
@@ -57,30 +66,6 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	pluginChangeTracker.Seed(initial)
 	publishSnapshot(initial, pluginSearchIndex(initial))
 
-	// 卸载勾选“同时删除数据”时，等记录确认从快照移除后再清 NSGo 存储分区，
-	// 避免卸载失败却先丢数据。清理失败保留待处理标记，后续刷新或状态更新会重试。
-	cx.Run(func() {
-		cx.Effect(func() {
-			snapshot := state.Get()
-			if snapshot == nil {
-				return
-			}
-			attempted, failed := pendingUninstallCleanup.retry(*snapshot,
-				func(id string) error { return clearPluginStorage(cx, id) },
-				func(id string) error { return settingsview.ResetPluginGrants(cx, id) },
-			)
-			if !attempted {
-				return
-			}
-			if failed {
-				notice.Set(pluginMessageUninstallCleanupFailed)
-				return
-			}
-			if notice.GetUntracked() == pluginMessageUninstallCleanupFailed {
-				notice.Set("")
-			}
-		})
-	})
 	market := newMarketSession(ctx, cx, "", "", installer.PrepareExpected, notice)
 	market.prepareSource = installer.PrepareExpectedFromSource
 	// NSGo 逆序执行清理。先停止下载，再关闭安装器，最后由市场会话删除源包。
@@ -168,11 +153,6 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 						closePlugin(expected.Manifest.ID)
 					}
 				})
-				if err == nil {
-					// 受理后登记待清理项；未勾选时撤销此前的持久化数据清理标记。
-					// 卸载会移除安装记录，授权名单随后复位，重新安装回到默认确认。
-					pendingUninstallCleanup.schedule(expected.Manifest.ID, deleteData)
-				}
 				if cx.Disposed() {
 					return
 				}
@@ -468,78 +448,28 @@ func pluginPackagePath(paths []string) (string, error) {
 	return filename, nil
 }
 
-const pluginMessageUninstallCleanupFailed = "插件已卸载，但数据或权限清理未完成，请点击刷新后重试"
-
-// pluginUninstallCleanup 保存卸载提交后仍需完成的宿主侧清理。
-//
-// 它只在应用图线程访问；失败项保留在集合中，避免一次瞬时存储错误被
-// 当成成功吞掉。插件记录仍由安装器独立维护，清理失败不会恢复已卸载插件。
-type pluginUninstallCleanup struct {
-	data   map[string]struct{}
-	grants map[string]struct{}
-}
-
-func newPluginUninstallCleanup() *pluginUninstallCleanup {
-	return &pluginUninstallCleanup{
-		data:   make(map[string]struct{}),
-		grants: make(map[string]struct{}),
+// postPluginCleanup 将 NSGo 图线程资源清理投递给其拥有者，并等待结果。
+// Installer.Close 会取消操作 context，图线程退出时无需等待队列排空。
+func postPluginCleanup(ctx context.Context, cx *core.Scope, cleanup func() error) error {
+	if err := ctx.Err(); err != nil {
+		return err
 	}
-}
-
-// schedule 登记一次已受理卸载的后续清理动作。
-func (cleanup *pluginUninstallCleanup) schedule(id string, deleteData bool) {
-	if cleanup == nil || id == "" {
-		return
+	if cx == nil || cx.Disposed() {
+		return context.Canceled
 	}
-	if deleteData {
-		cleanup.data[id] = struct{}{}
-	} else {
-		delete(cleanup.data, id)
-	}
-	cleanup.grants[id] = struct{}{}
-}
-
-// retry 只处理已从安装快照移除的插件；失败项留待下一次状态更新重试。
-func (cleanup *pluginUninstallCleanup) retry(state installflow.State,
-	clearData func(string) error, resetGrants func(string) error,
-) (attempted, failed bool) {
-	if cleanup == nil {
-		return false, false
-	}
-	for id := range cleanup.data {
-		if stateHasRecord(state, id) {
-			continue
+	result := make(chan error, 1)
+	cx.Post(func() {
+		if ctx.Err() != nil {
+			return
 		}
-		attempted = true
-		if clearData == nil || clearData(id) != nil {
-			failed = true
-			continue
-		}
-		delete(cleanup.data, id)
+		result <- cleanup()
+	})
+	select {
+	case err := <-result:
+		return err
+	case <-ctx.Done():
+		return ctx.Err()
 	}
-	for id := range cleanup.grants {
-		if stateHasRecord(state, id) {
-			continue
-		}
-		attempted = true
-		if resetGrants == nil || resetGrants(id) != nil {
-			failed = true
-			continue
-		}
-		delete(cleanup.grants, id)
-	}
-
-	return attempted, failed
-}
-
-// stateHasRecord 报告快照中是否仍存在指定插件。
-func stateHasRecord(state installflow.State, id string) bool {
-	for _, record := range state.Records {
-		if record.Manifest.ID == id {
-			return true
-		}
-	}
-	return false
 }
 
 // clearPluginStorage 在图线程清空该插件 ID 的 NSGo 存储分区。

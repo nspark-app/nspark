@@ -137,20 +137,20 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record, deleteData bool) {
 	// 接收时已立即标记忙碌；worker 登记 active context 后再发布操作开始快照。
 	p.publishState()
-	result, err := p.store.UninstallWithData(ctx, expected, deleteData)
-	var dataFailed, tempFailed bool
+	result, err := p.uninstallStore(ctx, expected, deleteData)
+	var cleanupMessage string
 	if err == nil && result.Committed {
-		var cleanupErr error
-		dataFailed, tempFailed, cleanupErr = p.retryUninstallCleanup(ctx)
-		if cleanupErr != nil {
-			err = &install.CommitError{
-				State:     install.CommitPublished,
-				Committed: true,
-				Err:       cleanupErr,
-			}
-		}
+		cleanupMessage, err = p.retryUninstallCleanup(ctx)
 	}
-	p.finishUninstalled(expected, result, err, deleteData, dataFailed, tempFailed)
+	p.finishUninstalled(expected, result, err, deleteData, cleanupMessage)
+}
+
+func (p *Installer) uninstallStore(ctx context.Context, expected catalog.Record, deleteData bool) (install.UninstallResult, error) {
+	if p.options.UninstallCleanup.ClearStorage == nil && p.options.UninstallCleanup.ResetGrants == nil {
+		return p.store.UninstallWithData(ctx, expected, deleteData)
+	}
+
+	return p.store.UninstallWithHostCleanup(ctx, expected, deleteData)
 }
 
 // finishUninstalled 按真实提交点合并结果；已提交时记录必须从展示快照移除。
@@ -159,7 +159,7 @@ func (p *Installer) finishUninstalled(
 	result install.UninstallResult,
 	err error,
 	deleteData bool,
-	dataFailed, tempFailed bool,
+	cleanupMessage string,
 ) {
 	p.mu.Lock()
 	p.state.Phase = Idle
@@ -186,17 +186,15 @@ func (p *Installer) finishUninstalled(
 		p.state.Error = isError
 		p.state.RecoveryRequired = p.state.RecoveryRequired || blocked
 		p.blocked = p.blocked || blocked
-	} else if dataFailed {
-		// 插件文件已移除但数据目录未删干净：不阻塞后续安装，仅如实提示可重试。
-		p.state.Message = MessageUninstallDataFailed
-		p.state.Error = true
-	} else if tempFailed {
-		// 临时数据清理失败不影响持久化数据与后续安装，如实提示即可。
-		p.state.Message = MessageUninstallTempFailed
+	} else if cleanupMessage != "" {
+		p.state.Message = cleanupMessage
 		p.state.Error = true
 	}
 	// 完成结果和 Revision 必须在释放接收锁前一起捕获，不能让后续请求清空确认。
 	p.state.Revision++
+	if result.Committed {
+		p.state.uninstallRevision = p.state.Revision
+	}
 	snapshot := p.state.Clone()
 	publish := p.publish
 	p.mu.Unlock()

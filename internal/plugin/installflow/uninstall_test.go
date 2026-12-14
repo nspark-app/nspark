@@ -234,10 +234,114 @@ func TestPluginWorkerUninstallCleanupRetriesAfterRestart(t *testing.T) {
 	}
 }
 
+// 启动文件交付先占用安装器时仍应恢复旧分区清理，且不重复重置已处理的授权。
+func TestPluginWorkerUninstallHostCleanupOnFirstPrepare(test *testing.T) {
+	test.Parallel()
+	installer, dataDir, record := newEnabledInstaller(test)
+	storageCalls, grantCalls := 0, 0
+	hooks := UninstallCleanupHooks{
+		ClearStorage: func(_ context.Context, id string) error {
+			storageCalls++
+			if id != record.Manifest.ID {
+				test.Errorf("清理了错误的分区 %q", id)
+			}
+			if storageCalls == 1 {
+				return errors.New("storage temporarily unavailable")
+			}
+			return nil
+		},
+		ResetGrants: func(context.Context, string) error { grantCalls++; return nil },
+	}
+	installer.options.UninstallCleanup = hooks
+	if err := installer.UninstallWithData(record, true, nil); err != nil {
+		test.Fatal(err)
+	}
+	failed := waitForState(test, installer, "宿主清理失败", func(state State) bool {
+		return state.Phase == Idle && state.Message == MessageUninstallHostCleanupFailed
+	})
+	if !failed.Error || failed.RecoveryRequired || !failed.ConfirmedUninstallSnapshot() || len(failed.Records) != 0 ||
+		storageCalls != 1 || grantCalls != 1 {
+		test.Fatalf("首次清理异常：%+v, 分区 %d 次，授权 %d 次", failed, storageCalls, grantCalls)
+	}
+	failed.Revision++
+	if failed.ConfirmedUninstallSnapshot() {
+		test.Fatal("新快照沿用了旧卸载确认")
+	}
+	if err := installer.Close(); err != nil {
+		test.Fatal(err)
+	}
+
+	options := testOptions()
+	options.UninstallCleanup = hooks
+	reopened, _ := newTestInstaller(test, test.Context(), dataDir, options)
+	filename := testPackage(test, test.TempDir(), "startup.nspp", "1.0.1", true)
+	if err := reopened.Prepare(filename); err != nil {
+		test.Fatal(err)
+	}
+	preview := waitForState(test, reopened, "重启后直接预览", func(state State) bool { return state.Phase == Previewing })
+	if preview.Error || storageCalls != 2 || grantCalls != 1 {
+		test.Fatalf("重启恢复异常：%+v, 分区 %d 次，授权 %d 次", preview, storageCalls, grantCalls)
+	}
+}
+
+func TestPluginWorkerUninstallRetriesOnlyPendingGrants(test *testing.T) {
+	test.Parallel()
+	installer, _, record := newEnabledInstaller(test)
+	storageCalls, grantCalls := 0, 0
+	installer.options.UninstallCleanup = UninstallCleanupHooks{
+		ClearStorage: func(context.Context, string) error { storageCalls++; return nil },
+		ResetGrants: func(context.Context, string) error {
+			grantCalls++
+			if grantCalls < 3 {
+				return errors.New("grants temporarily unavailable")
+			}
+			return nil
+		},
+	}
+	if err := installer.UninstallWithData(record, true, nil); err != nil {
+		test.Fatal(err)
+	}
+	state := waitForState(test, installer, "授权清理失败", func(state State) bool { return state.Phase == Idle })
+	for attempt := 1; attempt <= 3; attempt++ {
+		if storageCalls != 1 || grantCalls != attempt || state.RecoveryRequired || len(state.Records) != 0 {
+			test.Fatalf("清理进度异常：%+v, 分区 %d 次，授权 %d 次", state, storageCalls, grantCalls)
+		}
+		if attempt == 3 {
+			if state.Error || state.Message != "" {
+				test.Fatalf("清理成功后仍然报错：%+v", state)
+			}
+			break
+		}
+		if !state.ConfirmedUninstallSnapshot() || !state.Error || state.Message != MessageUninstallHostCleanupFailed {
+			test.Fatalf("授权清理失败状态不符：%+v", state)
+		}
+		if err := installer.Refresh(); err != nil {
+			test.Fatal(err)
+		}
+		state = waitForState(test, installer, "刷新后重试授权清理", func(next State) bool {
+			return next.Revision > state.Revision && next.Phase == Idle
+		})
+	}
+}
+
 // 同 ID 重装后，即使未刷新就再次卸载，旧删除请求也不能覆盖新选择。
 func TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData(t *testing.T) {
 	t.Parallel()
 	installer, _, record := newEnabledInstaller(t)
+	storageCalls, grantCalls := 0, 0
+	installer.options.UninstallCleanup = UninstallCleanupHooks{
+		ClearStorage: func(context.Context, string) error {
+			storageCalls++
+			return errors.New("storage temporarily unavailable")
+		},
+		ResetGrants: func(context.Context, string) error {
+			grantCalls++
+			if grantCalls == 1 {
+				return errors.New("grants temporarily unavailable")
+			}
+			return nil
+		},
+	}
 	pluginData, err := installer.PluginStorage(record.Manifest.ID)
 	if err != nil {
 		t.Fatal(err)
@@ -277,6 +381,9 @@ func TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData(t *testing.T) 
 	if err := pluginData.SetItem(t.Context(), "state", "after reinstall"); err != nil {
 		t.Fatalf("SetItem() after reinstall = %v", err)
 	}
+	if storageCalls != 1 || grantCalls != 1 {
+		t.Fatalf("重装时执行了旧清理：分区 %d 次，授权 %d 次", storageCalls, grantCalls)
+	}
 	if err := installer.Uninstall(reinstalled.Records[0], nil); err != nil {
 		t.Fatal(err)
 	}
@@ -296,6 +403,9 @@ func TestPluginWorkerUninstallCleanupDoesNotDeleteReinstalledData(t *testing.T) 
 	})
 	if state.Error || attempts != 1 {
 		t.Fatalf("重新安装后错误重试旧清理：state=%+v attempts=%d", state, attempts)
+	}
+	if storageCalls != 1 || grantCalls != 2 {
+		t.Fatalf("重装后卸载应只重置新授权：分区 %d 次，授权 %d 次", storageCalls, grantCalls)
 	}
 	if value, found, err := pluginData.GetItem(t.Context(), "state"); err != nil || !found || value != "after reinstall" {
 		t.Fatalf("刷新误删了重新安装后的数据：(%q, %v, %v)", value, found, err)
@@ -395,17 +505,22 @@ func TestPluginWorkerUninstallWithDataKeepsDataWhenUninstallFails(t *testing.T) 
 func TestPluginWorkerUninstallConflictKeepsRecords(t *testing.T) {
 	t.Parallel()
 	installer, dataDir, record := newEnabledInstaller(t)
+	unexpectedCleanup := func(context.Context, string) error {
+		t.Error("冲突卸载执行了宿主清理")
+		return nil
+	}
+	installer.options.UninstallCleanup = UninstallCleanupHooks{ClearStorage: unexpectedCleanup, ResetGrants: unexpectedCleanup}
 
 	stale := record.Clone()
 	stale.Enabled = !stale.Enabled
 	revision := installer.Snapshot().Revision
-	if err := installer.Uninstall(stale, nil); err != nil {
+	if err := installer.UninstallWithData(stale, true, nil); err != nil {
 		t.Fatalf("Uninstall(stale) error = %v", err)
 	}
 	state := waitForState(t, installer, "卸载冲突", func(state State) bool {
 		return state.Revision > revision && state.Phase == Idle
 	})
-	if !state.Error || state.Message != MessageUninstallConflict ||
+	if !state.Error || state.ConfirmedUninstallSnapshot() || state.Message != MessageUninstallConflict ||
 		len(state.Records) != 1 || state.Records[0].Manifest.ID != record.Manifest.ID {
 		t.Fatalf("冲突结果不符：%+v", state)
 	}

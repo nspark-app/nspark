@@ -63,6 +63,15 @@ Describe 'NSpark Windows Private Bytes 采样' {
         $report.Series[1].Unknown | Should Be 66
     }
 
+    It '保留独立对照窗口的工况标识和预热后的统计' {
+        $script:options.Scenario = 'control-window'
+        $script:options.Samples = 2
+        $report = & $script:measure @options -WarmupSamples 1 | ConvertFrom-Json
+        $report.Scenario | Should Be 'control-window'
+        $report.StableAccountedHostBytes.Samples | Should Be 1
+        $report.StableAccountedHostBytes.Peak | Should Be 200
+    }
+
     It '宿主身份变化、重复登记、缺少登记进程或稳定区间为空时中止' {
         $script:options.Samples = 2
         $script:fixture.Reuse = 20

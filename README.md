@@ -495,6 +495,15 @@ Windows 原生应用测试已使用隔离的假凭据存储验证新增 WebDAV �
 
 ## Windows 内存采样
 
+开发回归可从仓库根目录运行以下命令。每轮为每个工况单独启动一个 NSGo Windows 原生测试进程，进程就绪后由外部脚本采集 Private Bytes，结束时复核窗口和插件状态。默认输出到系统临时目录下唯一的 `nspark-memory-*` 文件夹。每轮的 `report.json` 包含进程明细，`runtime.json` 记录同一 PID 在采样前后的 Go 堆、GC 计数和 `Sys - HeapReleased` 估算值。脚本不会强制 GC。
+
+```powershell
+./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Rounds 3 -Samples 60 -IntervalMs 1000 -WarmupSamples 10
+./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Scenarios control-window -Rounds 3
+```
+
+默认的 `cold-idle` 使用空安装目录和可见搜索页，`plugin` 从搜索打开自制 TSX 计数器并点击一次。两者使用正式应用的启动逻辑、系统设置索引与临时安装根，关闭市场自动刷新，省略开始菜单扫描。`control-window` 只在同一测试程序中打开一个 800×520 的文本窗口。运行时保持测试窗口可见，测试时钟在采样期间不推进。脚本保留系统缓存，数据包含测试框架开销。正式验收还需在发布构建、完整应用索引及选定的代表性插件上复测。
+
 在 PowerShell 7.2+ 中用 `scripts/Measure-NSparkMemory.ps1` 采集已启动的宿主及其直接子进程。冷启动空闲使用 `cold-idle`，代表性插件稳定运行时使用 `plugin`。按同一机器和构建分别重复采样，每轮在 `Conditions` 中记录硬件、电源、显示器和缩放、初始化与静置步骤、插件组合及轮次。下面假设 `$hostProcessId`、`$build` 和 `$conditions` 已填写为本轮核对过的宿主 PID、构建提交和模式、测试条件。
 
 ```powershell

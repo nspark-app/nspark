@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateRange(1, 2147483647)][int]$HostProcessId,
-    [Parameter(Mandatory)][ValidateSet('cold-idle', 'plugin')][string]$Scenario,
+    [Parameter(Mandatory)][ValidateSet('cold-idle', 'plugin', 'control-window')][string]$Scenario,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Build,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Conditions,
     [ValidateRange(1, 86400)][int]$Samples = 60,

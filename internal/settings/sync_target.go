@@ -876,7 +876,7 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 				BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, Children: children})
 	}
 	if conflicts.Checking {
-		rows = append(rows, core.Text{Content: "正在核对插件清单…", Style: core.Style{Color: colors.subtle, FontSize: 12}})
+		rows = append(rows, core.Text{Content: "正在核对同步配置…", Style: core.Style{Color: colors.subtle, FontSize: 12}})
 	}
 	if conflicts.Problem != "" {
 		rows = append(rows, core.Text{Role: core.RoleAlert, Content: conflicts.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
@@ -1482,7 +1482,9 @@ func SyncTargetError(err error) string {
 		return "先前同步的远端文件已丢失，请核对目标地址和远端文件。"
 	case errors.Is(err, syncflow.ErrGenerationChanged):
 		return "远端文件与本机基线的同步代次不同，请核对目标和文件版本。"
-	case errors.Is(err, syncflow.ErrUnresolved), errors.Is(err, syncflow.ErrInvalidResolution):
+	case errors.Is(err, syncflow.ErrInvalidResolution):
+		return "当前选择无法生成有效的同步配置，请调整冲突选择。"
+	case errors.Is(err, syncflow.ErrUnresolved):
 		return "请为每个同步冲突选择要保留的值。"
 	case errors.Is(err, syncremote.ErrUnauthorized):
 		return "远端拒绝访问，请检查本机访问凭据和账户权限。"

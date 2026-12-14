@@ -967,7 +967,7 @@ func (host *syncTargetHost) setPreviewChoice(index int, choice settingsview.Sync
 			}
 			result := &settingsview.SyncPreviewConflicts{Items: items, PluginChanges: changes}
 			if err != nil {
-				result.Problem = "当前选择无法生成有效的插件清单，请调整冲突选择。"
+				result.Problem = settingsview.SyncTargetError(syncflow.ErrInvalidResolution)
 			}
 			current.PreviewConflicts = result
 			host.state.Set(current)
@@ -1021,7 +1021,11 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 			return
 		}
 	}
-	if state.PreviewConflicts.Problem != "" || slices.ContainsFunc(state.PreviewConflicts.PluginChanges, settingsview.SyncPluginChange.Blocked) {
+	if state.PreviewConflicts.Problem != "" {
+		done(syncflow.ErrInvalidResolution)
+		return
+	}
+	if slices.ContainsFunc(state.PreviewConflicts.PluginChanges, settingsview.SyncPluginChange.Blocked) {
 		done(settingsview.ErrSyncPluginApply)
 		return
 	}

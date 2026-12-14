@@ -1201,6 +1201,14 @@ func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
 		if err := commit(settingsview.SyncPreviewChoiceLocal); !errors.Is(err, syncflow.ErrUnresolved) {
 			test.Fatalf("未核对的选择提交返回 %v", err)
 		}
+		// 首次同步没有共同基线，选它会删除必填的版本字段，不能误报本机版本不符。
+		invalid := choose(settingsview.SyncPreviewChoiceBase)
+		if invalid.Problem != settingsview.SyncTargetError(syncflow.ErrInvalidResolution) || len(invalid.PluginChanges) != 0 {
+			test.Fatalf("无效配置仍显示旧的插件差异：%+v", invalid)
+		}
+		if err := commit(settingsview.SyncPreviewChoiceBase); !errors.Is(err, syncflow.ErrInvalidResolution) {
+			test.Fatalf("无效配置提交返回 %v", err)
+		}
 		app.Post(func() {
 			host.setPreviewChoice(0, settingsview.SyncPreviewChoiceLocal)
 			host.setPreviewChoice(0, settingsview.SyncPreviewChoiceRemote)

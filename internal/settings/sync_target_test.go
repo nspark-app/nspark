@@ -756,6 +756,8 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 		{syncremote.ErrUnauthorized, "账户权限"},
 		{syncremote.ErrUnavailable, "网络"},
 		{syncflow.ErrRemoteMissing, "远端文件已丢失"},
+		{syncflow.ErrUnresolved, "每个同步冲突"},
+		{syncflow.ErrInvalidResolution, "有效的同步配置"},
 		{syncdata.ErrDataUnavailable, "本机自定义数据"},
 		{ErrSyncPluginApply, "插件"},
 		{context.DeadlineExceeded, "超时"},

@@ -50,8 +50,8 @@ func aboutSettingsPage(scope *core.Scope, settings Options, colors settingsTheme
 			return settings.About.LastPluginError != nil && settings.About.LastPluginError() != ""
 		}, Then: func(*core.Scope) core.Node {
 			return core.Text{TestID: "app-settings-about-last-plugin-error",
-				Content: "最近插件错误：" + settings.About.LastPluginError(),
-				Style:   core.Style{Color: colors.subtle, FontSize: 12}}
+				ContentFunc: func() string { return "最近插件错误：" + settings.About.LastPluginError() },
+				Style:       core.Style{Color: colors.subtle, FontSize: 12}}
 		}},
 		base.Button{TestID: "app-settings-about-check-updates", Label: "检查 NSpark 更新",
 			Style: core.Style{Height: core.Pt(38), Direction: core.Row, AlignItems: core.AlignCenter,

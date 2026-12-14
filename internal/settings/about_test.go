@@ -41,6 +41,37 @@ func TestAboutPageShowsVersionAndCheckUpdates(t *testing.T) {
 	}
 }
 
+func TestAboutTracksLatestPluginError(t *testing.T) {
+	const (
+		selector = "id:app-settings-about-last-plugin-error"
+		first    = "插件启动失败，请返回搜索重试。(NSP-PLUGIN-001)"
+		latest   = "插件运行出错，已结束。(NSP-PLUGIN-003)"
+	)
+	var failure *core.Signal[string]
+	app := nsgotest.StartApp(t, func(cx *core.Scope) {
+		failure = core.NewSignal(cx, "")
+		openSettingsTestContent(t, cx, Content(cx, Options{
+			Section: core.NewSignal(cx, SectionAbout), About: AboutOptions{LastPluginError: failure.Get},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(t, app)
+	if surface.Exists(selector) {
+		t.Fatal("尚无插件错误时显示了诊断行")
+	}
+	for _, message := range []string{first, latest} {
+		app.Post(func() { failure.Set(message) })
+		app.Settle()
+		if got := surface.Find(selector).Text; got != "最近插件错误："+message {
+			t.Fatalf("最近插件错误 = %q，期望显示 %q", got, message)
+		}
+	}
+	app.Post(func() { failure.Set("") })
+	app.Settle()
+	if surface.Exists(selector) {
+		t.Fatal("清空插件错误后仍显示诊断行")
+	}
+}
+
 func TestAboutWithoutUpdateSourceIsHonest(t *testing.T) {
 	app := nsgotest.StartApp(t, func(cx *core.Scope) {
 		openSettingsTestContent(t, cx, Content(cx, Options{

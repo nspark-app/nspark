@@ -88,8 +88,7 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 	case state.Busy():
 		parts = append(parts, pluginSettingsBusyView(colors, settings.Plugins, state))
 	case state.Phase == installflow.Previewing && state.Preview != nil:
-		preview := state.Preview.Clone()
-		parts = append(parts, pluginPreviewBody(window, settings.Plugins, colors, preview, riskOpen))
+		parts = append(parts, pluginPreviewBody(window, settings.Plugins, colors, state, riskOpen))
 	case state.Phase == installflow.CleanupFailed:
 		parts = append(parts, pluginSettingsCleanupFailedView(colors, settings.Plugins))
 	case state.Phase == installflow.Complete:
@@ -840,7 +839,7 @@ func pluginSettingsBusyText(state installflow.State) string {
 func pluginSettingsCompleteView(colors settingsTheme, plugins InstallViewOptions,
 	state installflow.State,
 ) core.Node {
-	note := "安装已完成，新装插件默认启用并可在搜索中使用；更新保留原启用状态。安装过程不会运行插件；基础声明能力默认授权，读取/写入文件及运行辅助程序等敏感能力会在首次调用时单独确认，也可在插件详情中管理。"
+	note := "新装插件默认启用，更新保留原启用状态和持续声明的权限决定。新增基础权限随安装确认，新增敏感权限在首次调用时单独确认。可在插件详情中管理权限。"
 	if state.Error {
 		note = "安装登记已提交，但收尾未完成；已提交的安装记录不会自动回滚。"
 	}
@@ -932,8 +931,9 @@ func pluginSettingsRecoveryView(colors settingsTheme) core.Node {
 
 // pluginPreviewBody 绘制插件预览、安装入口和风险确认弹层。
 func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors settingsTheme,
-	preview install.Preview, riskOpen *core.Signal[bool],
+	state installflow.State, riskOpen *core.Signal[bool],
 ) core.Node {
+	preview := state.Preview.Clone()
 	action, effect, blocked := pluginPreviewAction(preview)
 
 	children := []core.Node{
@@ -990,7 +990,7 @@ func pluginPreviewBody(window *core.Scope, plugins InstallViewOptions, colors se
 		Children: actions,
 	})
 	if !blocked {
-		children = append(children, pluginRiskDialog(colors, plugins, preview, action, effect, riskOpen))
+		children = append(children, pluginRiskDialog(colors, plugins, preview, state.Revision, action, effect, riskOpen))
 	}
 
 	return core.View{
@@ -1214,9 +1214,14 @@ func pluginRiskSummary(preview install.Preview, effect string) string {
 	lines := []string{version, source, permissions}
 	if current := preview.Current; current != nil {
 		added := pluginAddedCapabilities(current.Manifest.Capabilities, preview.Manifest.Capabilities)
+		if slices.ContainsFunc(added, func(name string) bool { return !capability.NeedsConfirmation(name) }) {
+			lines = append(lines, "确认更新即同意新增基础能力，已撤销的原有能力保持关闭。")
+		}
 		if slices.ContainsFunc(added, capability.NeedsConfirmation) {
 			lines = append(lines, "新增敏感能力将在插件首次调用时重新确认。")
 		}
+	} else if len(preview.Manifest.Capabilities) > 0 {
+		lines = append(lines, "确认安装即同意基础能力，敏感能力将在首次调用时单独确认。")
 	}
 	if current := preview.Current; current != nil && current.Manifest.DataSchemaVersion != preview.Manifest.DataSchemaVersion {
 		lines = append(lines, "数据版本："+pluginPreviewDataSchemaLabel(current.Manifest.DataSchemaVersion, preview.Manifest.DataSchemaVersion))
@@ -1233,7 +1238,7 @@ func pluginRiskSummary(preview install.Preview, effect string) string {
 // 不设置 OnConfirm：Return 不会默认安装。只有右侧真实确认按钮才关闭弹层
 // 并调用 Confirm；取消、遮罩和 Esc 只关闭本弹层，预览仍然保留。
 func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
-	preview install.Preview, action, effect string, riskOpen *core.Signal[bool],
+	preview install.Preview, revision uint64, action, effect string, riskOpen *core.Signal[bool],
 ) core.Node {
 	warning := pluginRiskSummary(preview, effect)
 	title := "确认" + action + "「" + pluginPreviewDisplayName(preview) + "」"
@@ -1308,7 +1313,7 @@ func pluginRiskDialog(colors settingsTheme, plugins InstallViewOptions,
 							// 真实确认按钮才关闭弹层并提交会话。
 							riskOpen.Set(false)
 							if plugins.Confirm != nil {
-								plugins.Confirm()
+								plugins.Confirm(revision)
 							}
 						},
 						Children: []core.Node{core.Text{Content: "已知风险，继续" + action}},

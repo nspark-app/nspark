@@ -99,6 +99,11 @@ type hostInstallHarness struct {
 
 func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInstallHarness {
 	t.Helper()
+	return startHostInstallWithPolicy(t, installflow.DefaultPolicy(), startupPackages...)
+}
+
+func startHostInstallWithPolicy(t *testing.T, policy install.Policy, startupPackages ...string) *hostInstallHarness {
+	t.Helper()
 	requireWindowsStore(t)
 
 	startupPackages = slices.Clone(startupPackages)
@@ -115,7 +120,7 @@ func startHostInstallHarness(t *testing.T, startupPackages ...string) *hostInsta
 		showLauncher := func() { showPanelMode(h.panel, mode, panelModeLauncher) }
 		h.search = core.NewSignal(cx, search.NewIndex(nil))
 		options := installflow.Options{
-			Policy: installflow.DefaultPolicy(),
+			Policy: policy,
 			OpenStore: func(ctx context.Context, dataDir string) (*install.Store, error) {
 				// 即使被替换的测试根，也检查 NSGo 注入了真实且隔离的 DataDir。
 				if dataDir == "" || !filepath.IsAbs(dataDir) {
@@ -300,6 +305,112 @@ func TestPluginInstallPreviewRiskAndConfirm(t *testing.T) {
 	}
 	h.surface.Press("id:plugin-install-done")
 	h.surface.WaitFor("id:plugin-list", time.Second)
+}
+
+func TestPluginInstallUpdateReconcilesConfirmedPermissions(test *testing.T) {
+	policy := installflow.DefaultPolicy()
+	policy.Host.Capabilities = []string{"network", "plugin.storage", "filesystem.read", "filesystem.write"}
+	harness := startHostInstallWithPolicy(test, policy)
+	prepare := func(version string, declared ...string) {
+		test.Helper()
+		harness.deliver(hostPluginPackage(test, "update.nspp", version, func(value *manifest.Manifest) {
+			value.Capabilities = declared
+		}))
+		harness.surface.WaitFor("id:plugin-preview", 3*time.Second)
+	}
+	confirm := func() catalog.Record {
+		test.Helper()
+		harness.surface.Press("id:plugin-risk-open")
+		harness.surface.Press("id:plugin-risk-confirm")
+		harness.surface.WaitFor("id:plugin-install-complete", 3*time.Second)
+		state := harness.state(test)
+		if state.Error || len(state.Records) != 1 {
+			test.Fatalf("安装失败：%+v", state)
+		}
+		return state.Records[0]
+	}
+	plugins := harness.settings.Plugins
+	prepare("1.0.0", "network", "filesystem.read")
+	first := confirm()
+	harness.app.Post(func() {
+		plugins.SetCapabilityGrant(first, "network", false)
+		plugins.SetCapabilityGrant(first, "filesystem.read", true)
+	})
+	harness.app.Settle()
+	prepare("2.0.0", "network", "plugin.storage", "filesystem.write")
+	stale := harness.state(test).Revision
+	harness.surface.Press("id:plugin-preview-cancel")
+	harness.surface.WaitForGone("id:plugin-preview", 3*time.Second)
+	var grants settingsview.PluginPermissions
+	harness.app.Post(func() { grants = plugins.CapabilityGrants(first) })
+	harness.app.Settle()
+	if !slices.Equal(grants.Granted, []string{"filesystem.read"}) || grants.PolicyVersion != 2 {
+		test.Fatalf("取消预览改变了原有决定：%+v", grants)
+	}
+	prepare("2.0.0", "network", "plugin.storage", "filesystem.write")
+	harness.app.Post(func() { plugins.Confirm(stale) })
+	harness.app.Settle()
+	if state := harness.state(test); state.Phase != installflow.Previewing || state.Records[0].TransactionID != first.TransactionID {
+		test.Fatalf("旧预览确认替换了当前安装：%+v", state)
+	}
+	second := confirm()
+	harness.app.Post(func() {
+		plugins.SetCapabilityGrant(first, "network", true)
+		grants = plugins.CapabilityGrants(second)
+	})
+	harness.app.Settle()
+	if !slices.Equal(grants.Granted, []string{"plugin.storage"}) || !slices.Equal(grants.Pending, []string{"filesystem.write"}) {
+		test.Fatalf("更新未保留撤销或未正确处理新增权限：%+v", grants)
+	}
+	prepare("3.0.0", "network", "plugin.storage", "filesystem.read")
+	third := confirm()
+	harness.app.Post(func() { grants = plugins.CapabilityGrants(third) })
+	harness.app.Settle()
+	if !slices.Equal(grants.Granted, []string{"plugin.storage"}) || !slices.Equal(grants.Pending, []string{"filesystem.read"}) {
+		test.Fatalf("重新加入的文件权限应等待首次确认：%+v", grants)
+	}
+}
+
+func TestPluginGrantUpdateRequiresMatchingCommit(test *testing.T) {
+	current := pluginSearchRecord(test, hostTestPluginID, true)
+	current.Manifest.Capabilities = []string{"network"}
+	candidate := current.Clone()
+	candidate.Manifest.Version = "2.0.0"
+	candidate.Manifest.Capabilities = []string{"network", "plugin.storage"}
+	candidate.TransactionID = "new"
+	preview := install.Preview{Current: &current, Manifest: candidate.Manifest, Source: candidate.Source}
+	var scope *core.Scope
+	app := nsgotest.Start(test, func(cx *core.Scope) core.Node {
+		scope = cx
+		return core.View{}
+	})
+	var grants settingsview.PluginPermissions
+	var err error
+	app.Post(func() {
+		err = settingsview.SavePluginGrants(scope, hostTestPluginID, current.Manifest.Capabilities, nil)
+	})
+	app.Settle()
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, result := range []installflow.State{
+		{Revision: 8, Phase: installflow.Idle, Error: true},
+		{Revision: 8, Phase: installflow.Unavailable, Error: true, RecoveryRequired: true},
+		{Revision: 8, Phase: installflow.Complete, Records: []catalog.Record{current}},
+	} {
+		app.Post(func() {
+			pending := pluginGrantUpdate{revision: 6, preview: &preview}
+			err = pending.finish(scope, result)
+			if retryErr := pending.finish(scope, installflow.State{Revision: 9, Phase: installflow.Complete, Records: []catalog.Record{candidate}}); retryErr != nil {
+				err = retryErr
+			}
+			grants = settingsview.ReadPluginPermissions(scope, hostTestPluginID, candidate.Manifest.Capabilities)
+		})
+		app.Settle()
+		if (err != nil) != (result.Phase == installflow.Complete) || len(grants.Granted) != 0 || grants.PolicyVersion != 1 {
+			test.Fatalf("%s 后不应写入授权：%+v %v", result.Phase, grants, err)
+		}
+	}
 }
 
 func TestPluginInstallCancelPreviewAndClose(t *testing.T) {

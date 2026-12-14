@@ -1445,6 +1445,9 @@ func TestPluginWorkerSnapshotDeepCopyAndRevision(t *testing.T) {
 	if previewSnapshot.Preview == nil {
 		t.Fatal("v2 Preview = nil")
 	}
+	if err := installer.ConfirmPreview(recordSnapshot.Revision); !errors.Is(err, ErrNoPreview) {
+		t.Fatalf("过期确认不能提交新预览：%v", err)
+	}
 	previewSnapshot.Preview.Manifest.Capabilities[0] = "mutated"
 	previewSnapshot.Preview.Source.Name = "mutated.nspp"
 	previewAgain := installer.Snapshot()

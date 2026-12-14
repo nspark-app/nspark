@@ -1,6 +1,7 @@
 package settings
 
 import (
+	"errors"
 	"slices"
 	"testing"
 
@@ -153,5 +154,107 @@ func TestResetPluginGrantsRestoresInstallDefault(t *testing.T) {
 	app.Settle()
 	if !slices.Equal(granted, declared) {
 		t.Fatalf("重置后授予 = %v，期望声明默认 %v", granted, declared)
+	}
+}
+
+func TestReconcilePluginGrantsAcrossUpdates(test *testing.T) {
+	const id = "dev.example.demo"
+	previous := []string{"network", "filesystem.read", "filesystem.write", "process.launch"}
+	next := []string{"network", "plugin.storage", "filesystem.write", "process.query", "process.launch"}
+	app, scope := startGrantsApp(test, map[string]string{pluginGrantsKey(id): `{"version":1,"policyVersion":6,"decisions":{"network":false,"filesystem.read":true,"filesystem.write":false,"process.query":true}}`})
+	var after, restored PluginPermissions
+	var err error
+	app.Post(func() {
+		if err = ReconcilePluginGrants(scope, id, previous, previous); err != nil {
+			return
+		}
+		if err = ReconcilePluginGrants(scope, id, previous, next); err != nil {
+			return
+		}
+		if err = ReconcilePluginGrants(scope, id, next, next); err != nil {
+			return
+		}
+		after = ReadPluginPermissions(scope, id, next)
+		readded := append(slices.Clone(next), "filesystem.read")
+		err = ReconcilePluginGrants(scope, id, next, readded)
+		restored = ReadPluginPermissions(scope, id, readded)
+	})
+	app.Settle()
+	if err != nil {
+		test.Fatal(err)
+	}
+	if after.PolicyVersion != 8 || !slices.Equal(after.Granted, []string{"plugin.storage"}) ||
+		!slices.Equal(after.Pending, []string{"process.query", "process.launch"}) {
+		test.Fatalf("更新后未保留撤销或未重新确认敏感能力：%+v", after)
+	}
+	if !slices.Equal(restored.Pending, []string{"process.query", "process.launch", "filesystem.read"}) ||
+		!slices.Equal(restored.Granted, after.Granted) {
+		test.Fatalf("重新声明后继承了已移除的决定：%+v", restored)
+	}
+}
+
+func TestReconcilePluginGrantsLegacyAndFailure(test *testing.T) {
+	const id = "dev.example.demo"
+	previous := []string{"network", "filesystem.read"}
+	next := []string{"network", "filesystem.read", "plugin.storage", "filesystem.write"}
+	for _, fixture := range []struct {
+		name, seed string
+		wantErr    bool
+	}{
+		{name: "旧名单", seed: `["filesystem.read"]`},
+		{name: "损坏记录", seed: `{`, wantErr: true},
+		{name: "策略版本耗尽", seed: `{"version":1,"policyVersion":18446744073709551615,"decisions":{"network":false}}`, wantErr: true},
+	} {
+		test.Run(fixture.name, func(test *testing.T) {
+			app, scope := startGrantsApp(test, map[string]string{pluginGrantsKey(id): fixture.seed})
+			var err error
+			var stored string
+			var permissions PluginPermissions
+			app.Post(func() {
+				err = ReconcilePluginGrants(scope, id, previous, next)
+				stored, _ = scope.Storage().GetItem(pluginGrantsKey(id))
+				permissions = ReadPluginPermissions(scope, id, next)
+			})
+			app.Settle()
+			if fixture.wantErr {
+				if err == nil || stored != fixture.seed || len(permissions.Granted) != 0 {
+					test.Fatalf("写入失败时不应覆盖记录或授予新权限：%v %+v", err, permissions)
+				}
+				return
+			}
+			if err != nil || !slices.Equal(permissions.Granted, []string{"plugin.storage"}) ||
+				!slices.Equal(permissions.Pending, []string{"filesystem.read", "filesystem.write"}) {
+				test.Fatalf("旧名单迁移结果错误：%v %+v", err, permissions)
+			}
+		})
+	}
+}
+
+func TestReconcilePluginGrantsStorageFull(test *testing.T) {
+	const id = "dev.example.demo"
+	const original = `{"version":1,"policyVersion":1,"decisions":{"network":false}}`
+	var scope *core.Scope
+	app := nsgotest.Start(test, func(cx *core.Scope) core.Node {
+		cx.ProvideStorage("grants", len(pluginGrantsKey(id))+len(original))
+		scope = cx
+		return core.View{}
+	})
+	var err error
+	var stored string
+	var permissions PluginPermissions
+	app.Post(func() {
+		if err = scope.Storage().SetItem(pluginGrantsKey(id), original); err != nil {
+			return
+		}
+		next := []string{"network", "plugin.storage", "filesystem.read"}
+		err = ReconcilePluginGrants(scope, id, next[:1], next)
+		stored, _ = scope.Storage().GetItem(pluginGrantsKey(id))
+		permissions = ReadPluginPermissions(scope, id, next)
+	})
+	app.Settle()
+	var full *core.StorageFullError
+	if !errors.As(err, &full) || stored != original || len(permissions.Granted) != 0 ||
+		!slices.Equal(permissions.Pending, []string{"filesystem.read"}) {
+		test.Fatalf("存储空间不足时不应放行新能力：%v %+v", err, permissions)
 	}
 }

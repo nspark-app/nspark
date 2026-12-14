@@ -291,6 +291,15 @@ func (p *Installer) prepare(filename, expectedID, expectedVersion string, source
 
 // Confirm 只允许确认当前预览；重复或忙碌输入不会替换已有所有权。
 func (p *Installer) Confirm() error {
+	return p.confirm(nil)
+}
+
+// ConfirmPreview 只接受用户实际看到的那次预览，迟到的确认不能提交下一份包。
+func (p *Installer) ConfirmPreview(revision uint64) error {
+	return p.confirm(&revision)
+}
+
+func (p *Installer) confirm(revision *uint64) error {
 	p.mu.Lock()
 	if err := p.baseCtx.Err(); err != nil {
 		p.mu.Unlock()
@@ -318,7 +327,8 @@ func (p *Installer) Confirm() error {
 		return ErrBusy
 	}
 	// Cancel 已递增代次但 worker 可能尚未消费清理请求；旧预览不能在新代次确认。
-	if p.session == nil || p.state.Phase != Previewing || p.sessionEpoch != p.cancelEpoch {
+	if p.session == nil || p.state.Phase != Previewing || p.sessionEpoch != p.cancelEpoch ||
+		(revision != nil && p.state.Revision != *revision) {
 		p.mu.Unlock()
 
 		return ErrNoPreview
@@ -993,8 +1003,14 @@ func (p *Installer) handleConfirm(ctx context.Context, timer *pluginWorkerTimer)
 			p.state.Error = false
 			p.state.RecoveryRequired = false
 		}
+		// 在下一项操作获准前捕获提交结果，避免后续状态覆盖本次确认。
+		p.state.Revision++
+		snapshot := p.state.Clone()
+		publish := p.publish
 		p.mu.Unlock()
-		p.publishState()
+		if publish != nil {
+			publish(snapshot)
+		}
 
 		return
 	}

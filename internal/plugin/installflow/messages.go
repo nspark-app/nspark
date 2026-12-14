@@ -37,7 +37,7 @@ const (
 	MessageMigrationRequired    = "插件数据 schema 已变化，但未声明可用的迁移入口"
 	MessageMigrationUnavailable = "插件数据迁移无法执行，已保留当前版本和数据"
 	MessageCleanup              = "安装暂存清理失败，请重试取消"
-	MessageCommitted            = "插件安装登记已完成，但未授权或运行插件"
+	MessageCommitted            = "插件安装登记已完成"
 	MessageCommittedFinalize    = "安装登记已提交，但收尾失败，请重启后检查"
 	MessageUncertain            = "安装状态不确定，需要重启后恢复"
 	MessageCompatibility        = "插件包与当前宿主版本不兼容"

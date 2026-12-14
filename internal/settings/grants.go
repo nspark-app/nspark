@@ -3,6 +3,7 @@ package settings
 import (
 	"encoding/json/v2"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 
@@ -41,7 +42,11 @@ func ReadPluginPermissions(cx *core.Scope, id string, declared []string) PluginP
 		return result
 	}
 	declared = uniqueCapabilities(declared)
-	value, exists := cx.Storage().GetItem(pluginGrantsKey(id))
+	storage := cx.Storage()
+	value, exists := storage.GetItem(pluginGrantsKey(id))
+	if !exists && storage.Err() != nil {
+		return result
+	}
 	decisions := map[string]bool(nil)
 	if exists {
 		record, err := decodePluginGrantRecord(value, declared)
@@ -61,6 +66,39 @@ func ReadPluginPermissions(cx *core.Scope, id string, declared []string) PluginP
 		}
 	}
 	return result
+}
+
+// ReconcilePluginGrants 按已确认的包清单更新授权。没有显式记录时沿用安装默认值。
+// 提交前以当前清单作为两端调用，先清掉历史遗留的无效决定，避免更新后写入失败时复用旧授权。
+func ReconcilePluginGrants(cx *core.Scope, id string, previous, next []string) error {
+	if cx == nil || id == "" {
+		return fmt.Errorf("settings: invalid plugin grants target")
+	}
+	storage := cx.Storage()
+	value, exists := storage.GetItem(pluginGrantsKey(id))
+	if !exists {
+		return storage.Err()
+	}
+	previous = uniqueCapabilities(previous)
+	record, err := decodePluginGrantRecord(value, previous)
+	if err != nil {
+		return fmt.Errorf("settings: read plugin grants: %w", err)
+	}
+	decisions := make(map[string]bool, len(next))
+	for _, name := range uniqueCapabilities(next) {
+		if slices.Contains(previous, name) {
+			if granted, decided := record.Decisions[name]; decided {
+				decisions[name] = granted
+			}
+		} else if !capability.NeedsConfirmation(name) {
+			decisions[name] = true
+		}
+	}
+	// 旧名单按读取时的声明推导拒绝项，必须在切换清单前固定其含义。
+	if maps.Equal(record.Decisions, decisions) && !strings.HasPrefix(strings.TrimSpace(value), "[") {
+		return nil
+	}
+	return savePluginDecisions(cx, id, decisions, record.PolicyVersion)
 }
 
 // SetPluginGrant 只改变用户操作的一项，其他尚未询问的权限继续保持待确认。

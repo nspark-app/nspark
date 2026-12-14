@@ -6,6 +6,8 @@ import (
 	"log/slog"
 	"net/url"
 	"path/filepath"
+	"reflect"
+	"slices"
 	"strings"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -35,10 +37,17 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 		recordTelemetry = telemetryRecords[0]
 	}
 	pluginChangeTracker := &pluginTelemetryTracker{recordTelemetry: recordTelemetry}
+	var pendingGrants pluginGrantUpdate
 	installer := installflow.New(ctx, cx.DataDir(), options, func(next installflow.State) {
 		snapshot := next.Clone()
 		candidate := pluginSearchIndex(snapshot)
 		cx.Post(func() {
+			if snapshot.Revision > state.GetUntracked().Revision {
+				if err := pendingGrants.finish(cx, snapshot); err != nil {
+					notice.Set("插件已安装，但权限保存失败，请在插件详情中核对授权")
+					snapshot.Error = true
+				}
+			}
 			pluginChangeTracker.Apply(snapshot)
 			publishSnapshot(snapshot, candidate)
 		})
@@ -107,9 +116,31 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			State:   func() installflow.State { return state.Get().Clone() },
 			Notice:  notice.Get,
 			Refresh: func() { action(installer.Refresh) },
-			Confirm: func() { action(installer.Confirm) },
-			Cancel:  func() { action(installer.Cancel) },
-			Touch:   installer.Touch,
+			Confirm: func(revision uint64) {
+				current := installer.Snapshot()
+				if current.Revision != revision || current.Phase != installflow.Previewing || current.Preview == nil {
+					notice.Set(installflow.MessageNoPreview)
+					return
+				}
+				preview := current.Preview
+				var previous []string
+				if preview.Current != nil {
+					previous = preview.Current.Manifest.Capabilities
+				}
+				if err := settingsview.ReconcilePluginGrants(cx, preview.Manifest.ID, previous, previous); err != nil {
+					notice.Set("无法核对原有权限，已停止安装，请检查权限存储后重试")
+					return
+				}
+				action(func() error {
+					if err := installer.ConfirmPreview(revision); err != nil {
+						return err
+					}
+					pendingGrants = pluginGrantUpdate{revision: revision, preview: preview}
+					return nil
+				})
+			},
+			Cancel: func() { action(installer.Cancel) },
+			Touch:  installer.Touch,
 			LoadIcon: func(ctx context.Context, expected catalog.Record, _ core.ResourceInfo) (string, error) {
 				return installer.LoadInstalledIcon(ctx, expected)
 			},
@@ -176,6 +207,12 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 				return settingsview.ReadPluginPermissions(cx, expected.Manifest.ID, expected.Manifest.Capabilities)
 			},
 			SetCapabilityGrant: func(expected catalog.Record, capability string, granted bool) {
+				current := installer.Snapshot()
+				if current.RecoveryRequired || (current.Phase != installflow.Idle && current.Phase != installflow.Complete) ||
+					!slices.ContainsFunc(current.Records, func(record catalog.Record) bool { return reflect.DeepEqual(record, expected) }) {
+					notice.Set("插件状态已变化，请重新打开详情核对权限")
+					return
+				}
 				if err := settingsview.SetPluginGrant(cx, expected.Manifest.ID, expected.Manifest.Capabilities, capability, granted); err != nil {
 					notice.Set("权限设置保存失败，请稍后重试")
 					return
@@ -296,6 +333,35 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 	}
 
 	return settings, receive, startupRefresh, installer, market
+}
+
+// pluginGrantUpdate 仅在图线程保存已受理的确认，目录摘要和普通刷新均不能授予能力。
+type pluginGrantUpdate struct {
+	revision uint64
+	preview  *install.Preview
+}
+
+func (update *pluginGrantUpdate) finish(cx *core.Scope, state installflow.State) error {
+	preview := update.preview
+	if preview == nil || state.Revision <= update.revision || state.Phase == installflow.Committing {
+		return nil
+	}
+	update.preview = nil
+	if state.Phase != installflow.Complete {
+		return nil
+	}
+	var previous []string
+	if preview.Current != nil {
+		previous = preview.Current.Manifest.Capabilities
+	}
+	for _, record := range state.Records {
+		if record.TransactionID == "" || (preview.Current != nil && record.TransactionID == preview.Current.TransactionID) ||
+			record.Source != preview.Source || !reflect.DeepEqual(record.Manifest, preview.Manifest) {
+			continue
+		}
+		return settingsview.ReconcilePluginGrants(cx, record.Manifest.ID, previous, record.Manifest.Capabilities)
+	}
+	return install.ErrTransactionConflict
 }
 
 // pluginTelemetryTracker 以安装器 Revision 维护变化基线，迟到快照不能重复触发统计。

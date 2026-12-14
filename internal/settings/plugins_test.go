@@ -277,7 +277,7 @@ func TestPluginPreviewMigrationGate(test *testing.T) {
 				Current:  &catalog.Record{Enabled: true, Manifest: manifest.Manifest{Version: "1.0.0", DataSchemaVersion: 1}},
 			}
 			app := nsgotest.Start(test, func(scope *core.Scope) core.Node {
-				return pluginPreviewBody(scope, InstallViewOptions{}, settingsColorsFor(false), preview, core.NewSignal(scope, false))
+				return pluginPreviewBody(scope, InstallViewOptions{}, settingsColorsFor(false), installflow.State{Preview: &preview}, core.NewSignal(scope, false))
 			}, testDesktopEnvironment())
 			if app.Enabled("id:plugin-risk-open") == scenario.blocked ||
 				!strings.Contains(app.Find("id:plugin-preview-effect").Text, scenario.want) {
@@ -451,7 +451,7 @@ func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
 		},
 		Source: catalog.Source{Kind: catalog.SourceLocal, Name: "example.nspp"},
 	}
-	state := installflow.State{Phase: installflow.Previewing, Preview: &preview}
+	state := installflow.State{Revision: 7, Phase: installflow.Previewing, Preview: &preview}
 	confirmed, canceled := 0, 0
 
 	app := nsgotest.StartApp(t, func(scope *core.Scope) {
@@ -461,9 +461,14 @@ func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
 			Plugins: InstallViewOptions{
 				State:   func() installflow.State { return state },
 				Refresh: func() {},
-				Confirm: func() { confirmed++ },
-				Cancel:  func() { canceled++ },
-				Touch:   func() {},
+				Confirm: func(revision uint64) {
+					if revision != 7 {
+						t.Errorf("确认的预览版本 = %d", revision)
+					}
+					confirmed++
+				},
+				Cancel: func() { canceled++ },
+				Touch:  func() {},
 			},
 		}))
 	}, testDesktopEnvironment())

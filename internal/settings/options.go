@@ -282,7 +282,7 @@ type InstallViewOptions struct {
 	// Drop 接收 NSGo 桌面拖放的文件 URL，沿用当前设置实例的预览流程。
 	Drop    func(*core.Scope, []string, func())
 	Refresh func()
-	Confirm func()
+	Confirm func(revision uint64)
 	Cancel  func()
 	Touch   func()
 	// LoadIcon 后台只读固定已安装记录的图标，返回规范 PNG data URI；nil 时使用分类图标。

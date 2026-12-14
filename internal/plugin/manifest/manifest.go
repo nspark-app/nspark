@@ -285,6 +285,17 @@ func Parse(data []byte) (Manifest, error) {
 	if len(m.Processes) == 0 {
 		m.Processes = nil
 	}
+	for i := range m.Entries {
+		if len(m.Entries[i].Keywords) == 0 {
+			m.Entries[i].Keywords = nil
+		}
+		if len(m.Entries[i].Extensions) == 0 {
+			m.Entries[i].Extensions = nil
+		}
+		if len(m.Entries[i].Params) == 0 {
+			m.Entries[i].Params = nil
+		}
+	}
 
 	return m, nil
 }

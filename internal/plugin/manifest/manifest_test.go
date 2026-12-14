@@ -120,6 +120,24 @@ func TestParseValid(t *testing.T) {
 		}
 	})
 
+	t.Run("explicit empty entry collections match omitted fields", func(t *testing.T) {
+		t.Parallel()
+
+		entry := `"entries": [{"code":"archive","title":"压缩文件","type":"files"}]`
+		omitted := parseValid(t, strings.Replace(minimalManifestJSON,
+			`"version": "0.1.0",`, `"version": "0.1.0",`+entry+`,`, 1))
+		explicit := parseValid(t, strings.Replace(minimalManifestJSON,
+			`"version": "0.1.0",`,
+			`"version": "0.1.0", "entries": [{"code":"archive","title":"压缩文件","type":"files","keywords":[],"params":{},"extensions":[]}],`, 1))
+		if !reflect.DeepEqual(omitted, explicit) {
+			t.Fatalf("explicit empty entry collections differ from omitted fields: %+v vs %+v", explicit, omitted)
+		}
+		entryValue := explicit.Entries[0]
+		if entryValue.Keywords != nil || entryValue.Params != nil || entryValue.Extensions != nil {
+			t.Fatalf("explicit empty entry collections should be nil: %+v", entryValue)
+		}
+	})
+
 	t.Run("underscore is not precluded in id", func(t *testing.T) {
 		t.Parallel()
 

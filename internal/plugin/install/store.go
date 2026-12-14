@@ -72,7 +72,7 @@ var (
 	ErrRecovery = errors.New("install: store recovery failed")
 	// ErrUncertainCommit 表示无法确定 current 是否已经发布。
 	ErrUncertainCommit = errors.New("install: commit result is uncertain")
-	// ErrDataMigrationUnavailable 表示更新需要迁移，但迁移执行尚未接入提交事务。
+	// ErrDataMigrationUnavailable 表示更新需要迁移，但调用方未提供本 Store 的有效迁移代次。
 	ErrDataMigrationUnavailable = errors.New("install: data migration is not available")
 	// ErrUnexpectedDataMigration 表示数据 schema 未升级却传入迁移代次。
 	ErrUnexpectedDataMigration = errors.New("install: unexpected data migration")

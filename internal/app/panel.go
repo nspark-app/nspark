@@ -69,7 +69,11 @@ func (a *Application) panelContent(
 				if runner == nil {
 					return nil
 				}
-				return runner.Content()
+				body := runner.Content()
+				if current := panel(); body != nil && current != nil && current.detachedIcon != nil {
+					body.IconURI = current.detachedIcon.Get
+				}
+				return body
 			}
 			if mode.Get() != panelModeSettings {
 				return nil
@@ -252,6 +256,7 @@ func openLauncherPanel(cx *core.Scope, content func(*core.Scope) core.Node) *mai
 		Constraints: desktop.WindowConstraints{NoResize: true, NoMinimize: true, NoMaximize: true},
 	}, func(view *core.Scope) core.Node {
 		panel.view = view
+		panel.detachedIcon = core.NewSignal(view, "")
 		panel.cardSize = core.NewSignal(view, core.Size{})
 		bindWindowMaterial(view, func() bool { return transparent && !panel.detached.Get() })
 		// 原生外框、DPI 或透明状态可先于/晚于卡片布局报告；独立绑定重试适配，
@@ -286,6 +291,8 @@ type mainPanel struct {
 	settings *settingsSession
 	// detached 表示窗口已从启动器原地转为独立正文窗口。
 	detached *core.Signal[bool]
+	// 独立标题栏与任务栏使用同一次读取，位图就绪只通知图标节点。
+	detachedIcon *core.Signal[string]
 	// onSettingsChanged 按旧实例身份更新宿主登记；拒绝旧实例清理时不取消当前预览。
 	onSettingsChanged func(previous, next *settingsSession) bool
 	// shown 表示窗口已显示过；此后内容变化保持用户已有位置。

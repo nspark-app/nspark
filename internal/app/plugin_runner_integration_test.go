@@ -19,11 +19,7 @@ import (
 
 const uiPluginID = "dev.fixture.ui"
 
-// startUIPluginHost 安装并打开计数夹具，返回已进入插件正文的宿主。
-// 夹具入口由测试自行编译，不读取或执行真实用户插件。
-func startUIPluginHost(t *testing.T) *hostInstallHarness {
-	t.Helper()
-	return startUIPluginSource(t, `import { mount, signal, Text, View } from "nsgo";
+const counterPluginSource = `import { mount, signal, Text, View } from "nsgo";
 import { Button } from "nsgo/ui";
 const count = signal(0);
 mount(() => (
@@ -31,7 +27,13 @@ mount(() => (
 		<Text testID="plugin-ui-value">{String(count())}</Text>
 		<Button testID="plugin-ui-add" text="增加" onPress={() => count.set(count() + 1)} />
 	</View>
-));`)
+));`
+
+// startUIPluginHost 安装并打开计数夹具，返回已进入插件正文的宿主。
+// 夹具入口由测试自行编译，不读取或执行真实用户插件。
+func startUIPluginHost(t *testing.T) *hostInstallHarness {
+	t.Helper()
+	return startUIPluginSource(t, counterPluginSource)
 }
 
 // startUIPluginSource 只编译测试自制入口，与正式安装器和运行器组合运行。

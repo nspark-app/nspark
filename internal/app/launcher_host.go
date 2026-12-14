@@ -2,7 +2,6 @@ package app
 
 import (
 	"context"
-	"encoding/base64"
 	"errors"
 	"log/slog"
 	"os"
@@ -230,7 +229,7 @@ func (h *launcherHost) confirmCapability(
 }
 
 // pluginIconLoader 在图线程固定分离时的安装记录，后台只读取这次事务的图标。
-func (h *launcherHost) pluginIconLoader(id string) func(context.Context) ([]byte, error) {
+func (h *launcherHost) pluginIconLoader(id string) func(context.Context) (string, error) {
 	installer := h.installer
 	if installer == nil {
 		return nil
@@ -239,16 +238,8 @@ func (h *launcherHost) pluginIconLoader(id string) func(context.Context) ([]byte
 	if !ok || record.Manifest.Icon == "" {
 		return nil
 	}
-	return func(ctx context.Context) ([]byte, error) {
-		uri, err := installer.LoadInstalledIcon(ctx, record)
-		if err != nil {
-			return nil, err
-		}
-		encoded, ok := strings.CutPrefix(uri, "data:image/png;base64,")
-		if !ok {
-			return nil, errors.New("app: unexpected plugin icon format")
-		}
-		return base64.StdEncoding.DecodeString(encoded)
+	return func(ctx context.Context) (string, error) {
+		return installer.LoadInstalledIcon(ctx, record)
 	}
 }
 
@@ -597,7 +588,7 @@ func (h *launcherHost) detach(inst *launcherInstance) {
 	inst.panel.detachChrome(inst.runner.Title())
 	// 独立插件窗口使用自己的任务栏身份与图标，避免与宿主或其它插件合并。
 	pluginID := inst.runner.CurrentID()
-	applyPluginTaskbarIdentity(inst.panel.view, pluginID, h.log, h.pluginIconLoader(pluginID))
+	applyPluginTaskbarIdentity(inst.panel, pluginID, h.log, h.pluginIconLoader(pluginID))
 	inst.runner.stopRecovery()
 	if h.current == inst {
 		h.dynamicSearch.SetQuery("")

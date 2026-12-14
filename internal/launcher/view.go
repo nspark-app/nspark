@@ -94,6 +94,7 @@ type Content struct {
 	DetachedTestID, DetachedTitleTestID string
 	// Icon/DetachedActions 供独立标题栏使用；不提供时分别回退通用图标和内嵌动作。
 	Icon            *core.SVG
+	IconURI         func() string
 	DetachedActions core.Node
 	Pinned          *core.Signal[bool]
 	// BackPress 先处理当前正文的内层 Escape；返回 false 后再调用 Back 离开正文。

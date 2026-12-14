@@ -94,8 +94,9 @@ func entryImage(uri string, fallback core.SVGView) core.Node {
 				return fallback
 			}
 			return core.Image{
-				TestID:     "launcher-icon",
-				Class:      "size-8 shrink-0",
+				TestID:     fallback.TestID,
+				Class:      fallback.Class,
+				Style:      fallback.Style,
 				Source:     core.Src(uri),
 				ResizeMode: core.Contain,
 				OnError:    func(error) { failed.Set(true) },

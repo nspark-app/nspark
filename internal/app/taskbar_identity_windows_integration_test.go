@@ -5,23 +5,102 @@ package app
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"log/slog"
+	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync/atomic"
 	"syscall"
 	"testing"
+	"testing/fstest"
 	"time"
 	"unsafe"
 
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/desktop"
 	"github.com/nsgo-dev/nsgo/nsgotest"
+	"github.com/nsgo-dev/nsgo/tsx/bundler"
 	"golang.org/x/sys/windows"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
+	"github.com/nspark-dev/nspark/internal/plugin/install"
+	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 )
+
+// 同一次分离使用真实安装记录与测试自编译的 TSX 入口，检查标题栏、HWND 和正文状态。
+func TestNativeDetachedPluginIcon(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生插件窗口")
+	}
+	root := test.TempDir()
+	record := pluginSearchRecord(test, runnerTestID, true)
+	record.Manifest.Icon = "icon.png"
+	bundle, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(counterPluginSource)}}, "main.tsx")
+	if err != nil {
+		test.Fatal(err)
+	}
+	writeUIPluginInstallation(test, root, record, bundle)
+	uri := listTestMarketIcon(test)
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, record.Directory, record.Manifest.Icon), data, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	var refresh func()
+	harness := startDetachHarnessWithSettings(test, func(owner *core.Scope, host *launcherHost) {
+		host.app.pluginLookup, host.app.pluginSessions = nil, nil
+		host.app.pluginInstall = installflow.Options{
+			Policy: installflow.DefaultPolicy(),
+			OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
+				return install.OpenStore(ctx, root)
+			},
+		}
+		host.settings, _, refresh, host.installer, _ = pluginSettingsOptions(test.Context(), owner,
+			host.app.pluginInstall, nil, host.showSettings, nil, host.openPlugin, host.closePlugin)
+	})
+	harness.app.Post(refresh)
+	harness.app.WaitUntil(3*time.Second, func() bool { return len(harness.host.installer.Snapshot().Records) == 1 })
+	panel := harness.host.current.panel
+	surface := windowSurfaces(harness.app)[0]
+	surface.Type("id:launcher-query", "timestamp")
+	surface.WaitFor("role:option 时间工具", 3*time.Second)
+	surface.Press("role:option 时间工具")
+	surface.WaitFor("id:plugin-ui-value", 5*time.Second)
+	surface.Press("id:plugin-ui-add")
+	surface.WaitFor("text:1", time.Second)
+	handle := taskbarTestNativeHandle(test, harness.app, panel.view)
+	sendMessage := windows.NewLazySystemDLL("user32.dll").NewProc("SendMessageW")
+	readIcon := func(kind uintptr) uintptr {
+		const wmGetIcon = 0x007f
+		icon, _, _ := sendMessage.Call(handle, wmGetIcon, kind, 0)
+		return icon
+	}
+	before := [2]uintptr{readIcon(0), readIcon(1)}
+	harness.detachWindow(test, surface, false)
+	surface.WaitUntil(3*time.Second, func() bool {
+		return surface.Find("id:plugin-detached-header-icon").Image.Source.URI == uri
+	})
+	if taskbarTestNativeHandle(test, harness.app, panel.view) != handle {
+		test.Fatal("分离后窗口句柄改变")
+	}
+	for kind, initial := range before {
+		if icon := readIcon(uintptr(kind)); icon == 0 || icon == initial {
+			test.Errorf("窗口图标 %d 未替换，原值 %d，当前值 %d", kind, initial, icon)
+		}
+	}
+	if got := surface.Find("id:plugin-ui-value").Text; got != "1" {
+		test.Fatalf("分离后计数器值为 %q", got)
+	}
+	surface.Press("id:plugin-ui-add")
+	surface.WaitUntil(time.Second, func() bool { return surface.Find("id:plugin-ui-value").Text == "2" })
+	surface.Key("Escape")
+	harness.app.WaitUntil(3*time.Second, func() bool { return len(windowSurfaces(harness.app)) == 0 })
+}
 
 // TestNativePluginTaskbarIdentityRetriesWriteFailure 验证临时失败重试及最终错误诊断。
 func TestNativePluginTaskbarIdentityRetriesWriteFailure(test *testing.T) {
@@ -43,7 +122,7 @@ func TestNativePluginTaskbarIdentityRetriesWriteFailure(test *testing.T) {
 			var output bytes.Buffer
 			logger := slog.New(slog.NewTextHandler(&output, nil))
 			harness.app.Post(func() {
-				applyPluginTaskbarIdentityWithSetter(harness.host.current.panel.view,
+				applyPluginTaskbarIdentityWithSetter(harness.host.current.panel,
 					runnerTestID, logger, func(handle uintptr, id string) error {
 						if handle == 0 || id != pluginAppUserModelID(runnerTestID) {
 							test.Errorf("身份写入参数错误：HWND=%d, AUMID=%q", handle, id)
@@ -81,15 +160,15 @@ func TestNativeTaskbarIconLifetime(test *testing.T) {
 	var writes, reads atomic.Int32
 	finished := make(chan error, 1)
 	harness.app.Post(func() {
-		applyPluginTaskbarIdentityWithSetter(instance.panel.view, runnerTestID, nil,
+		applyPluginTaskbarIdentityWithSetter(instance.panel, runnerTestID, nil,
 			func(uintptr, string) error {
 				writes.Add(1)
 				return errors.New("temporary failure")
-			}, func(ctx context.Context) ([]byte, error) {
+			}, func(ctx context.Context) (string, error) {
 				reads.Add(1)
 				<-ctx.Done()
 				finished <- ctx.Err()
-				return nil, ctx.Err()
+				return "", ctx.Err()
 			})
 	})
 	harness.app.WaitUntil(time.Second, func() bool { return reads.Load() == 1 })

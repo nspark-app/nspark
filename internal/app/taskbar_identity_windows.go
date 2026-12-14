@@ -4,7 +4,9 @@ package app
 
 import (
 	"context"
+	"encoding/base64"
 	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
@@ -17,21 +19,22 @@ import (
 //
 // HWND 由 NSGo 在窗口创建后报告；句柄未就绪或属性写入失败时按有界次数重试，
 // 窗口已销毁则停止，最终写入错误记录到应用日志。图标在后台读取，失败不阻塞分离或运行。
-func applyPluginTaskbarIdentity(view *core.Scope, pluginID string, logger *slog.Logger,
-	loadIcon func(context.Context) ([]byte, error),
+func applyPluginTaskbarIdentity(panel *mainPanel, pluginID string, logger *slog.Logger,
+	loadIcon func(context.Context) (string, error),
 ) {
-	applyPluginTaskbarIdentityWithSetter(view, pluginID, logger,
+	applyPluginTaskbarIdentityWithSetter(panel, pluginID, logger,
 		platformwindows.SetWindowAppUserModelID, loadIcon)
 }
 
 // 分离操作可能来自临时菜单作用域，重试与图标读取均由窗口自身管理。
-func applyPluginTaskbarIdentityWithSetter(view *core.Scope, pluginID string, logger *slog.Logger,
+func applyPluginTaskbarIdentityWithSetter(panel *mainPanel, pluginID string, logger *slog.Logger,
 	setIdentity func(uintptr, string) error,
-	loadIcon func(context.Context) ([]byte, error),
+	loadIcon func(context.Context) (string, error),
 ) {
-	if view == nil || view.Disposed() || pluginID == "" {
+	if panel == nil || panel.view == nil || panel.view.Disposed() || pluginID == "" {
 		return
 	}
+	view := panel.view
 	identity := pluginAppUserModelID(pluginID)
 	var apply func()
 	retries := 0
@@ -40,7 +43,7 @@ func applyPluginTaskbarIdentityWithSetter(view *core.Scope, pluginID string, log
 		var identityErr error
 		if ok && handle.Kind == core.NativeHandleWin32 && handle.Handle != 0 {
 			if loadIcon != nil {
-				loadTaskbarIcon(view, loadIcon)
+				loadTaskbarIcon(panel, loadIcon)
 				loadIcon = nil
 			}
 			identityErr = setIdentity(handle.Handle, identity)
@@ -59,10 +62,16 @@ func applyPluginTaskbarIdentityWithSetter(view *core.Scope, pluginID string, log
 }
 
 // Context 只能在图线程取得；Post 会自动丢弃已关闭窗口的迟到结果。
-func loadTaskbarIcon(view *core.Scope, loadIcon func(context.Context) ([]byte, error)) {
+func loadTaskbarIcon(panel *mainPanel, loadIcon func(context.Context) (string, error)) {
+	view := panel.view
 	ctx := view.Context()
 	go func() {
-		data, err := loadIcon(ctx)
+		uri, err := loadIcon(ctx)
+		encoded, ok := strings.CutPrefix(uri, "data:image/png;base64,")
+		if err != nil || !ok || ctx.Err() != nil {
+			return
+		}
+		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil || len(data) == 0 || ctx.Err() != nil {
 			return
 		}
@@ -71,6 +80,7 @@ func loadTaskbarIcon(view *core.Scope, loadIcon func(context.Context) ([]byte, e
 			return
 		}
 		view.Post(func() {
+			panel.detachedIcon.Set(uri)
 			handle, ok := desktop.NativeWindow(view)
 			if !ok || handle.Kind != core.NativeHandleWin32 || handle.Handle == 0 {
 				return

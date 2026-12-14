@@ -15,6 +15,8 @@ type DetachedHeaderOptions struct {
 	Title               string
 	// Icon 使用宿主已持有的图标；nil 时使用通用插件图标，不读取包内文件。
 	Icon *core.SVG
+	// IconURI 只提供宿主重编码后的内存 PNG，加载失败时仍显示 Icon。
+	IconURI func() string
 	// Extra 位于标题与右侧工具之间（例如设置搜索框）；nil 时不占位。
 	Extra   core.Node
 	Actions []core.Node
@@ -37,7 +39,7 @@ func DetachedHeaderForContent(cx *core.Scope, content *Content) core.Node {
 	}
 	return DetachedHeader(cx, DetachedHeaderOptions{
 		TestID: testID, TitleTestID: titleTestID,
-		Title: content.Title, Icon: content.Icon, Extra: content.Center,
+		Title: content.Title, Icon: content.Icon, IconURI: content.IconURI, Extra: content.Center,
 		Actions: []core.Node{actions}, Pinned: content.Pinned,
 	})
 }
@@ -49,10 +51,17 @@ func DetachedHeader(cx *core.Scope, options DetachedHeaderOptions) core.Node {
 	if icon == nil {
 		icon = entryIcons()["apps"]
 	}
+	fallback := core.SVGView{TestID: options.TestID + "-icon", SVG: icon, Style: core.Style{
+		Width: core.Pt(28), Height: core.Pt(28), FlexShrink: core.NoShrink,
+	}}
+	var image core.Node = fallback
+	if options.IconURI != nil {
+		image = core.Dynamic(func(*core.Scope) core.Node {
+			return entryImage(options.IconURI(), fallback)
+		})
+	}
 	children := []core.Node{
-		core.SVGView{SVG: icon, Style: core.Style{
-			Width: core.Pt(28), Height: core.Pt(28), FlexShrink: core.NoShrink,
-		}},
+		image,
 		core.Text{TestID: options.TitleTestID, Content: options.Title, Label: options.Title,
 			MaxLines: 1, Style: core.Style{
 				MaxWidth: core.Pt(120), FontSize: 13, FontWeight: core.FontWeightMedium,

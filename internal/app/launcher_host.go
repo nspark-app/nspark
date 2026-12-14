@@ -50,9 +50,8 @@ type launcherHost struct {
 	recent *core.Signal[[]search.Entry]
 	// lastPluginError 记录最近一次插件失败文案（含稳定错误码），供诊断导出。
 	lastPluginError *core.Signal[string]
-	// clipboard 保存最近一次显示的剪贴板内容；contextEntries 是据此匹配的插件入口。
-	clipboard      *core.Signal[*launcherClipboard]
-	contextEntries *core.Signal[*[]search.Entry]
+	// clipboard 保存本次唤起的粘贴内容，分离后由新的启动器复用信号。
+	clipboard *core.Signal[*launcherClipboard]
 	// cancelClipboard 使上一轮异步读取、文件检查和图片转换失效，只在图线程调用。
 	cancelClipboard    context.CancelFunc
 	clipboardImageSlot chan struct{}
@@ -96,15 +95,8 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		h.clipboardImageSlot = make(chan struct{}, 1)
 		h.cx.Run(func() {
 			h.clipboard = core.NewSignal(h.cx, &launcherClipboard{})
-			empty := []search.Entry(nil)
-			h.contextEntries = core.NewSignal(h.cx, &empty)
+			h.app.contextEntries = core.NewMemoFunc(h.cx, h.matchClipboardEntries, nil).Get
 		})
-	}
-	h.app.contextEntries = func() []search.Entry {
-		if ptr := h.contextEntries.Get(); ptr != nil {
-			return *ptr
-		}
-		return nil
 	}
 	h.app.queryEntries = h.queryEntries
 	h.app.clipboardPreview = h.clipboardPreview
@@ -708,21 +700,22 @@ func (h *launcherHost) watchClipboard() {
 	tick()
 }
 
-// setClipboardContext 保存快照并按当前已安装记录重算内容入口。
+// setClipboardContext 发布新快照并取消上一轮读取。
 func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 	if h.cancelClipboard != nil {
 		h.cancelClipboard()
 		h.cancelClipboard = nil
 	}
 	h.clipboard.Set(&snapshot)
-	if !snapshot.hasContent() {
-		h.contextEntries.Set(nil)
-		return
+}
+
+// matchClipboardEntries 仅在有内容时订阅安装记录，让禁用、更新和卸载及时移除旧入口。
+func (h *launcherHost) matchClipboardEntries() []search.Entry {
+	snapshot := h.clipboard.Get()
+	if !snapshot.hasContent() || h.settings.Plugins.State == nil {
+		return nil
 	}
-	var records []catalog.Record
-	if h.settings.Plugins.State != nil {
-		records = h.settings.Plugins.State().Records
-	}
+	records := h.settings.Plugins.State().Records
 	entries := make([]search.Entry, 0)
 	files := fileInfos(snapshot.Files)
 	for _, record := range records {
@@ -760,7 +753,7 @@ func (h *launcherHost) setClipboardContext(snapshot launcherClipboard) {
 			})
 		}
 	}
-	h.contextEntries.Set(&entries)
+	return entries
 }
 
 // queryEntries 返回 over/regex 入口按当前查询文本匹配的结果。
@@ -771,10 +764,8 @@ func (h *launcherHost) queryEntries(query string) []search.Entry {
 	if h == nil || strings.TrimSpace(query) == "" {
 		return nil
 	}
-	if h.clipboard != nil {
-		if h.clipboard.Get().active() {
-			return nil
-		}
+	if h.clipboard != nil && h.clipboard.Get().active() {
+		return nil
 	}
 	var records []catalog.Record
 	if h.settings.Plugins.State != nil {

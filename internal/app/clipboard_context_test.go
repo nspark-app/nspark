@@ -3,14 +3,57 @@ package app
 import (
 	"slices"
 	"testing"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
+	"github.com/nsgo-dev/nsgo/nsgotest"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/search"
 )
+
+// 剪贴板不变时，插件禁用、升级和卸载也应刷新可选入口。
+func TestClipboardContextTracksInstalledEntries(test *testing.T) {
+	if nsgotest.Target() != "" {
+		test.Skip("使用无头粘贴事件和安装快照")
+	}
+	record := pluginSearchRecord(test, runnerTestID, true)
+	record.Manifest.Entries = []manifest.Entry{{Code: "process", Title: "处理原文", Type: "over"}}
+	var state *core.Signal[*installflow.State]
+	harness := startDetachHarnessWithSettings(test, func(scope *core.Scope, host *launcherHost) {
+		state = core.NewSignal(scope, &installflow.State{Records: []catalog.Record{record.Clone()}})
+		host.settings.Plugins.State = func() installflow.State { return *state.Get() }
+	})
+	surface := windowSurfaces(harness.app)[0]
+	surface.Paste("id:launcher-query", core.PasteEvent{Text: "匹配原文"})
+	surface.WaitFor("role:option 处理原文", time.Second)
+	publish := func(records ...catalog.Record) {
+		harness.app.Post(func() { state.Set(&installflow.State{Records: records}) })
+		harness.app.Settle()
+		if !surface.Exists("id:launcher-clipboard-text") {
+			test.Fatal("安装快照更新清除了当前粘贴内容")
+		}
+	}
+	record.Enabled = false
+	publish(record.Clone())
+	if !surface.Exists("id:launcher-clipboard-empty") || surface.Exists("role:option 处理原文") {
+		test.Fatal("禁用后仍可选择旧入口")
+	}
+	record.Enabled = true
+	record.Manifest.Entries[0] = manifest.Entry{Code: "process", Title: "新版处理", Type: "regex", Regex: "^匹配"}
+	publish(record.Clone())
+	surface.WaitFor("role:option 新版处理", time.Second)
+	record.Manifest.Entries[0].Regex = "^不匹配"
+	publish(record.Clone())
+	surface.WaitFor("id:launcher-clipboard-empty", time.Second)
+	record.Manifest.Entries[0].Regex = "^匹配"
+	publish(record.Clone())
+	surface.WaitFor("role:option 新版处理", time.Second)
+	publish()
+	surface.WaitFor("id:launcher-clipboard-empty", time.Second)
+}
 
 // TestClipboardContextMatchesImageAndFiles 验证剪贴板图片/文件按清单入口类型
 // 生成上下文结果，并把输入附在搜索条目上。

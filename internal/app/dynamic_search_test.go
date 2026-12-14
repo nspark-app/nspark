@@ -286,18 +286,6 @@ func (h *dynamicHarness) setQuery(t *testing.T, text string) {
 	h.app.Advance(dynamicSearchDebounce + time.Second)
 }
 
-// waitDynamicQueries 等待假会话收到指定数量的查询，避免依赖固定休眠。
-func waitDynamicQueries(t *testing.T, session *fakeDynamicQuerySession, want int) {
-	t.Helper()
-	deadline := time.Now().Add(2 * time.Second)
-	for session.queryCount() < want && time.Now().Before(deadline) {
-		time.Sleep(time.Millisecond)
-	}
-	if got := session.queryCount(); got != want {
-		t.Fatalf("查询数量 = %d，期望 %d", got, want)
-	}
-}
-
 // dynamicRecord 构造含 mainPush 与普通入口的已启用安装记录。
 func dynamicRecord(t *testing.T) catalog.Record {
 	t.Helper()
@@ -412,13 +400,13 @@ func TestDynamicSearchDiscardsStaleResults(t *testing.T) {
 	h.session.results["weather"] = []dynsearch.Item{{ID: "old", Title: "旧结果"}}
 	h.session.mu.Unlock()
 	h.setQuery(t, "天气 旧")
-	waitDynamicQueries(t, h.session, before+1)
+	h.app.WaitUntil(2*time.Second, func() bool { return h.session.queryCount() == before+1 })
 
 	h.session.mu.Lock()
 	h.session.results["weather"] = []dynsearch.Item{{ID: "new", Title: "新结果"}}
 	h.session.mu.Unlock()
 	h.setQuery(t, "天气 新")
-	waitDynamicQueries(t, h.session, before+2)
+	h.app.WaitUntil(2*time.Second, func() bool { return h.session.queryCount() == before+2 })
 	// 同时放行两次查询：旧序号完成得更早也不能覆盖新结果。
 	close(gate)
 
@@ -526,7 +514,8 @@ func testDynamicSearchSelectionLifecycle(test *testing.T, action string) {
 	panel := launcherPanel(test, harness.app)
 	panel.Type("id:launcher-query", "天气")
 	harness.app.Advance(dynamicSearchDebounce + time.Second)
-	waitDynamicQueries(test, session, 1)
+	// 首次查询要等图线程接收后台打开的会话，等待期间也需要处理 Post。
+	harness.app.WaitUntil(2*time.Second, func() bool { return session.queryCount() == 1 })
 	panel.WaitFor("role:option 城市预报", dynamicSearchTimeout)
 	if action == "timeout" {
 		session.mu.Lock()

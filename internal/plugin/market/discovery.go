@@ -197,6 +197,10 @@ func (client *Client) fetchThirdPartyManifest(ctx context.Context, repository st
 		return nil, fmt.Errorf("manifest status %s", response.Status)
 	}
 	data, err := readLimited(response.Body, maxThirdPartyManifestSize)
+	if errors.Is(err, errResponseTooLarge) {
+		// 此仓库没有可读取的发现元数据，继续处理其余仓库。
+		return nil, err
+	}
 	if err != nil {
 		return nil, fmt.Errorf("%w: read README: %w", errThirdPartyRequest, err)
 	}

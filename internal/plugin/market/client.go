@@ -25,6 +25,9 @@ const requestAttempts = 2
 // ErrRateLimited 表示服务端明确限流，或同一来源仍在等待重试。
 var ErrRateLimited = errors.New("market: request rate limited")
 
+// errResponseTooLarge 区分响应内容超限和读取中断，供调用方决定是否保留缓存。
+var errResponseTooLarge = errors.New("response exceeds size limit")
+
 // HTTPClient 是目录与资产请求所需的最小 HTTP 接口，便于测试注入。
 type HTTPClient interface {
 	Do(request *http.Request) (*http.Response, error)
@@ -414,7 +417,7 @@ func readLimited(reader io.Reader, limit int64) ([]byte, error) {
 		return nil, err
 	}
 	if int64(len(data)) > limit {
-		return nil, fmt.Errorf("response exceeds %d bytes", limit)
+		return nil, fmt.Errorf("%w: %d bytes", errResponseTooLarge, limit)
 	}
 
 	return data, nil

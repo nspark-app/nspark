@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -65,6 +66,50 @@ func TestDiscoverThirdPartyRequiresMetadataAndRelease(t *testing.T) {
 	entry := snapshot.Plugins[0]
 	if entry.ID != "dev.community.example" || entry.Repository != "community/example" || entry.Version != "1.4.0" || entry.Release.Asset != "community.nspp" {
 		t.Fatalf("entry = %+v", entry)
+	}
+}
+
+func TestDiscoverThirdPartyReadmeSizeAndReadFailures(t *testing.T) {
+	const readme = "```nspark-plugin\n" + `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.example","name":"社区插件"}` + "\n```\n"
+	for _, truncated := range []bool{false, true} {
+		t.Run(fmt.Sprintf("truncated=%t", truncated), func(t *testing.T) {
+			cache, previous := thirdPartyCacheFixture(t)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/search":
+					fmt.Fprint(writer, `{"items":[{"full_name":"community/unusable"},{"full_name":"community/example"}]}`)
+				case "/community/unusable/HEAD/README.md":
+					if truncated {
+						writer.Header().Set("Content-Length", "1000")
+						fmt.Fprint(writer, "incomplete")
+						return
+					}
+					fmt.Fprint(writer, readme, strings.Repeat(" ", maxThirdPartyManifestSize+1-len(readme)))
+				case "/community/example/HEAD/README.md":
+					fmt.Fprint(writer, readme, strings.Repeat(" ", maxThirdPartyManifestSize-len(readme)))
+				case "/repos/community/example/releases":
+					fmt.Fprint(writer, `[{"tag_name":"v1.0.0","published_at":"2026-12-10T00:00:00Z","assets":[{"name":"example.nspp"}]}]`)
+				default:
+					t.Errorf("unexpected request: %s", request.URL.Path)
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			client := &Client{ThirdPartySearchURL: server.URL + "/search", ThirdPartyRawBaseURL: server.URL,
+				GitHubAPIBaseURL: server.URL, ThirdPartyCache: cache}
+			snapshot, err := client.DiscoverThirdParty(t.Context())
+			cached, cacheErr := cache.Load()
+			if cacheErr != nil {
+				t.Fatal(cacheErr)
+			}
+			if truncated {
+				if !errors.Is(err, errThirdPartyRequest) || !reflect.DeepEqual(cached, previous) {
+					t.Fatalf("连接中断未保留缓存: err=%v, cached=%+v", err, cached)
+				}
+			} else if err != nil || len(snapshot.Plugins) != 1 || snapshot.Plugins[0].ID != "dev.community.example" || !reflect.DeepEqual(cached, snapshot) {
+				t.Fatalf("超限 README 妨碍其他仓库刷新: err=%v, cached=%+v", err, cached)
+			}
+		})
 	}
 }
 

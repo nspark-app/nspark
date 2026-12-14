@@ -252,6 +252,50 @@ func TestSyncPreviewProjectionDropsSecretsBeforePublishing(test *testing.T) {
 	}
 }
 
+func TestSyncPreviewRecordChangeRedaction(test *testing.T) {
+	value := syncmerge.ValueState{Present: true, Value: []byte(`"private-test-value"`)}
+	conflict := syncmerge.Conflict{
+		Key:  syncmerge.ConflictKey{RecordID: "secret:one", Record: true},
+		Base: value, Local: syncmerge.ValueState{Present: true, Tombstone: true}, Remote: value,
+		Changes: []syncmerge.FieldChange{{Field: "value", Base: value, Remote: value}},
+	}
+	preview := NewSyncPreviewConflict(conflict)
+	if len(preview.Changes) != 0 || preview.Base.Value != "" || preview.Remote.Value != "" {
+		test.Fatal("秘密记录的删除冲突暴露了字段明细")
+	}
+	conflict.Key.RecordID = "command:one"
+	conflict.Changes[0].Field = "credential"
+	preview = NewSyncPreviewConflict(conflict)
+	if len(preview.Changes) != 1 || preview.Changes[0].Base.Value != "" || preview.Changes[0].Remote.Value != "" {
+		test.Fatal("敏感字段明细未在发布前脱敏")
+	}
+}
+
+func TestSyncPreviewRecordChangeHasOneChoice(test *testing.T) {
+	conflict := NewSyncPreviewConflict(syncmerge.Conflict{
+		Key:  syncmerge.ConflictKey{RecordID: "plugin:dev.example.clock", Record: true},
+		Base: syncmerge.ValueState{Present: true}, Local: syncmerge.ValueState{Present: true, Tombstone: true},
+		Remote: syncmerge.ValueState{Present: true},
+		Changes: []syncmerge.FieldChange{{
+			Field: "enabled", Base: syncmerge.ValueState{Present: true, Value: []byte("true")},
+			Remote: syncmerge.ValueState{Present: true, Value: []byte("false")},
+		}},
+	})
+	conflicts := &SyncPreviewConflicts{Items: []SyncPreviewConflict{conflict}}
+	harness := startSyncTargetPage(test, SyncTargetState{
+		Configured: true, Enabled: true, CredentialReady: true, Target: syncprofile.Target{Kind: syncprofile.WebDAV},
+		PreviewReady: true, PreviewConflicts: conflicts,
+	})
+	for _, selector := range []string{"text:已删除", "text:启用状态", "text:已启用", "text:已禁用", "id:app-settings-sync-conflict-choice-0"} {
+		if !harness.surface.Exists(selector) {
+			test.Errorf("删除冲突缺少 %s", selector)
+		}
+	}
+	if harness.surface.Exists("id:app-settings-sync-conflict-choice-1") || syncPreviewChoicesComplete(conflicts) {
+		test.Fatal("整条记录出现额外选择或预先选中了来源")
+	}
+}
+
 func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
 	harness := startSyncTargetPage(test, SyncTargetState{})
 	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/unused.enc")

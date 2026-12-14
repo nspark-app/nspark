@@ -130,7 +130,16 @@ type SyncPreviewConflict struct {
 	Base     SyncPreviewValue
 	Local    SyncPreviewValue
 	Remote   SyncPreviewValue
+	Changes  []SyncPreviewChange
 	Choice   SyncPreviewChoice
+}
+
+// SyncPreviewChange 是整条记录冲突下的只读明细，不接受单独决议。
+type SyncPreviewChange struct {
+	Field  string
+	Base   SyncPreviewValue
+	Local  SyncPreviewValue
+	Remote SyncPreviewValue
 }
 
 // SyncPreviewConflicts 保存一次预览的独立冲突列表；发布后只读。

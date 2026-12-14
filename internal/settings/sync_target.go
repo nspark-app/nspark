@@ -855,22 +855,24 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 		Content: fmt.Sprintf("预览完成：%d 项冲突；请选择每项要保留的值。", len(conflicts.Items)),
 		Style:   core.Style{Color: colors.subtle, FontSize: 12}})
 	for index, conflict := range conflicts.Items {
-		field := conflict.Field
+		field := syncFieldLabel(conflict.Field)
 		if conflict.Record {
 			field = "记录"
 		}
+		children := []core.Node{
+			core.Text{Content: conflict.RecordID + " / " + field,
+				Style: core.Style{Color: colors.text, FontSize: 12, FontWeight: core.FontWeightSemibold}},
+			syncPreviewRow(conflict.RecordID, conflict.Field, conflict.Base, conflict.Local, conflict.Remote, colors),
+		}
+		for _, change := range conflict.Changes {
+			children = append(children,
+				core.Text{Content: syncFieldLabel(change.Field), Style: core.Style{Color: colors.text, FontSize: 12, FontWeight: core.FontWeightSemibold}},
+				syncPreviewRow(conflict.RecordID, change.Field, change.Base, change.Local, change.Remote, colors))
+		}
+		children = append(children, syncPreviewChoiceSelect(conflict, index, setChoice, colors))
 		rows = append(rows, core.View{TestID: fmt.Sprintf("app-settings-sync-conflict-%d", index),
 			Style: core.Style{Direction: core.Column, Gap: 4, Padding: core.All(10), Background: colors.control,
-				BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, Children: []core.Node{
-				core.Text{Content: conflict.RecordID + " / " + field,
-					Style: core.Style{Color: colors.text, FontSize: 12, FontWeight: core.FontWeightSemibold}},
-				core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
-					syncPreviewColumn("共同基线", conflict.RecordID, conflict.Field, conflict.Base, colors),
-					syncPreviewColumn("本机", conflict.RecordID, conflict.Field, conflict.Local, colors),
-					syncPreviewColumn("远端", conflict.RecordID, conflict.Field, conflict.Remote, colors),
-				}},
-				syncPreviewChoiceSelect(conflict, index, setChoice, colors),
-			}})
+				BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, Children: children})
 	}
 	return core.View{TestID: "app-settings-sync-preview-diff", Style: core.Style{Direction: core.Column, Gap: 8}, Children: rows}
 }
@@ -1070,7 +1072,10 @@ func syncPreviewChoiceSelect(conflict SyncPreviewConflict, index int, setChoice 
 	choice := string(conflict.Choice)
 	selectView := settingsSelect(colors)
 	selectView.TestID = fmt.Sprintf("app-settings-sync-conflict-choice-%d", index)
-	selectView.Label = "冲突选择"
+	selectView.Label = conflict.RecordID + " 冲突选择"
+	if !conflict.Record {
+		selectView.Label = conflict.RecordID + " " + syncFieldLabel(conflict.Field) + " 冲突选择"
+	}
 	selectView.Items = func() []base.SelectItem {
 		return []base.SelectItem{
 			{Value: string(SyncPreviewChoiceBase), Title: "保留共同基线"},
@@ -1138,6 +1143,27 @@ func syncRecoveryObservationText(observation SyncRecoveryObservation) string {
 	}
 }
 
+// NewSyncPreviewConflict 在交给页面前统一脱敏，整条秘密记录不展开字段。
+func NewSyncPreviewConflict(conflict syncmerge.Conflict) SyncPreviewConflict {
+	key := conflict.Key
+	result := SyncPreviewConflict{
+		RecordID: key.RecordID, Field: key.Field, Record: key.Record,
+		Base: NewSyncPreviewValue(key, conflict.Base), Local: NewSyncPreviewValue(key, conflict.Local),
+		Remote: NewSyncPreviewValue(key, conflict.Remote),
+	}
+	if !key.Record || strings.HasPrefix(key.RecordID, syncdata.SecretPrefix) {
+		return result
+	}
+	for _, change := range conflict.Changes {
+		field := syncmerge.ConflictKey{RecordID: key.RecordID, Field: change.Field}
+		result.Changes = append(result.Changes, SyncPreviewChange{
+			Field: change.Field, Base: NewSyncPreviewValue(field, change.Base),
+			Local: NewSyncPreviewValue(field, change.Local), Remote: NewSyncPreviewValue(field, change.Remote),
+		})
+	}
+	return result
+}
+
 // NewSyncPreviewValue 在发布设置状态前丢弃敏感值。决议只引用来源，原值由同步计划保管。
 func NewSyncPreviewValue(key syncmerge.ConflictKey, value syncmerge.ValueState) SyncPreviewValue {
 	result := SyncPreviewValue{Present: value.Present, Tombstone: value.Tombstone}
@@ -1145,6 +1171,51 @@ func NewSyncPreviewValue(key syncmerge.ConflictKey, value syncmerge.ValueState) 
 		result.Value = string(value.Value)
 	}
 	return result
+}
+
+func syncFieldLabel(field string) string {
+	switch field {
+	case "enabled":
+		return "启用状态"
+	case "version":
+		return "版本"
+	case "name":
+		return "名称"
+	case "trigger":
+		return "触发词"
+	case "action":
+		return "动作"
+	case "alias":
+		return "别名"
+	case "target":
+		return "目标 ID"
+	case "kind":
+		return "类型"
+	case "value":
+		return "值"
+	case appearanceStorageKey:
+		return "外观"
+	case windowMaterialStorageKey:
+		return "窗口材质"
+	case hotkeyStorageKey:
+		return "呼出快捷键"
+	case autoPasteStorageKey:
+		return "自动粘贴"
+	case pluginRecoveryStorageKey:
+		return "插件恢复期"
+	case pluginUpdateCheckStorageKey:
+		return "插件更新检查"
+	default:
+		return field
+	}
+}
+
+func syncPreviewRow(recordID, field string, baseValue, local, remote SyncPreviewValue, colors settingsTheme) core.Node {
+	return core.View{Style: core.Style{Direction: core.Row, Gap: 8}, Children: []core.Node{
+		syncPreviewColumn("共同基线", recordID, field, baseValue, colors),
+		syncPreviewColumn("本机", recordID, field, local, colors),
+		syncPreviewColumn("远端", recordID, field, remote, colors),
+	}}
 }
 
 func syncPreviewColumn(title, recordID, field string, value SyncPreviewValue, colors settingsTheme) core.Node {
@@ -1169,6 +1240,14 @@ func syncPreviewValueText(recordID, field string, value SyncPreviewValue) string
 		return "已隐藏"
 	}
 	text := strings.TrimSpace(value.Value)
+	if field == "enabled" {
+		switch text {
+		case "true":
+			return "已启用"
+		case "false":
+			return "已禁用"
+		}
+	}
 	if text == "" {
 		return "空值"
 	}

@@ -179,6 +179,7 @@ Windows 下可用 `go test -mod=readonly -tags integration ./internal/plugin/mar
 - 安装根记录卸载意图和各项清理进度。卸载提交后始终清理临时目录、重置授权，仅在用户明确选择删除数据时清理持久数据目录和旧版 NSGo 插件分区。刷新或重启时继续未完成的步骤，同一 ID 重新安装后丢弃旧清理意图。宿主步骤以 NSGo 存储接口返回成功为准，默认存储异步写盘，完成标记不保证强制退出时宿主数据已经落盘。
 - 提交标记写入异常时，恢复仅在原记录已从 current 移除且匹配卸载暂存存在时确认提交，否则保留证据并阻止继续写入。
 - 提交后的残留清理失败会如实报告“已卸载但清理失败”，阻止后续写入并提示重启；`Recover` 在处理暂存前核对持久化卸载意图，只清理命名合法、非链接的卸载暂存，成功后重新加载 Catalog。上述应用级恢复不能外推为断电一致性或 OS 强隔离。
+- Windows 下运行 `go test -mod=readonly -tags integration ./internal/plugin/install -run TestStoreUninstallRecoveryWithForcedTermination`。测试在目录重命名前后、提交标记写入后、持久数据删除后写入完成标记的前后分别强制结束测试子进程，再核对安装记录、暂存目录、数据值和待完成步骤。测试范围限于 Store，未覆盖 NSGo 异步写盘中断。
 
 ## 已安装入口只读基础
 

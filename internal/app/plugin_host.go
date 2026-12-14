@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"net/url"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -256,9 +255,9 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			notice.Set(installflow.MessageManyFiles)
 			return
 		}
-		filename, err := droppedPluginPath(uris[0])
-		if err != nil {
-			notice.Set(installflow.ErrorMessage(err))
+		filename, ok := localFilePath(uris[0])
+		if !ok {
+			notice.Set(installflow.ErrorMessage(installflow.ErrFile))
 			return
 		}
 		receiveIn([]string{filename}, activate)
@@ -407,23 +406,6 @@ func pluginSnapshotPublisher(state *core.Signal[*installflow.State], publishSear
 			publishSearch(candidate)
 		}
 	}
-}
-
-// droppedPluginPath 只解码本机文件 URL。core.FileFromURL 会同步访问磁盘，
-// 此处留给安装器后台检查文件本身，避免阻塞窗口的事件处理。
-func droppedPluginPath(raw string) (string, error) {
-	uri, err := url.Parse(raw)
-	if err != nil || uri.Scheme != "file" || uri.User != nil || uri.Opaque != "" ||
-		(uri.Host != "" && !strings.EqualFold(uri.Host, "localhost")) ||
-		uri.RawQuery != "" || uri.ForceQuery || uri.Fragment != "" ||
-		!strings.HasPrefix(uri.Path, "/") || strings.HasPrefix(uri.Path, "//") || strings.ContainsAny(uri.Path, "\\\x00") {
-		return "", installflow.ErrFile
-	}
-	path := uri.Path
-	if filepath.VolumeName(path[1:]) != "" {
-		path = path[1:]
-	}
-	return filepath.FromSlash(path), nil
 }
 
 // pluginPackagePath 只筛选交付形态，不在图线程访问磁盘或打开用户文件。

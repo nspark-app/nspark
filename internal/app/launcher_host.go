@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"log/slog"
-	"os"
 	"slices"
 	"strings"
 	"time"
@@ -638,38 +637,28 @@ func (h *launcherHost) refreshClipboard() {
 		h.setClipboardContext(launcherClipboard{})
 		return
 	}
+	ctx := cx.Context()
 	cx.ReadClipboardImage(func(img core.ClipboardImage, ok bool, err error) {
+		if ctx.Err() != nil {
+			return
+		}
 		var imagePNG []byte
 		if ok && err == nil {
 			imagePNG = slices.Clone(img.PNG)
 		}
 		cx.ReadClipboardFiles(func(uris []string) {
 			go func() {
-				files := make([]search.InputFile, 0, min(len(uris), 256))
-				for _, uri := range uris {
-					if len(files) >= 256 {
-						break
-					}
-					file, err := core.FileFromURL(uri)
-					if err != nil || file.Path == "" {
-						continue
-					}
-					directory := false
-					if info, err := os.Stat(file.Path); err == nil {
-						directory = info.IsDir()
-					}
-					files = append(files, search.InputFile{Name: file.Name, Path: file.Path, Directory: directory})
-				}
+				files := clipboardFiles(ctx, uris)
 				cx.Post(func() {
-					if cx.Disposed() {
+					if ctx.Err() != nil {
 						return
 					}
-					if len(imagePNG) > 0 || len(files) > 0 {
+					if len(imagePNG) > 0 || len(uris) > 0 {
 						h.setClipboardContext(launcherClipboard{ImagePNG: imagePNG, Files: files})
 						return
 					}
 					cx.ReadClipboard(func(text string) {
-						if cx.Disposed() {
+						if ctx.Err() != nil {
 							return
 						}
 						if strings.TrimSpace(text) == "" {

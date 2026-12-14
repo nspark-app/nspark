@@ -34,6 +34,8 @@ const (
 	Target = "nspark"
 	// EntryModeNone 表示入口执行期间不展示插件界面。
 	EntryModeNone = "none"
+	// MaxFilesCount 是文件入口允许匹配的最大选择数量，宿主读取时沿用同一上限。
+	MaxFilesCount = 10000
 )
 
 // 清单文本与集合字段的首发边界。
@@ -60,7 +62,6 @@ const (
 	maxExcludeLength    = 512
 	maxRegexLength      = 1024
 	maxExtensionLength  = 16
-	maxFilesCount       = 10000
 	maxProcesses        = 16
 	maxProcessIDLength  = 64
 )
@@ -499,7 +500,7 @@ func validateFileRules(entry Entry) error {
 		return fmt.Errorf("%w: invalid fileType %q", ErrInvalidManifest, entry.FileType)
 	}
 	if entry.MinLength < 0 || entry.MaxLength < 0 ||
-		entry.MinLength > maxFilesCount || entry.MaxLength > maxFilesCount {
+		entry.MinLength > MaxFilesCount || entry.MaxLength > MaxFilesCount {
 		return fmt.Errorf("%w: file count out of range", ErrInvalidManifest)
 	}
 	if entry.MinLength > 0 && entry.MaxLength > 0 && entry.MaxLength < entry.MinLength {
@@ -715,7 +716,7 @@ func (e Entry) MatchesFiles(files []FileInfo) bool {
 	}
 	maxLength := e.MaxLength
 	if maxLength <= 0 {
-		maxLength = maxFilesCount
+		maxLength = MaxFilesCount
 	}
 	if len(files) < minLength || len(files) > maxLength {
 		return false

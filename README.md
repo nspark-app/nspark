@@ -84,7 +84,7 @@ Windows 下运行 `go test -tags integration ./internal/settings ./internal/sync
 
 关于页显示本次宿主启动时间、系统是否报告了登录启动，以及 NSGo 最近一份待处理崩溃报告的时间和异常类别。仅在打开关于页时读取报告元数据，默认导出不含这一组信息。勾选“包含启动信息与最近崩溃类别”后可在预览中核对，报告正文、堆栈和路径不会导出。开发版本可能没有崩溃报告，无法据此判定上次是否正常退出。
 
-关于页导出诊断时先预览完整快照，默认只包含宿主版本、平台和更新状态；插件公开信息与最近固定错误文案需主动勾选。取消或离开关于页会清空选择，主题或后台状态变化不会替换正在预览的快照。Windows 原生焦点、键盘/指针选择、浅深色显示和取消路径已有验证；2026-12-14 在 `internal/settings` 运行 `nsgo test -run 'Test(AboutDiagnosticsExport|Diagnostics|About)'`，14 passed、0 failed、0 skipped。系统保存框与真实磁盘保存的原生验收仍未完成，见下方文件框复验记录。
+关于页导出诊断时先预览完整快照，默认只包含宿主版本、平台和更新状态；插件公开信息与最近固定错误文案需主动勾选。取消或离开关于页会清空选择，主题或后台状态变化不会替换正在预览的快照。2026-12-14 在 `internal/settings` 运行无头 `nsgo test -run 'Test(AboutDiagnosticsExport|Diagnostics|About)'`，14 passed、0 failed、0 skipped；设置 `GOFLAGS=-mod=readonly -tags=integration` 后运行 Windows 原生 `nsgo test -target windows -run '^TestNativeDiagnosticsPreviewInteraction$'`，1 passed、0 failed、0 skipped，覆盖焦点、键盘/指针字段选择、浅深色、滚动与取消，并生成三张本地截图。系统保存框与真实磁盘保存的原生验收仍未完成，见下方文件框复验记录。
 
 已添加备份与诊断的标准 Windows 文件框集成用例：仅向测试 panel 所有、同进程的 Win32 文件框发送控件消息，选取/保存目标限定为 `t.TempDir()` 内的自制文件；不使用文件选择器或保存 hook，不发送全局键鼠输入。测试设计包含取消、中文/空格文件名、导出内容与预览一致、加密备份导入及错误口令保旧。2026-12-12 本机运行发现文件框被另一进程的 `PulseFolderPickerWindow` 替换，两项用例明确跳过；2026-12-14 单独复验 `TestNativeDiagnosticsFileDialog` 时 Windows 测试包构建成功，但仍因同一替换而跳过（0 passed、1 skipped），不等于真实系统保存框和磁盘保存已通过原生验收。测试不会关闭替换程序或更改系统配置。
 

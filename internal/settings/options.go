@@ -155,10 +155,21 @@ func (change SyncPluginChange) Blocked() bool {
 	return change.LocalVersion != "" && change.LocalVersion != change.CandidateVersion
 }
 
-// SyncPreviewConflicts 保存一次预览的独立冲突列表与插件核对结果，发布后只读。
+// SyncChangeCounts 只记录本机将发生的变化，不向页面传递自定义数据的内容或标识。
+type SyncChangeCounts struct {
+	Added, Updated, Removed int
+}
+
+type SyncLocalChanges struct {
+	Preferences                []string
+	Commands, Aliases, Secrets SyncChangeCounts
+}
+
+// SyncPreviewConflicts 保存一次预览的独立冲突列表和本机变更，发布后只读。
 type SyncPreviewConflicts struct {
 	Items         []SyncPreviewConflict
 	PluginChanges []SyncPluginChange
+	LocalChanges  SyncLocalChanges
 	Checking      bool
 	Problem       string
 }

@@ -881,6 +881,33 @@ func syncPreviewDiff(colors settingsTheme, conflicts *SyncPreviewConflicts, setC
 	if conflicts.Problem != "" {
 		rows = append(rows, core.Text{Role: core.RoleAlert, Content: conflicts.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
 	}
+	if !conflicts.Checking && conflicts.Problem == "" && syncPreviewChoicesComplete(conflicts) {
+		changes := conflicts.LocalChanges
+		if len(changes.Preferences) > 0 {
+			labels := make([]string, len(changes.Preferences))
+			for index, key := range changes.Preferences {
+				labels[index] = syncFieldLabel(key)
+			}
+			rows = append(rows, core.Text{TestID: "app-settings-sync-local-preferences",
+				Content: "本机偏好将更新 · " + strings.Join(labels, "、"), Style: core.Style{Color: colors.text, FontSize: 12}})
+		}
+		for _, group := range []struct {
+			id, label string
+			counts    SyncChangeCounts
+		}{
+			{"commands", "自定义指令", changes.Commands},
+			{"aliases", "搜索别名", changes.Aliases},
+			{"secrets", "密钥与令牌", changes.Secrets},
+		} {
+			counts := group.counts
+			if counts == (SyncChangeCounts{}) {
+				continue
+			}
+			rows = append(rows, core.Text{TestID: "app-settings-sync-local-" + group.id,
+				Content: fmt.Sprintf("本机%s · 新增 %d 项，修改 %d 项，删除 %d 项", group.label, counts.Added, counts.Updated, counts.Removed),
+				Style:   core.Style{Color: colors.text, FontSize: 12}})
+		}
+	}
 	for _, change := range conflicts.PluginChanges {
 		text := change.ID + " · "
 		color := colors.subtle

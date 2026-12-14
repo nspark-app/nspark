@@ -1186,6 +1186,9 @@ func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
 			return syncHostState(app, host).PreviewConflicts
 		}
 		blocked := choose(settingsview.SyncPreviewChoiceRemote)
+		if blocked.LocalChanges.Aliases.Added != 1 || blocked.LocalChanges.Secrets.Added != 1 {
+			test.Fatal("冲突选择完成后未显示本机数据变化")
+		}
 		if blocked.Problem != "" || len(blocked.PluginChanges) != 1 || !blocked.PluginChanges[0].Blocked() ||
 			blocked.PluginChanges[0].LocalVersion != "2.0.0" || blocked.PluginChanges[0].CandidateVersion != "1.0.0" {
 			test.Fatalf("未标出版本不一致：%+v", blocked)
@@ -1203,6 +1206,9 @@ func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
 		}
 		// 首次同步没有共同基线，选它会删除必填的版本字段，不能误报本机版本不符。
 		invalid := choose(settingsview.SyncPreviewChoiceBase)
+		if invalid.LocalChanges.Aliases.Added != 0 || invalid.LocalChanges.Secrets.Added != 0 {
+			test.Fatal("无效候选仍显示上次选择的数据变化")
+		}
 		if invalid.Problem != settingsview.SyncTargetError(syncflow.ErrInvalidResolution) || len(invalid.PluginChanges) != 0 {
 			test.Fatalf("无效配置仍显示旧的插件差异：%+v", invalid)
 		}
@@ -1226,6 +1232,9 @@ func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
 			test.Fatalf("改选本机后提交失败：%v", err)
 		}
 		return
+	}
+	if conflicts.LocalChanges.Aliases.Added != 1 || conflicts.LocalChanges.Secrets.Added != 1 {
+		test.Fatal("自动合并未提示本机新增的别名和密钥数量")
 	}
 	if len(conflicts.PluginChanges) != 1 || conflicts.PluginChanges[0].ID != remotePlugin.Manifest.ID ||
 		conflicts.PluginChanges[0].LocalVersion != "" || conflicts.PluginChanges[0].Blocked() {
@@ -1275,6 +1284,8 @@ func testSyncTargetFirstSync(test *testing.T, versionConflict bool) {
 	}
 	if state := syncHostState(app, host); !state.PreviewReady || state.PreviewConflicts == nil || len(state.PreviewConflicts.Items) != 0 {
 		test.Fatal("第二轮预览未正确复用基线")
+	} else if changes := state.PreviewConflicts.LocalChanges; changes.Aliases != (settingsview.SyncChangeCounts{}) || changes.Secrets != (settingsview.SyncChangeCounts{}) {
+		test.Fatal("第二轮预览重复提示已经应用的别名和密钥")
 	}
 	app.Post(func() {
 		resolved, err := host.previewJob.plan.Resolve(nil)

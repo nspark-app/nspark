@@ -296,6 +296,34 @@ func TestSyncPreviewRecordChangeHasOneChoice(test *testing.T) {
 	}
 }
 
+func TestSyncPreviewShowsLocalChangeCounts(test *testing.T) {
+	changes := SyncLocalChanges{
+		Preferences: []string{appearanceStorageKey, hotkeyStorageKey},
+		Commands:    SyncChangeCounts{Added: 2, Updated: 1},
+		Secrets:     SyncChangeCounts{Removed: 3},
+	}
+	state := SyncTargetState{
+		Configured: true, Enabled: true, CredentialReady: true, Target: syncprofile.Target{Kind: syncprofile.WebDAV},
+		PreviewReady: true, PreviewConflicts: &SyncPreviewConflicts{LocalChanges: changes},
+	}
+	harness := startSyncTargetPage(test, state)
+	for id, expected := range map[string]string{
+		"preferences": "外观、呼出快捷键", "commands": "新增 2 项，修改 1 项，删除 0 项", "secrets": "删除 3 项",
+	} {
+		if text := harness.surface.Find("id:app-settings-sync-local-" + id).Text; !strings.Contains(text, expected) {
+			test.Fatalf("本机变化摘要 %q 缺少 %q", text, expected)
+		}
+	}
+	if harness.surface.Exists("id:app-settings-sync-local-aliases") {
+		test.Fatal("未变化的别名不应出现")
+	}
+	state.PreviewConflicts = &SyncPreviewConflicts{LocalChanges: changes, Checking: true}
+	harness.publish(state)
+	if harness.surface.Exists("id:app-settings-sync-local-secrets") {
+		test.Fatal("核对期间仍显示上次选择的摘要")
+	}
+}
+
 func TestSyncPreviewPluginIntentAndApplyGate(test *testing.T) {
 	conflicts := &SyncPreviewConflicts{PluginChanges: []SyncPluginChange{
 		{ID: "dev.remote", CandidateVersion: "1.1.0"},

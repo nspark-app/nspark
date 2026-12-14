@@ -61,6 +61,65 @@ func TestSyncConfigurationCapturesPreferencesAndPortableInventory(test *testing.
 	}
 }
 
+func TestSyncConfigurationPreviewLocalChanges(test *testing.T) {
+	codec, err := NewSyncConfigurationCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	preferences, err := NewSyncPreferencesCodec()
+	if err != nil {
+		test.Fatal(err)
+	}
+	before, err := preferences.Snapshot(map[string]string{appearanceStorageKey: "dark", pluginUpdateCheckStorageKey: "0"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	after, err := preferences.Snapshot(map[string]string{appearanceStorageKey: "light"})
+	if err != nil {
+		test.Fatal(err)
+	}
+	local := syncdata.Records{
+		Aliases: []syncdata.Alias{{ID: "old", Alias: "旧别名", Target: "app:settings"}},
+		Secrets: []syncdata.Secret{{ID: "service", Kind: "token", Value: "old-value"}},
+	}
+	newData := syncdata.Records{
+		Commands: []syncdata.Command{{ID: "clock", Name: "时钟", Trigger: "clock", Action: "open"}},
+		Secrets:  []syncdata.Secret{{ID: "service", Kind: "token", Value: "new-value"}},
+	}
+	candidate, err := BuildSyncConfigurationSnapshotWithData(after, nil, &newData, nil, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	changes, _, err := codec.Preview(before, local, candidate)
+	want := SyncLocalChanges{
+		Preferences: []string{appearanceStorageKey, pluginUpdateCheckStorageKey},
+		Aliases:     SyncChangeCounts{Removed: 1}, Commands: SyncChangeCounts{Added: 1}, Secrets: SyncChangeCounts{Updated: 1},
+	}
+	if err != nil || !reflect.DeepEqual(changes, want) {
+		test.Fatalf("本机变化与候选不符：%+v，错误 %v", changes, err)
+	}
+	changes, _, err = codec.Preview(before, local, before)
+	if err != nil || !reflect.DeepEqual(changes, SyncLocalChanges{}) {
+		test.Fatal("候选没有自定义数据时误报整批删除")
+	}
+	tombstones, err := syncdata.Capture(local, nil)
+	if err != nil {
+		test.Fatal(err)
+	}
+	deleted := before.Clone()
+	for key := range tombstones {
+		deleted[key] = syncmerge.Record{ID: key, Tombstone: true, Fields: map[string]jsontext.Value{}}
+	}
+	changes, _, err = codec.Preview(before, local, deleted)
+	if err != nil || changes.Aliases.Removed != 1 || changes.Secrets.Removed != 1 {
+		test.Fatal("未正确统计只含删除标记的候选")
+	}
+	changes, _, err = codec.Preview(before, syncdata.Records{}, deleted)
+	if err != nil || !reflect.DeepEqual(changes, SyncLocalChanges{}) {
+		test.Fatal("已应用的删除标记重复计数")
+	}
+}
+
 func TestSyncConfigurationRejectsAuthorityAndVersionMismatches(test *testing.T) {
 	codec, err := NewSyncConfigurationCodec()
 	if err != nil {

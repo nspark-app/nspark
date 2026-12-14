@@ -271,6 +271,64 @@ func (codec *SyncConfigurationCodec) Plugins(snapshot syncmerge.Snapshot) ([]syn
 	return syncinventory.List(configurationInventory(snapshot))
 }
 
+// Preview 核对整份候选后，按冻结的本机配置统计变化。秘密仅用于比较，不交给页面。
+func (codec *SyncConfigurationCodec) Preview(
+	preferences syncmerge.Snapshot, local syncdata.Records, candidate syncmerge.Snapshot,
+) (SyncLocalChanges, []syncinventory.Plugin, error) {
+	plugins, err := codec.Plugins(candidate)
+	if err != nil {
+		return SyncLocalChanges{}, nil, err
+	}
+	before, err := syncPreferenceValues(preferences)
+	if err != nil {
+		return SyncLocalChanges{}, nil, err
+	}
+	after, err := syncPreferenceValues(candidate)
+	if err != nil {
+		return SyncLocalChanges{}, nil, err
+	}
+	var changes SyncLocalChanges
+	for _, key := range backupKeys {
+		if before[key] != after[key] {
+			changes.Preferences = append(changes.Preferences, key)
+		}
+	}
+	custom := configurationCustomData(candidate)
+	// 与提交路径一致，完全缺少自定义记录时保持已有数据，只有墓碑的候选才清空。
+	if len(custom) == 0 {
+		return changes, plugins, nil
+	}
+	next, err := syncdata.List(custom)
+	if err != nil {
+		return SyncLocalChanges{}, nil, err
+	}
+	defer clear(next.Secrets)
+	changes.Commands = syncRecordChanges(local.Commands, next.Commands, func(item syncdata.Command) string { return item.ID })
+	changes.Aliases = syncRecordChanges(local.Aliases, next.Aliases, func(item syncdata.Alias) string { return item.ID })
+	changes.Secrets = syncRecordChanges(local.Secrets, next.Secrets, func(item syncdata.Secret) string { return item.ID })
+	return changes, plugins, nil
+}
+
+// 只比较存活记录，已同步过的删除墓碑不会在下一次预览中重复计数。
+func syncRecordChanges[Record comparable](local, candidate []Record, id func(Record) string) SyncChangeCounts {
+	remaining := make(map[string]int, len(local))
+	for index, item := range local {
+		remaining[id(item)] = index
+	}
+	var changes SyncChangeCounts
+	for _, item := range candidate {
+		key := id(item)
+		if index, found := remaining[key]; !found {
+			changes.Added++
+		} else if local[index] != item {
+			changes.Updated++
+		}
+		delete(remaining, key)
+	}
+	changes.Removed = len(remaining)
+	return changes
+}
+
 // CustomData 提取验证后的自定义同步数据。秘密值仅应在上层已完成认证解密
 // 且即将交给本地秘密存储的路径读取，调用方负责清理自身持有的字符串。
 func (codec *SyncConfigurationCodec) CustomData(snapshot syncmerge.Snapshot) (syncdata.Records, error) {

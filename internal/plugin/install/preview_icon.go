@@ -13,6 +13,8 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"golang.org/x/image/draw"
 )
 
 // 预览图标的首发边界。
@@ -220,6 +222,11 @@ func statIconSegments(root *os.Root, local string) (os.FileInfo, error) {
 // 因此不会透传原始字节，也不解析 SVG、外部 URL 或执行任何内容。输出超过
 // 1 MiB 时视为不可用，由调用方回退到通用图标。
 func encodeIconDataURI(ctx context.Context, data []byte) (string, error) {
+	return encodeIconAtSize(ctx, data, maxIconSide)
+}
+
+// encodeIconAtSize 在受限解码后、PNG 编码前缩小图标，保留宽高比和透明度。
+func encodeIconAtSize(ctx context.Context, data []byte, side int) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -254,6 +261,17 @@ func encodeIconDataURI(ctx context.Context, data []byte) (string, error) {
 	}
 	if err := ctx.Err(); err != nil {
 		return "", err
+	}
+
+	if longest := max(config.Width, config.Height); longest > side {
+		width := max(1, (config.Width*side+longest/2)/longest)
+		height := max(1, (config.Height*side+longest/2)/longest)
+		scaled := image.NewRGBA(image.Rect(0, 0, width, height))
+		draw.CatmullRom.Scale(scaled, scaled.Bounds(), decoded, decoded.Bounds(), draw.Src, nil)
+		decoded = scaled
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
 	}
 
 	// 用有上限的 Writer 阻止异常图像在编码阶段无界占用内存。

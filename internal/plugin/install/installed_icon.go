@@ -20,8 +20,14 @@ func (s *Store) LoadInstalledIcon(ctx context.Context, expected catalog.Record) 
 	return s.loadInstalledIcon(ctx, expected, readInstalledIcon)
 }
 
-// loadInstalledIcon 仅在图标读取边界接受替代实现，供确定性取消与旧记录回归使用。
-// 回调借用的版本根在返回前关闭；生产入口固定使用 readInstalledIcon。
+// LoadInstalledThumbnail 用于启动器等小图场景，与原图共用事务、路径和解码检查。
+func (s *Store) LoadInstalledThumbnail(ctx context.Context, expected catalog.Record) (string, error) {
+	return s.loadInstalledIcon(ctx, expected, func(ctx context.Context, root *os.Root, icon string) (string, error) {
+		return readInstalledIconAtSize(ctx, root, icon, 128)
+	})
+}
+
+// loadInstalledIcon 在同一事务内读取图标，回调借用的版本根在返回前关闭。
 func (s *Store) loadInstalledIcon(
 	ctx context.Context,
 	expected catalog.Record,
@@ -152,6 +158,10 @@ func (s *Store) inspectInstalledIcon(ctx context.Context, record catalog.Record,
 // readInstalledIcon 复用预览的逐段路径/重解析点检查与图像重编码，不透传原始字节。
 // 版本根由 Store 锁定；普通文件句柄在解码之前关闭，任何读取/关闭错误均拒绝展示。
 func readInstalledIcon(ctx context.Context, root *os.Root, icon string) (string, error) {
+	return readInstalledIconAtSize(ctx, root, icon, maxIconSide)
+}
+
+func readInstalledIconAtSize(ctx context.Context, root *os.Root, icon string, side int) (string, error) {
 	if err := ctx.Err(); err != nil {
 		return "", err
 	}
@@ -171,7 +181,7 @@ func readInstalledIcon(ctx context.Context, root *os.Root, icon string) (string,
 	if err != nil {
 		return "", fmt.Errorf("install: read installed icon: %w", err)
 	}
-	uri, err := encodeIconDataURI(ctx, data)
+	uri, err := encodeIconAtSize(ctx, data, side)
 	if err != nil {
 		return "", fmt.Errorf("install: encode installed icon: %w", err)
 	}

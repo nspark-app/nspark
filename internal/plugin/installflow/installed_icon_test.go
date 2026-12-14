@@ -3,6 +3,7 @@ package installflow
 import (
 	"bytes"
 	"context"
+	"encoding/base64"
 	"errors"
 	"image"
 	"image/png"
@@ -15,6 +16,45 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 )
+
+func TestInstallerLoadInstalledThumbnail(test *testing.T) {
+	installer, dataDir, record := newEnabledInstaller(test)
+	var encoded bytes.Buffer
+	if err := png.Encode(&encoded, image.NewRGBA(image.Rect(0, 0, 512, 256))); err != nil {
+		test.Fatal(err)
+	}
+	path := filepath.Join(dataDir, storeDirname, filepath.FromSlash(record.Directory), filepath.FromSlash(record.Manifest.Icon))
+	if err := os.WriteFile(path, encoded.Bytes(), 0o600); err != nil {
+		test.Fatal(err)
+	}
+	for _, size := range []int{128, 512} {
+		load := installer.LoadInstalledThumbnail
+		if size == 512 {
+			load = installer.LoadInstalledIcon
+		}
+		uri, err := load(test.Context(), record)
+		if err != nil {
+			test.Fatal(err)
+		}
+		data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
+		if err != nil {
+			test.Fatal(err)
+		}
+		config, err := png.DecodeConfig(bytes.NewReader(data))
+		if err != nil || config.Width != size || config.Height != size/2 {
+			test.Fatalf("期望宽度 %d，图标配置 %v，错误 %v", size, config, err)
+		}
+	}
+	ctx, cancel := context.WithCancel(test.Context())
+	cancel()
+	if uri, err := installer.LoadInstalledThumbnail(ctx, record); uri != "" || !errors.Is(err, context.Canceled) {
+		test.Fatalf("取消后仍返回缩略图或错误不符，长度 %d，错误 %v", len(uri), err)
+	}
+	record.Enabled = false
+	if uri, err := installer.LoadInstalledThumbnail(test.Context(), record); uri != "" || !errors.Is(err, install.ErrTransactionConflict) {
+		test.Fatalf("不匹配记录应被拒绝，长度 %d，错误 %v", len(uri), err)
+	}
+}
 
 // TestInstallerLoadInstalledIconAllowsDisabledAndRejectsStaleRecords 走真实 Store，图标不改变运行许可。
 func TestInstallerLoadInstalledIconAllowsDisabledAndRejectsStaleRecords(t *testing.T) {

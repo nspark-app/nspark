@@ -31,6 +31,28 @@ func installedIconFixture(t *testing.T, enabled bool, data []byte) (*Store, cata
 	return store, record
 }
 
+func TestLoadInstalledThumbnail(test *testing.T) {
+	for _, scenario := range []struct {
+		name          string
+		data          []byte
+		width, height int
+	}{
+		{"横图", makePNG(test, 512, 256), 128, 64},
+		{"竖图", makeJPEG(test, 128, 512), 32, 128},
+		{"小图不放大", makePNG(test, 7, 5), 7, 5},
+		{"细长图", makePNG(test, 1, 2048), 1, 128},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			store, record := installedIconFixture(test, true, scenario.data)
+			uri, err := store.LoadInstalledThumbnail(test.Context(), record)
+			if err != nil {
+				test.Fatal(err)
+			}
+			assertIconPNGDimensions(test, uri, scenario.width, scenario.height)
+		})
+	}
+}
+
 func TestLoadInstalledIconValidAndDisabled(t *testing.T) {
 	for _, tc := range []struct {
 		name    string

@@ -3,8 +3,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
+	"image"
+	"image/png"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -46,6 +50,15 @@ host.call("plugin.entry").then(async entry => {
     host.post("plugin.entry.complete");
   } else if (entry.code === "suggest") {
     output.set(entry.code + "/" + entry.input.dynamic.itemId + "/" + entry.input.dynamic.title);
+  } else if (entry.code === "paste-text") {
+    output.set(entry.input.text === "  处理原文\r\n第二行🌟  " ? "text-ok" : "wrong-text");
+  } else if (entry.code === "paste-image") {
+    output.set(entry.input.text ? "unexpected-text" : entry.input.image);
+  } else if (entry.code === "paste-files") {
+    const [file, folder] = entry.input.files;
+    const valid = !entry.input.text && entry.input.files.length === 2 && !file.directory && folder.directory &&
+      file.name === "报告 #1.custom" && file.path === folder.path + "\\" + file.name;
+    output.set(valid ? "files-ok" : "wrong-files");
   }
 }, () => {});`
 
@@ -60,6 +73,9 @@ func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
 	value.Entries = []manifest.Entry{
 		{Code: "quick", Title: "快速保存", Mode: manifest.EntryModeNone, Params: map[string]string{"mode": "compact"}},
 		{Code: "suggest", Title: "联想", MainPush: true, Type: "text"},
+		{Code: "paste-text", Title: "接收原文", Type: "regex", Regex: "处理原文"},
+		{Code: "paste-image", Title: "接收图片", Type: "img"},
+		{Code: "paste-files", Title: "接收文件和目录", Type: "files", MinLength: 2, MaxLength: 2},
 	}
 	data, err := json.Marshal(value)
 	if err != nil {
@@ -169,6 +185,50 @@ func TestPluginPackageSearchAndHiddenEntries(test *testing.T) {
 	panel.WaitFor("text:suggest/item1/联想结果联想123", 5*time.Second)
 	panel.Key("Escape")
 	panel.WaitFor("id:launcher-query", time.Second)
+	if panel.Find("id:launcher-query").Text != "" {
+		panel.Clear("id:launcher-query")
+		settleLauncherSearch(app)
+	}
+	checkPackagePaste(test, application, panel)
 	app.Advance(dynamicSessionIdle + time.Second)
 	app.WaitUntil(time.Second, func() bool { return len(windowSurfaces(app)) == 1 })
+}
+
+// 无头测试走搜索框粘贴事件。原生目标直接注入宿主快照，避免覆盖系统剪贴板。
+func checkPackagePaste(test *testing.T, application *Application, panel *nsgotest.Surface) {
+	test.Helper()
+	directory := test.TempDir()
+	path := filepath.Join(directory, "报告 #1.custom")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	var picture bytes.Buffer
+	if err := png.Encode(&picture, image.NewGray(image.Rect(0, 0, 3, 2))); err != nil {
+		test.Fatal(err)
+	}
+	for _, scenario := range []struct {
+		title string
+		event core.PasteEvent
+		want  string
+	}{
+		{title: "接收原文", event: core.PasteEvent{Text: "  处理原文\r\n第二行🌟  "}, want: "text-ok"},
+		{title: "接收图片", event: core.PasteEvent{
+			Text: "附带文本", Files: []core.PastedFile{{MIME: "image/png", Data: picture.Bytes()}},
+		}, want: base64.StdEncoding.EncodeToString(picture.Bytes())},
+		{title: "接收文件和目录", event: core.PasteEvent{
+			Text: "附带路径", URIs: []string{clipboardTestURI(path), clipboardTestURI(directory)},
+		}, want: "files-ok"},
+	} {
+		if nsgotest.Target() == "windows" {
+			panel.Post(func() { application.pasteClipboard(scenario.event) })
+		} else {
+			panel.Paste("id:launcher-query", scenario.event)
+		}
+		panel.WaitFor("role:option "+scenario.title, 3*time.Second)
+		panel.Key("Enter")
+		panel.WaitFor("id:entry-output", 5*time.Second)
+		panel.WaitUntil(3*time.Second, func() bool { return panel.Find("id:entry-output").Text == scenario.want })
+		panel.Key("Escape")
+		panel.WaitFor("id:launcher-query", time.Second)
+	}
 }

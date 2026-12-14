@@ -84,7 +84,11 @@ func pluginSettingsPage(window *core.Scope, settings Options, colors settingsThe
 		// 恢复状态优先于任何操作，停止安装并保留证据。
 		parts = append(parts, pluginSettingsRecoveryView(colors))
 	case state.Phase == installflow.Unavailable:
-		parts = append(parts, pluginSettingsUnavailableView(colors, state.Message))
+		if state.MissingResource != nil && settings.Plugins.Uninstall != nil {
+			parts = append(parts, pluginMissingResourceView(colors, settings.Plugins, *state.MissingResource))
+		} else {
+			parts = append(parts, pluginSettingsUnavailableView(colors, state.Message))
+		}
 	case state.Busy():
 		parts = append(parts, pluginSettingsBusyView(colors, settings.Plugins, state))
 	case state.Phase == installflow.Previewing && state.Preview != nil:
@@ -158,7 +162,7 @@ func pluginSettingsHeader(window *core.Scope, settings Options, state installflo
 	}
 	if available {
 		refreshDisabled := state.Busy() || state.Preview != nil ||
-			state.RecoveryRequired || state.Phase == installflow.Unavailable
+			state.RecoveryRequired || (state.Phase == installflow.Unavailable && state.MissingResource == nil)
 		children = append(children, base.Button{
 			TestID:    "plugin-refresh",
 			Style:     pluginSettingsSecondaryButtonStyle(colors),
@@ -397,6 +401,41 @@ func pluginSettingsUnavailableView(colors settingsTheme, message string) core.No
 			},
 		},
 	}
+}
+
+// 恢复页仅提供刷新和卸载。弹窗的状态与当前记录一起销毁，避免复用上次的删除选择。
+func pluginMissingResourceView(colors settingsTheme, plugins InstallViewOptions, record catalog.Record) core.Node {
+	return core.Func(func(scope *core.Scope) core.Node {
+		detail := &pluginDetailState{
+			uninstallOpen: core.NewSignal(scope, false),
+			deleteData:    core.NewSignal(scope, false),
+		}
+		return core.View{
+			TestID: "plugin-missing-resource",
+			Style: core.Style{
+				Direction: core.Column, Gap: 8, AlignItems: core.AlignStart,
+				Padding: core.Edges{Right: 32, Bottom: 32, Left: 32},
+			},
+			Children: []core.Node{
+				core.Text{
+					Content: record.Manifest.Name + "  " + record.Manifest.Version,
+					Style:   core.Style{Color: colors.text, FontSize: 15, FontWeight: core.FontWeightSemibold},
+				},
+				core.Text{Content: record.Manifest.ID, Style: core.Style{Color: colors.subtle, FontSize: 13}},
+				core.Text{
+					Content: "插件缺少入口文件或图标。恢复文件后点击刷新，或卸载这个插件后重新安装。卸载默认保留插件数据。",
+					Style:   core.Style{Color: colors.subtle, FontSize: 13},
+				},
+				base.Button{
+					TestID: "plugin-missing-uninstall", Label: "卸载缺少文件的插件",
+					Style:    pluginSettingsDangerButtonStyle(colors),
+					OnPress:  func(core.PressEvent) { detail.uninstallOpen.Set(true) },
+					Children: []core.Node{core.Text{Content: "卸载插件"}},
+				},
+				pluginUninstallDialog(colors, plugins, record, detail),
+			},
+		}
+	})
 }
 
 // pluginSettingsQuery 返回当前标题栏搜索词（小写）；未接线时为空。

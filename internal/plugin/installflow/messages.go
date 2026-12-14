@@ -110,6 +110,7 @@ const (
 	MessageUninstallTempFailed        = "插件已卸载，但临时数据清理失败，请刷新后重试"
 	MessageUninstallHostCleanupFailed = "插件已卸载，但旧数据或权限清理未完成，请刷新后重试"
 	MessageUninstallFinalize          = "插件已卸载，但残留文件清理失败，请重启后检查"
+	MessageUninstallMoreMissing       = "插件已卸载，仍有插件缺少文件，恢复后将继续清理"
 	MessageUninstallCanceled          = "卸载已取消"
 	MessageUninstallTimeout           = "卸载超时，请重试"
 	MessageUninstallBusy              = "请先完成或取消当前插件操作"

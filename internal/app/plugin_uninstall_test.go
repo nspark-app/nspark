@@ -13,9 +13,76 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/nsgotest"
 
+	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/installflow"
 	settingsview "github.com/nspark-dev/nspark/internal/settings"
 )
+
+func TestPluginUninstallMissingResourcesFromSettings(test *testing.T) {
+	harness := startHostInstallHarness(test)
+	first := pluginSearchRecord(test, "dev.fixture.first", true)
+	second := pluginSearchRecord(test, "dev.fixture.second", true)
+	other := pluginSearchRecord(test, "dev.fixture.working", true)
+	second.TransactionID = "CCCCCCCCCCCCCCCCCCCCCCCCCC"
+	var err error
+	second.Directory, err = catalog.VersionDirectory(second.Manifest.ID, second.Manifest.Version, second.TransactionID)
+	if err != nil {
+		test.Fatal(err)
+	}
+	for _, record := range []catalog.Record{first, second, other} {
+		writeSearchInstallation(test, harness.root, record)
+		if record.Manifest.ID == other.Manifest.ID {
+			continue
+		}
+		entry := filepath.Join(harness.root, filepath.FromSlash(record.Directory), record.Manifest.Entry)
+		if err := os.Remove(entry); err != nil {
+			test.Fatal(err)
+		}
+		data := filepath.Join(harness.root, "plugin-data", record.Manifest.ID)
+		if err := os.MkdirAll(data, 0o700); err != nil {
+			test.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(data, "data.txt"), []byte("保留"), 0o600); err != nil {
+			test.Fatal(err)
+		}
+	}
+	harness.deliver(hostPluginPackage(test, "incoming.nspp", "1.0.0", nil))
+	harness.surface.WaitFor("id:plugin-missing-resource", 3*time.Second)
+	harness.surface.Find("id:plugin-missing-resource >> text:" + first.Manifest.ID)
+	if !harness.surface.Find("id:plugin-import-more").Props.Disabled || harness.surface.Exists("id:plugin-preview") {
+		test.Fatal("恢复期间不应导入插件")
+	}
+	harness.surface.Press("id:plugin-missing-uninstall")
+	harness.surface.Press("id:plugin-uninstall-delete-data")
+	harness.surface.Press("id:plugin-uninstall-cancel")
+	harness.surface.Press("id:plugin-missing-uninstall")
+	if harness.surface.Find("id:plugin-uninstall-delete-data").Props.Checked {
+		test.Fatal("取消后仍勾选删除数据")
+	}
+	harness.surface.Press("id:plugin-uninstall-confirm")
+	harness.surface.WaitFor("id:plugin-missing-resource >> text:"+second.Manifest.ID, 3*time.Second)
+	state := harness.state(test)
+	if state.Phase != installflow.Unavailable || state.RecoveryRequired || len(state.Records) != 0 || state.Message != installflow.MessageUninstallMoreMissing {
+		test.Fatalf("还有缺失资源时发布了错误状态：%+v", state)
+	}
+	harness.surface.Press("id:plugin-missing-uninstall")
+	harness.surface.Press("id:plugin-uninstall-delete-data")
+	harness.surface.Press("id:plugin-uninstall-confirm")
+	harness.surface.WaitFor("id:plugin-record-"+other.Manifest.ID, 3*time.Second)
+	store := harness.store(test)
+	if pending, err := store.PendingUninstallCleanups(test.Context()); err != nil || len(pending) != 0 {
+		test.Fatalf("恢复后仍有未完成的清理：%+v, %v", pending, err)
+	}
+	if matches := pluginSearchMatches(test, harness, "timestamp"); len(matches) != 1 || matches[0].ID != "plugin:"+other.Manifest.ID {
+		test.Fatalf("恢复后的搜索条目异常：%+v", matches)
+	}
+	if data, err := os.ReadFile(filepath.Join(harness.root, "plugin-data", first.Manifest.ID, "data.txt")); err != nil || string(data) != "保留" {
+		test.Fatalf("第一个插件数据未保留：%q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(harness.root, "plugin-data", second.Manifest.ID)); !errors.Is(err, fs.ErrNotExist) {
+		test.Fatalf("第二个插件数据未删除：%v", err)
+	}
+}
 
 func TestPluginUninstallHostStorageAndGrants(test *testing.T) {
 	for _, scenario := range []struct {

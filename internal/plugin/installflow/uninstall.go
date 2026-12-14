@@ -2,6 +2,7 @@ package installflow
 
 import (
 	"context"
+	"reflect"
 	"slices"
 
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
@@ -9,7 +10,7 @@ import (
 )
 
 // Uninstall 非阻塞请求移除明确选定的完整插件记录。
-// 只接收已打开 Store 的稳定详情动作；目录身份、提交与清理仍由唯一 worker 完成。
+// 只接收稳定详情或缺失资源恢复页的明确选择，目录复核、提交与清理由唯一 worker 完成。
 //
 // beforeSubmit 在请求已原子预留、命令尚未交给 worker 时于锁外同步调用，用于
 // 关闭同一插件的运行会话；请求被拒绝时不会调用。回调可以安全调用本安装器
@@ -39,24 +40,30 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 
 		return install.ErrNeedsRecovery
 	}
+	recovering := p.state.Phase == Unavailable && p.store == nil && p.missingResource != nil
 	if p.state.Phase == Unavailable {
-		p.mu.Unlock()
-
-		return ErrUnavailable
+		if !recovering {
+			p.mu.Unlock()
+			return ErrUnavailable
+		}
+		if !reflect.DeepEqual(expected, p.missingResource.Record()) {
+			p.mu.Unlock()
+			return install.ErrTransactionConflict
+		}
 	}
 	if p.snapshotLeases > 0 {
 		p.mu.Unlock()
 
 		return ErrBusy
 	}
-	stable := p.state.Phase == Idle || p.state.Phase == Complete
+	stable := p.state.Phase == Idle || p.state.Phase == Complete || recovering
 	hasPreview := p.session != nil || p.state.Preview != nil
 	if !stable || p.pending || hasPreview {
 		p.mu.Unlock()
 
 		return ErrBusy
 	}
-	if p.store == nil {
+	if p.store == nil && !recovering {
 		p.mu.Unlock()
 
 		return ErrUnavailable
@@ -97,7 +104,7 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 	if command.epoch != p.cancelEpoch {
 		// 回调期间用户取消：释放预留，不把旧代次命令交给 worker。
 		p.pending = false
-		p.state.Phase = Idle
+		p.state.Phase = p.uninstallReturnPhase()
 		p.state.Message = MessageUninstallCanceled
 		p.state.Error = false
 		p.state.Revision++
@@ -118,7 +125,7 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 		return nil
 	default:
 		p.pending = false
-		p.state.Phase = Idle
+		p.state.Phase = p.uninstallReturnPhase()
 		p.state.Message = ""
 		p.state.Error = false
 		p.state.Revision++
@@ -131,6 +138,14 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 
 		return ErrBusy
 	}
+}
+
+// 恢复页取消或失败时没有完整清单，不能发布空闲快照。调用方持有 mu。
+func (p *Installer) uninstallReturnPhase() Phase {
+	if p.store == nil {
+		return Unavailable
+	}
+	return Idle
 }
 
 // handleUninstall 复用单 worker 的操作 context，不创建安装会话或执行插件。
@@ -146,6 +161,14 @@ func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record
 }
 
 func (p *Installer) uninstallStore(ctx context.Context, expected catalog.Record, deleteData bool) (install.UninstallResult, error) {
+	if p.missingResource != nil {
+		result, err := p.missingResource.Uninstall(ctx, deleteData)
+		if err != nil || !result.Committed {
+			return result, err
+		}
+		// 完整重开后才能公布剩余清单并继续清理，可能还有其他插件缺失资源。
+		return result, p.ensureStore(ctx)
+	}
 	if p.options.HostCleanup.ClearLegacyStorage == nil && p.options.HostCleanup.ResetGrants == nil {
 		return p.store.UninstallWithData(ctx, expected, deleteData)
 	}
@@ -162,7 +185,7 @@ func (p *Installer) finishUninstalled(
 	cleanupMessage string,
 ) {
 	p.mu.Lock()
-	p.state.Phase = Idle
+	p.state.Phase = p.uninstallReturnPhase()
 	p.state.EnabledResult = nil
 	p.pending = false
 	p.state.Message = ""
@@ -178,7 +201,9 @@ func (p *Installer) finishUninstalled(
 	}
 	if err != nil {
 		message, isError, blocked := uninstallFailureState(err)
-		if result.Committed {
+		if result.Committed && p.store == nil && p.missingResource != nil && p.missingResource.Record().Manifest.ID != expected.Manifest.ID {
+			message, isError, blocked = MessageUninstallMoreMissing, true, false
+		} else if result.Committed {
 			// 提交后清理失败优先于底层取消或期限；收尾失败保守阻断到重启复核。
 			message, isError, blocked = MessageUninstallFinalize, true, true
 		}
@@ -192,7 +217,7 @@ func (p *Installer) finishUninstalled(
 	}
 	// 完成结果和 Revision 必须在释放接收锁前一起捕获，不能让后续请求清空确认。
 	p.state.Revision++
-	if result.Committed {
+	if result.Committed && p.store != nil {
 		p.state.uninstallRevision = p.state.Revision
 	}
 	snapshot := p.state.Clone()

@@ -134,9 +134,10 @@ type Installer struct {
 	// closeMu 串行化退出后的清理重试；等待 done 后不再与 worker 操作资源。
 	closeMu sync.Mutex
 
-	mu    sync.Mutex
-	state State
-	store *install.Store
+	mu              sync.Mutex
+	state           State
+	store           *install.Store
+	missingResource *install.MissingResourceError
 	// session 是唯一预览或清理失败后仍需重试 Close 的 owner；epoch 固定为准备时的代次。
 	session      *install.Session
 	sessionEpoch uint64
@@ -594,15 +595,22 @@ func (p *Installer) ensureStore(ctx context.Context) error {
 	}
 
 	store, err := open(ctx, p.dataDir)
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.missingResource = nil
+	p.state.MissingResource = nil
 	if err != nil {
+		if missing, ok := errors.AsType[*install.MissingResourceError](err); ok {
+			p.missingResource = missing
+			record := missing.Record()
+			p.state.MissingResource = &record
+		}
 		return err
 	}
 	// 首次打开安装根时先保存独立记录快照，避免启动刷新与文件交付交错时丢失已安装目录。
 	// 与公开动作的接收检查共用 mu；磁盘打开仍只在 worker 执行。
-	p.mu.Lock()
 	p.store = store
 	p.state.Records = store.Snapshot()
-	p.mu.Unlock()
 
 	return nil
 }
@@ -759,7 +767,7 @@ func (p *Installer) abortCommand(command pluginWorkerCommand) {
 		changed = true
 	}
 	if command.kind == pluginWorkerCommandUninstall {
-		p.state.Phase = Idle
+		p.state.Phase = p.uninstallReturnPhase()
 		p.state.EnabledResult = nil
 		p.state.Message = MessageUninstallCanceled
 		p.state.Error = false

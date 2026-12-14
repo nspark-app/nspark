@@ -44,6 +44,8 @@ type State struct {
 	Phase    Phase
 	Records  []catalog.Record
 	Preview  *install.Preview
+	// MissingResource 只供恢复页提示与确认卸载，不进入可运行清单。
+	MissingResource *catalog.Record
 	// EnabledResult 只包含本次启用动作已确认的精确记录，不表示能力已授权或插件已运行。
 	// 同值成功也会设置；未提交失败或结果不确定时保持 nil。
 	EnabledResult     *catalog.Record
@@ -72,6 +74,10 @@ func (s State) Clone() State {
 	if s.EnabledResult != nil {
 		record := s.EnabledResult.Clone()
 		s.EnabledResult = &record
+	}
+	if s.MissingResource != nil {
+		record := s.MissingResource.Clone()
+		s.MissingResource = &record
 	}
 
 	return s

@@ -9,6 +9,8 @@ import (
 	"strings"
 	"time"
 	"unicode/utf8"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
 const (
@@ -274,7 +276,7 @@ func parseThirdPartyManifest(readme []byte) (ThirdPartyManifest, error) {
 	if err := json.Unmarshal(data, &metadata, json.RejectUnknownMembers(true)); err != nil {
 		return ThirdPartyManifest{}, fmt.Errorf("%w: metadata: %w", ErrDiscovery, err)
 	}
-	if metadata.Format != "nspark-plugin" || metadata.FormatVersion != 1 || !idRegexp.MatchString(metadata.ID) {
+	if metadata.Format != "nspark-plugin" || metadata.FormatVersion != 1 || !manifest.ValidID(metadata.ID) {
 		return ThirdPartyManifest{}, fmt.Errorf("%w: metadata identity", ErrDiscovery)
 	}
 	if strings.TrimSpace(metadata.Name) == "" || utf8.RuneCountInString(metadata.Name) > maxThirdPartyName || utf8.RuneCountInString(metadata.Description) > maxThirdPartyDescription {

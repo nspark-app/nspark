@@ -140,6 +140,8 @@ func TestParseThirdPartyManifestRejectsUnknownAndInvalid(t *testing.T) {
 		"```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"dev.example\",\"name\":\"x\",\"unknown\":true}\n```\n",
 		"```nspark-plugin\n{\"format\":\"other\",\"formatVersion\":1,\"id\":\"dev.example\",\"name\":\"x\"}\n```\n",
 		"```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"example\",\"name\":\"x\"}\n```\n",
+		"```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"con.example\",\"name\":\"x\"}\n```\n",
+		"```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"dev." + strings.Repeat("a", 125) + "\",\"name\":\"x\"}\n```\n",
 		"```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"dev.example\",\"name\":\"x\"}\n",
 	} {
 		if _, err := parseThirdPartyManifest([]byte(readme)); err == nil {

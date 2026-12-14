@@ -97,6 +97,8 @@ func TestParseCatalogRejectsInvalid(t *testing.T) {
 			`{"id":"dev.nspark.example","name":"B","repository":"nspark-app/plugins","release":{"tag":"v1.0.0","asset":"b.nspp"},"version":"1.0.0","updatedAt":"2026-12-09T00:00:00Z"}]}`)},
 		{name: "插件 ID 大写", data: mutateCatalog(t, `"dev.nspark.example"`, `"Dev.nspark.example"`)},
 		{name: "插件 ID 少于两段", data: mutateCatalog(t, `"dev.nspark.example"`, `"example"`)},
+		{name: "插件 ID 超长", data: mutateCatalog(t, "dev.nspark.example", "dev."+strings.Repeat("a", 125))},
+		{name: "插件 ID 为 Windows 保留名", data: mutateCatalog(t, "dev.nspark.example", "con.example")},
 		{name: "名称为空", data: mutateCatalog(t, `"name": "示例插件"`, `"name": " "`)},
 		{name: "分类过长", data: mutateCatalog(t, `"description": "用于市场目录测试",`, `"description": "用于市场目录测试", "category": "`+strings.Repeat("长", maxCategoryLength+1)+`",`)},
 		{name: "版本非语义化", data: mutateCatalog(t, `"version": "1.2.3"`, `"version": "1.2"`)},

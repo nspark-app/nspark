@@ -15,6 +15,8 @@ import (
 	"unicode/utf8"
 
 	"golang.org/x/mod/semver"
+
+	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 )
 
 const (
@@ -49,11 +51,7 @@ const (
 	maxPermissions               = 64
 )
 
-// idPattern 与插件清单的 ID 形态保持一致：小写、点分的组织/反向域名形式。
-const idPattern = `^[a-z]([a-z0-9_-]*[a-z0-9_])?(\.[a-z]([a-z0-9_-]*[a-z0-9_])?)+$`
-
 var (
-	idRegexp         = regexp.MustCompile(idPattern)
 	repositoryRegexp = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
 	tagRegexp        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	platformRegexp   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
@@ -169,7 +167,7 @@ func (snapshot Snapshot) EntryByID(id string) (Entry, bool) {
 
 // validateEntry 校验单个目录条目的字段边界与身份形态。
 func validateEntry(entry Entry) error {
-	if !idRegexp.MatchString(entry.ID) {
+	if !manifest.ValidID(entry.ID) {
 		return fmt.Errorf("%w: plugin id %q", ErrInvalidCatalog, entry.ID)
 	}
 	if name := strings.TrimSpace(entry.Name); name == "" || utf8.RuneCountInString(entry.Name) > maxNameLength {

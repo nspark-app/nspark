@@ -140,6 +140,96 @@ mount(() => <View>
 	}
 }
 
+// TestPreviewTitleSearchNativeIME 验证真实预览窗口中的 IMM 组合、热更新和清理。
+func TestPreviewTitleSearchNativeIME(t *testing.T) {
+	if nsgotest.Target() != "windows" {
+		t.Skip("需要 Windows 原生预览窗口；无头组合序列由 TestPreviewTitleSearchBridge 覆盖")
+	}
+	files := fstest.MapFS{
+		"App.tsx": {Data: []byte(`import {host, mount, signal, Text, View} from "nsgo";
+import {Sibling} from "./sibling";
+const events = signal("[]"), ready = signal("waiting");
+const received = [];
+host.on("titleSearch.query", value => { received.push({kind:"query", ...value}); events.set(JSON.stringify(received)); });
+host.on("titleSearch.submit", value => { received.push({kind:"submit", ...value}); events.set(JSON.stringify(received)); });
+host.call("titleSearch.configure", {version:1, placeholder:"输入法预览"}).then(() => ready.set("ready"));
+mount(() => <View><Text testID="native-events">{() => ready() + "|" + events()}</Text><Sibling/></View>);`)},
+		"sibling.tsx": {Data: []byte(`import {Text} from "nsgo"; export function Sibling(){return <Text testID="native-sibling">sibling v1</Text>;}`)},
+	}
+	compile := func() (string, error) { return bundler.CompileHot(files, "App.tsx") }
+	bundle, err := compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	render, update := tsx.Hot("App.tsx", bundle)
+	var bodyScope *core.Scope
+	var app *nsgotest.App
+	app = nsgotest.StartApp(t, func(cx *core.Scope) {
+		desktop.OpenWindow(cx, desktop.WindowOptions{
+			Title: "原生预览搜索", Width: 520, Height: 360,
+		}, func(window *core.Scope) core.Node {
+			root, err := pluginruntime.MountPreviewWindow(
+				window,
+				"输入法预览",
+				func(scope *core.Scope) core.Node {
+					bodyScope = scope
+					return render(scope)
+				},
+				func(search, body core.Node) core.Node {
+					return core.View{TestID: "native-preview-root", Children: []core.Node{search, body}}
+				},
+			)
+			if err != nil {
+				panic(err)
+			}
+			return root
+		})
+	}, nsgotest.Environment(core.Environment{OS: core.OSWindows, Idiom: core.IdiomDesktop}))
+
+	surface := app.Surface("title:原生预览搜索")
+	surface.WaitFor("text:ready|[]", 3*time.Second)
+	inputID := surface.Find("id:preview-title-search").ID
+	surface.Focus("id:preview-title-search")
+	surface.Compose("id:preview-title-search", "ni")
+	surface.Settle()
+	if got := surface.Find("id:native-events").Text; got != "ready|[]" {
+		t.Fatalf("原生预览组合期提前发布查询：%q", got)
+	}
+	surface.Commit("id:preview-title-search", "你")
+	surface.WaitUntil(time.Second, func() bool {
+		return strings.Contains(surface.Find("id:native-events").Text, `"query":"你"`)
+	})
+	if got := surface.Find("id:preview-title-search"); got.ID != inputID || got.Text != "你" {
+		t.Fatalf("原生预览 IME 输入 = %q/%v，期望 你/%v", got.Text, got.ID, inputID)
+	}
+	if got := surface.Find("id:native-events").Text; !strings.Contains(got, `"kind":"query"`) {
+		t.Fatalf("原生预览 IME 事件 = %q", got)
+	}
+	surface.Submit("id:preview-title-search")
+	surface.WaitUntil(time.Second, func() bool {
+		return strings.Contains(surface.Find("id:native-events").Text, `"kind":"submit"`)
+	})
+	if got := surface.Find("id:preview-title-search"); got.ID != inputID || got.Text != "你" {
+		t.Fatalf("明确提交重建搜索输入 = %q/%v，期望 你/%v", got.Text, got.ID, inputID)
+	}
+
+	files["sibling.tsx"] = &fstest.MapFile{Data: []byte(`import {Text} from "nsgo"; export function Sibling(){return <Text testID="native-sibling">sibling v2</Text>;}`)}
+	next, err := compile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	surface.Post(func() { update(next) })
+	surface.Settle()
+	surface.Find("text:sibling v2")
+	if got := surface.Find("id:preview-title-search"); got.ID != inputID || got.Text != "你" {
+		t.Fatalf("无关 HMR 重建搜索输入 = %q/%v，期望 你/%v", got.Text, got.ID, inputID)
+	}
+	if !surface.Close() {
+		t.Fatal("原生预览窗口没有正常关闭")
+	}
+	app.WaitUntil(time.Second, func() bool { return bodyScope != nil && bodyScope.Disposed() })
+}
+
 func isAccessDenied(err error) bool {
 	var accessError *core.Error
 	return errors.As(err, &accessError) && accessError.Code == core.CodeAccessDenied

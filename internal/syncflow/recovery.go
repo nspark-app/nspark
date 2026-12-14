@@ -28,6 +28,8 @@ const (
 type RecoveryRequest struct {
 	Enabled bool
 	Journal Journal
+	// RemotePassphrase 只用于核对其他设备换钥后的远端，不替代本机认证口令。
+	RemotePassphrase []byte
 }
 
 // RecoveryReport 只是一次经过认证的只读观察，不是应用或清理日志的授权。
@@ -153,7 +155,11 @@ func (client *Client) InspectRecovery(
 			return RecoveryReport{}, ErrRemote
 		}
 		defer clear(object.Data)
-		remote, err := client.openSnapshot(ctx, passphrase, object.Data)
+		remotePassphrase := passphrase
+		if len(request.RemotePassphrase) != 0 {
+			remotePassphrase = request.RemotePassphrase
+		}
+		remote, err := client.openSnapshot(ctx, remotePassphrase, object.Data)
 		if err != nil {
 			return RecoveryReport{}, err
 		}

@@ -1218,13 +1218,20 @@ func TestSyncTargetApplyRecoveryReplaysCommittedSnapshot(test *testing.T) {
 }
 
 func TestSyncTargetDiscardRecoveryAfterConflict(test *testing.T) {
-	runSyncTargetRecovery(test, "write conflict")
+	for _, scenario := range []string{"write conflict", "rotated remote"} {
+		test.Run(scenario, func(test *testing.T) { runSyncTargetRecovery(test, scenario) })
+	}
 }
 
 func runSyncTargetRecovery(test *testing.T, scenario string) {
 	test.Helper()
 	lostAck := scenario == "lost acknowledgement"
-	conflict := scenario == "write conflict"
+	conflict := scenario == "write conflict" || scenario == "rotated remote"
+	var remotePassphrase []byte
+	if scenario == "rotated remote" {
+		remotePassphrase = []byte("other-device-passphrase")
+		defer clear(remotePassphrase)
+	}
 	t := test
 	var remoteMu sync.Mutex
 	var remoteData []byte
@@ -1327,7 +1334,8 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 			t.Fatal(err)
 		}
 		remoteMu.Lock()
-		remoteData, err = cipher.Seal(owner.Context(), passphrase, syncproto.Plaintext{Generation: rand.Text(), Data: plain})
+		generation := rand.Text()
+		remoteData, err = cipher.Seal(owner.Context(), passphrase, syncproto.Plaintext{Generation: generation, Data: plain})
 		remoteMu.Unlock()
 		if err != nil {
 			t.Fatal(err)
@@ -1345,6 +1353,14 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 		})
 		if err != nil {
 			t.Fatal(err)
+		}
+		if len(remotePassphrase) != 0 {
+			remoteMu.Lock()
+			remoteData, err = cipher.Seal(owner.Context(), remotePassphrase, syncproto.Plaintext{Generation: generation, Data: plain})
+			remoteMu.Unlock()
+			if err != nil {
+				test.Fatal(err)
+			}
 		}
 		_, err = plan.Commit(owner.Context(), passphrase, nil)
 		if (lostAck || conflict) && !errors.Is(err, syncflow.ErrCommitUncertain) || !lostAck && !conflict && err != nil {
@@ -1407,7 +1423,7 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 
 	inspected := make(chan error, 1)
 	app.Post(func() {
-		host.inspectRecovery(test.Context(), passphrase, func(_ settingsview.SyncRecoveryObservation, err error) {
+		host.inspectRecovery(test.Context(), passphrase, remotePassphrase, func(_ settingsview.SyncRecoveryObservation, err error) {
 			inspected <- err
 		})
 	})
@@ -1428,7 +1444,7 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 		result := make(chan error, 1)
 		app.Post(func() {
 			input := bytes.Clone(passphrase)
-			host.options().DiscardRecovery(test.Context(), input, func(err error) { result <- err })
+			host.options().DiscardRecovery(test.Context(), input, remotePassphrase, func(err error) { result <- err })
 			clear(input)
 		})
 		app.WaitUntil(5*time.Second, func() bool { return len(result) > 0 })
@@ -1436,7 +1452,11 @@ func runSyncTargetRecovery(test *testing.T, scenario string) {
 		if err := <-result; err != nil || state.RecoveryRequired || state.CanDiscardRecovery || state.Busy || len(preferencesApplied) != 0 {
 			test.Fatalf("放弃候选后状态异常: %v", err)
 		}
-		app.Post(func() { host.preview(test.Context(), passphrase, func(err error) { result <- err }) })
+		previewPassphrase := passphrase
+		if len(remotePassphrase) != 0 {
+			previewPassphrase = remotePassphrase
+		}
+		app.Post(func() { host.preview(test.Context(), previewPassphrase, func(err error) { result <- err }) })
 		app.WaitUntil(5*time.Second, func() bool { return len(result) > 0 })
 		if err := <-result; err != nil || !syncHostState(app, host).PreviewReady {
 			test.Fatalf("放弃后未解锁预览: %v", err)

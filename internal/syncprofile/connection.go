@@ -117,25 +117,30 @@ func (connection *Connection) Prepare(
 }
 
 func (connection *Connection) InspectRecovery(ctx context.Context, passphrase []byte) (syncflow.RecoveryReport, error) {
+	return connection.InspectRecoveryWithRemotePassphrase(ctx, passphrase, nil)
+}
+
+// InspectRecoveryWithRemotePassphrase 允许用另一台设备设置的新口令核对远端。
+func (connection *Connection) InspectRecoveryWithRemotePassphrase(ctx context.Context, local, remote []byte) (syncflow.RecoveryReport, error) {
 	operation, finish, err := connection.begin(ctx)
 	if err != nil {
 		return syncflow.RecoveryReport{}, err
 	}
 	defer finish()
-	return connection.client.InspectRecovery(operation, passphrase, syncflow.RecoveryRequest{
-		Enabled: true, Journal: connection.profile.journal,
+	return connection.client.InspectRecovery(operation, local, syncflow.RecoveryRequest{
+		Enabled: true, Journal: connection.profile.journal, RemotePassphrase: remote,
 	})
 }
 
 // DiscardRecovery 按固定目标复查先前核对结果，只放弃未确认的本机候选。
-func (connection *Connection) DiscardRecovery(ctx context.Context, passphrase []byte, expected syncflow.RecoveryDiscard) error {
+func (connection *Connection) DiscardRecovery(ctx context.Context, local, remote []byte, expected syncflow.RecoveryDiscard) error {
 	operation, finish, err := connection.begin(ctx)
 	if err != nil {
 		return err
 	}
 	defer finish()
-	return connection.client.DiscardRecovery(operation, passphrase, syncflow.RecoveryRequest{
-		Enabled: true, Journal: connection.profile.journal,
+	return connection.client.DiscardRecovery(operation, local, syncflow.RecoveryRequest{
+		Enabled: true, Journal: connection.profile.journal, RemotePassphrase: remote,
 	}, expected)
 }
 

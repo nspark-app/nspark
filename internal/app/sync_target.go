@@ -1148,7 +1148,7 @@ func (job *syncPreviewJob) prepareCommit(
 
 func (host *syncTargetHost) inspectRecovery(
 	ctx context.Context,
-	passphrase []byte,
+	passphrase, remotePassphrase []byte,
 	done func(settingsview.SyncRecoveryObservation, error),
 ) {
 	if done == nil || host == nil || host.closed || host.busy || host.profile == nil {
@@ -1170,7 +1170,7 @@ func (host *syncTargetHost) inspectRecovery(
 		done(settingsview.SyncRecoveryUninspected, err)
 		return
 	}
-	value := bytes.Clone(passphrase)
+	value, remote := bytes.Clone(passphrase), bytes.Clone(remotePassphrase)
 	operation, cancel := context.WithTimeout(ctx, syncPreviewTimeout)
 	stop := context.AfterFunc(host.ctx, cancel)
 	host.recoveryRevision = ""
@@ -1182,6 +1182,7 @@ func (host *syncTargetHost) inspectRecovery(
 	host.state.Set(state)
 	host.workers.Go(func() {
 		defer clear(value)
+		defer clear(remote)
 		defer cancel()
 		defer stop()
 		codec, err := settingsview.NewSyncConfigurationCodec()
@@ -1195,7 +1196,7 @@ func (host *syncTargetHost) inspectRecovery(
 			})
 			if err == nil {
 				var report syncflow.RecoveryReport
-				report, err = connection.InspectRecovery(operation, value)
+				report, err = connection.InspectRecoveryWithRemotePassphrase(operation, value, remote)
 				if err == nil {
 					observation = syncRecoveryObservation(report.RemoteState)
 					discard = report.Discard
@@ -1232,7 +1233,7 @@ func (host *syncTargetHost) inspectRecovery(
 }
 
 // discardRecovery 仅清理已核对且用户明确放弃的候选，不触发配置应用或远端写入。
-func (host *syncTargetHost) discardRecovery(ctx context.Context, passphrase []byte, done func(error)) {
+func (host *syncTargetHost) discardRecovery(ctx context.Context, passphrase, remotePassphrase []byte, done func(error)) {
 	if done == nil || host == nil || host.closed {
 		return
 	}
@@ -1247,9 +1248,10 @@ func (host *syncTargetHost) discardRecovery(ctx context.Context, passphrase []by
 		done(syncflow.ErrRecoveryStateChanged)
 		return
 	}
-	value := bytes.Clone(passphrase)
+	value, remote := bytes.Clone(passphrase), bytes.Clone(remotePassphrase)
 	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
 		defer clear(value)
+		defer clear(remote)
 		operation, cancel := context.WithTimeout(operation, syncPreviewTimeout)
 		defer cancel()
 		codec, err := settingsview.NewSyncConfigurationCodec()
@@ -1260,7 +1262,7 @@ func (host *syncTargetHost) discardRecovery(ctx context.Context, passphrase []by
 			Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
 		})
 		if err == nil {
-			err = connection.DiscardRecovery(operation, value, expected)
+			err = connection.DiscardRecovery(operation, value, remote, expected)
 		}
 		actual, refreshErr := host.selectedTargetState(host.ctx)
 		if err != nil && (!errors.Is(err, syncflow.ErrRecoveryRequired) || refreshErr != nil || actual.RecoveryRequired) {

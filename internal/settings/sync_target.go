@@ -40,6 +40,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	selectedRepository := core.NewSignal(scope, "")
 	secret := core.NewSignal(scope, "")
 	passphrase := core.NewSignal(scope, "")
+	recoveryRemote := core.NewSignal(scope, "")
 	rotateOpen := core.NewSignal(scope, false)
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
@@ -155,6 +156,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	resetTargetForm := func() {
 		secret.Set("")
 		passphrase.Set("")
+		recoveryRemote.Set("")
 		status.Set("")
 		failed.Set(false)
 		kind.Set(syncprofile.WebDAV)
@@ -349,6 +351,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			return
 		}
 		passphrase.Set("")
+		recoveryRemote.Set("")
 		failed.Set(false)
 		status.Set("正在保存同步开关…")
 		options.SetEnabled(pageContext, next, func(err error) {
@@ -408,8 +411,11 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		}
 		failed.Set(false)
 		status.Set("正在认证本机恢复记录并只读核对远端…")
-		secretBytes := []byte(value)
-		options.InspectRecovery(pageContext, secretBytes, func(observation SyncRecoveryObservation, err error) {
+		secretBytes, remoteBytes := []byte(value), []byte(recoveryRemote.GetUntracked())
+		defer clear(secretBytes)
+		defer clear(remoteBytes)
+		recoveryRemote.Set("")
+		options.InspectRecovery(pageContext, secretBytes, remoteBytes, func(observation SyncRecoveryObservation, err error) {
 			if scope.Disposed() {
 				return
 			}
@@ -421,7 +427,6 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			failed.Set(false)
 			status.Set(syncRecoveryObservationText(observation))
 		})
-		clear(secretBytes)
 	}
 	discardDisabled := func() bool {
 		current := stateFunc()
@@ -433,12 +438,15 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			return
 		}
 		discardOpen.Set(false)
-		value := []byte(passphrase.GetUntracked())
+		value, remoteBytes := []byte(passphrase.GetUntracked()), []byte(recoveryRemote.GetUntracked())
+		usingRemotePassphrase := len(remoteBytes) != 0
 		defer clear(value)
+		defer clear(remoteBytes)
 		passphrase.Set("")
+		recoveryRemote.Set("")
 		failed.Set(false)
 		status.Set("正在重新核对待放弃的同步候选…")
-		options.DiscardRecovery(pageContext, value, func(err error) {
+		options.DiscardRecovery(pageContext, value, remoteBytes, func(err error) {
 			if scope.Disposed() {
 				return
 			}
@@ -447,7 +455,11 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				status.Set(SyncTargetError(err))
 				return
 			}
-			status.Set("已放弃未确认的同步候选。请重新生成同步预览。")
+			if usingRemotePassphrase {
+				status.Set("已放弃未确认的同步候选。已同步过的设备请先更换本机口令，再重新预览。")
+			} else {
+				status.Set("已放弃未确认的同步候选。请重新生成同步预览。")
+			}
 		})
 	}
 	applyRecovery := func() {
@@ -595,6 +607,14 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					core.Text{TestID: "app-settings-sync-recovery-status", Role: core.RoleStatus,
 						Content: syncRecoveryObservationText(current.RecoveryObserved),
 						Style:   core.Style{Color: colors.danger, FontSize: 12}},
+				}
+				if current.RecoveryObserved != SyncRecoveryRemoteCandidate {
+					children = append(children, core.Input{
+						TestID: "app-settings-sync-recovery-remote", Label: "远端新口令（可选）",
+						Placeholder: "仅当其他设备已更换口令时填写远端新口令", Masked: true, MaxLength: 1024,
+						Value: recoveryRemote.Get, OnChange: recoveryRemote.Set, Style: inputStyle,
+						Disabled: func() bool { return !stateFunc().Enabled || stateFunc().Busy || !stateFunc().CredentialReady },
+					})
 				}
 				if options.InspectRecovery != nil {
 					children = append(children, base.Button{

@@ -709,7 +709,10 @@ func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
 			SyncTarget: SyncTargetOptions{
 				State:   state.Get,
 				Preview: func(context.Context, []byte, func(error)) { previews++ },
-				InspectRecovery: func(_ context.Context, passphrase []byte, done func(SyncRecoveryObservation, error)) {
+				InspectRecovery: func(_ context.Context, passphrase, remote []byte, done func(SyncRecoveryObservation, error)) {
+					if string(remote) != "remote-passphrase" {
+						test.Error("核对未收到独立的远端口令")
+					}
 					received = bytes.Clone(passphrase)
 					current := state.GetUntracked()
 					current.RecoveryObserved = SyncRecoveryRemoteCandidate
@@ -733,6 +736,7 @@ func TestSyncRecoveryInspectionIsReadOnlyAndBlocksPreview(test *testing.T) {
 			surface.Find("id:app-settings-sync-recovery-inspect").Props.Disabled,
 			passphrase.Props.Disabled, passphrase.Focused, passphrase.Text)
 	}
+	surface.Type("id:app-settings-sync-recovery-remote", "remote-passphrase")
 	surface.Press("id:app-settings-sync-recovery-inspect")
 	if string(received) != "sync-test-passphrase" || surface.Find("id:app-settings-sync-passphrase").Text != "" {
 		test.Fatal("inspection did not receive a transient passphrase or clear the input")
@@ -751,16 +755,16 @@ func TestSyncRecoveryDiscardRequiresInspectionAndConfirmation(test *testing.T) {
 		Target:           syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"},
 		RecoveryObserved: SyncRecoveryRemoteDifferent}
 	var state *core.Signal[SyncTargetState]
-	var borrowed []byte
+	var borrowed, remoteBorrowed []byte
 	requests := 0
 	app := nsgotest.StartApp(test, func(scope *core.Scope) {
 		state = core.NewSignal(scope, initial)
 		openSettingsTestContent(test, scope, Content(scope, Options{
 			Section: core.NewSignal(scope, SectionSync),
-			SyncTarget: SyncTargetOptions{State: state.Get, DiscardRecovery: func(_ context.Context, value []byte, done func(error)) {
+			SyncTarget: SyncTargetOptions{State: state.Get, DiscardRecovery: func(_ context.Context, value, remote []byte, done func(error)) {
 				requests++
-				borrowed = value
-				if string(value) != "test-passphrase" {
+				borrowed, remoteBorrowed = value, remote
+				if string(value) != "test-passphrase" || string(remote) != "remote-passphrase" {
 					test.Error("未传递核对口令")
 				}
 				current := initial
@@ -787,6 +791,7 @@ func TestSyncRecoveryDiscardRequiresInspectionAndConfirmation(test *testing.T) {
 	}
 	surface.ScrollIntoView(input)
 	surface.Type(input, "test-passphrase")
+	surface.Type("id:app-settings-sync-recovery-remote", "remote-passphrase")
 	surface.Press(discard)
 	surface.WaitFor(discard+"-dialog", time.Second)
 	surface.Key("escape")
@@ -796,7 +801,8 @@ func TestSyncRecoveryDiscardRequiresInspectionAndConfirmation(test *testing.T) {
 	}
 	surface.Press(discard)
 	surface.Press(discard + "-confirm")
-	if requests != 1 || surface.Exists(discard) || surface.Find(input).Text != "" || !bytes.Equal(borrowed, make([]byte, len("test-passphrase"))) {
+	if requests != 1 || surface.Exists(discard) || surface.Find(input).Text != "" || !bytes.Equal(borrowed, make([]byte, len("test-passphrase"))) ||
+		!bytes.Equal(remoteBorrowed, make([]byte, len("remote-passphrase"))) {
 		test.Fatal("放弃未确认候选后操作状态或口令清理异常")
 	}
 }

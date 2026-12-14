@@ -184,3 +184,49 @@ func TestRotateRecordedFirstSyncAndPending(test *testing.T) {
 		test.Fatalf("无基线设备生成了已应用记录: %v", err)
 	}
 }
+
+func TestRecoveryAfterAnotherDeviceRotatesDuringPreview(test *testing.T) {
+	remote, journal := &memoryRemote{}, newJournal(test)
+	client, before := prepareRotation(test, remote, journal)
+	old, next := []byte(testPassphrase), []byte(rotatedPassphrase)
+	plan, err := client.PrepareRecorded(test.Context(), old, syncflow.RecordedRequest{
+		Enabled: true, Local: before.Baseline.Snapshot, AppliedRevision: before.JournalRevision,
+	}, journal)
+	if err != nil {
+		test.Fatal(err)
+	}
+	defer plan.Discard()
+	if _, err := client.Rotate(test.Context(), old, next); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := plan.Commit(test.Context(), old, nil); !errors.Is(err, syncremote.ErrConflict) {
+		test.Fatalf("旧预览未被版本条件拒绝: %v", err)
+	}
+	request := syncflow.RecoveryRequest{Enabled: true, Journal: journal}
+	if _, err := client.InspectRecovery(test.Context(), old, request); !errors.Is(err, syncproto.ErrAuthentication) {
+		test.Fatalf("旧口令打开了远端密文: %v", err)
+	}
+	request.RemotePassphrase = next
+	report, err := client.InspectRecovery(test.Context(), old, request)
+	if err != nil || !report.Discard.Available() || report.RemoteState != syncflow.RecoveryRemoteDifferent {
+		test.Fatalf("无法核对不同口令下的候选: %v", err)
+	}
+	if err := client.DiscardRecovery(test.Context(), next, request, report.Discard); !errors.Is(err, syncproto.ErrAuthentication) {
+		test.Fatalf("新口令绕过了本机日志认证: %v", err)
+	}
+	wrong := request
+	wrong.RemotePassphrase = []byte("wrong-remote-passphrase")
+	if err := client.DiscardRecovery(test.Context(), old, wrong, report.Discard); !errors.Is(err, syncproto.ErrAuthentication) {
+		test.Fatalf("错误远端口令仍能放弃候选: %v", err)
+	}
+	if err := client.DiscardRecovery(test.Context(), old, request, report.Discard); err != nil {
+		test.Fatal(err)
+	}
+	if _, err := client.RotateRecorded(test.Context(), old, next, journal); err != nil || remote.writes != 3 {
+		test.Fatalf("补齐本机口令失败或重写了远端: %v", err)
+	}
+	paired, err := client.ReadApplied(test.Context(), next, syncflow.AppliedRequest{Enabled: true, Journal: journal})
+	if err != nil || !reflect.DeepEqual(paired.Baseline, before.Baseline) || !bytes.Equal(paired.Checkpoint, before.Checkpoint) {
+		test.Fatalf("核对后丢失了原配对: %v", err)
+	}
+}

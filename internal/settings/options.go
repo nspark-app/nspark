@@ -223,12 +223,12 @@ type SyncTargetOptions struct {
 	// RotatePassphrase 认证并更换远端及本机口令，中断后可用原输入补齐本机配对。
 	// 页面只在调用期间借出口令，后台任务须自行复制并在结束时清理。
 	RotatePassphrase func(context.Context, []byte, []byte, func(error))
-	// InspectRecovery 只读取并核对待恢复现场，不应用配置或清理恢复日志。
-	InspectRecovery func(context.Context, []byte, func(SyncRecoveryObservation, error))
+	// InspectRecovery 只核对待恢复现场。第二个口令可选，仅用于另一台设备换钥后的远端。
+	InspectRecovery func(context.Context, []byte, []byte, func(SyncRecoveryObservation, error))
 	// ApplyRecovery 在用户明确确认后，将仍与已提交候选一致的远端配置恢复到本机。
 	ApplyRecovery func(context.Context, []byte, func(error))
 	// DiscardRecovery 重新核对后仅放弃未确认且与远端不匹配的候选。
-	DiscardRecovery func(context.Context, []byte, func(error))
+	DiscardRecovery func(context.Context, []byte, []byte, func(error))
 	// CancelPreview 取消进行中的预览或丢弃已生成计划，并释放本地编辑屏障。
 	CancelPreview func()
 }

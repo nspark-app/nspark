@@ -1,9 +1,12 @@
 package app
 
 import (
+	"bytes"
 	"context"
+	"encoding/base64"
 	"encoding/json/v2"
 	"errors"
+	"image/png"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,6 +24,74 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
 	"github.com/nspark-dev/nspark/internal/search"
 )
+
+func TestPluginGridIconsReadEachEnabledPluginOnce(test *testing.T) {
+	first := pluginSearchRecord(test, hostTestPluginID, true)
+	first.Manifest.Icon = "icon.png"
+	broken := pluginSearchRecord(test, "dev.fixture.broken", true)
+	broken.Manifest.Icon = "missing.png"
+	disabled := pluginSearchRecord(test, "dev.fixture.disabled", false)
+	disabled.Manifest.Icon = "icon.png"
+	noIcon := pluginSearchRecord(test, "dev.fixture.empty", true)
+	ids := []string{
+		pluginEntryID(first.Manifest.ID, "clock"), pluginEntryID(first.Manifest.ID, "dynamic") + "@42:1",
+		pluginEntryID(broken.Manifest.ID, "one"), pluginEntryID(broken.Manifest.ID, "two"),
+		pluginEntryID(disabled.Manifest.ID, ""), pluginEntryID(noIcon.Manifest.ID, ""), "plugin:removed",
+	}
+	var reads, results []string
+	loadPluginGridIcons(test.Context(), ids, []catalog.Record{first, broken, disabled, noIcon},
+		func(_ context.Context, record catalog.Record) (string, error) {
+			reads = append(reads, record.Manifest.ID)
+			if record.Manifest.ID == broken.Manifest.ID {
+				return "", errors.New("missing icon")
+			}
+			return "data:image/png;base64,AA==", nil
+		}, func(id, uri string) { results = append(results, id) })
+	if !slices.Equal(reads, []string{first.Manifest.ID, broken.Manifest.ID}) || !slices.Equal(results, ids[:2]) {
+		test.Fatalf("读取插件 %v，提交入口 %v", reads, results)
+	}
+}
+
+// 通过正式组合根和隔离安装根确认搜索展示插件图标，无需启动插件会话。
+func TestPluginGridIconFromInstalledRecord(test *testing.T) {
+	requireWindowsStore(test)
+	root := test.TempDir()
+	record := pluginSearchRecord(test, hostTestPluginID, true)
+	record.Manifest.Icon = "icon.png"
+	writeSearchInstallation(test, root, record)
+	uri := listTestMarketIcon(test)
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(uri, "data:image/png;base64,"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, record.Directory, record.Manifest.Icon), data, 0o600); err != nil {
+		test.Fatal(err)
+	}
+	host := New(nil, noApplications, nil, nil, nil, installflow.Options{
+		Policy: installflow.DefaultPolicy(),
+		OpenStore: func(ctx context.Context, _ string) (*install.Store, error) {
+			return install.OpenStore(ctx, root)
+		},
+	})
+	app := nsgotest.StartApp(test, func(cx *core.Scope) { host.start(test.Context(), cx) }, testDesktopEnvironment())
+	panel := launcherPanel(test, app)
+	panel.Type("id:launcher-query", "timestamp")
+	const selector = "role:option 时间工具 >> id:launcher-icon"
+	panel.WaitFor(selector, 3*time.Second)
+	panel.WaitUntil(3*time.Second, func() bool { return panel.Find(selector).Kind == nsgotest.KindImage })
+	actual := panel.Find(selector).Image.Source.URI
+	decoded, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(actual, "data:image/png;base64,"))
+	if err != nil {
+		test.Fatal(err)
+	}
+	imageData, err := png.Decode(bytes.NewReader(decoded))
+	if err != nil {
+		test.Fatal(err)
+	}
+	if red, green, blue, alpha := imageData.At(0, 0).RGBA(); red != 20*257 || green != 124*257 || blue != 230*257 || alpha != 65535 {
+		test.Fatal("搜索结果没有使用已安装图标的像素")
+	}
+}
 
 // pluginSearchRecord 构造有效的内存安装记录；Enabled 只是历史状态夹具，不授予运行能力。
 func pluginSearchRecord(t *testing.T, id string, enabled bool) catalog.Record {

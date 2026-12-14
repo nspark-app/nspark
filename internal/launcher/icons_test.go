@@ -2,11 +2,13 @@ package launcher_test
 
 import (
 	"bytes"
+	"context"
 	"encoding/base64"
 	"image"
 	"image/color"
 	"image/draw"
 	"image/png"
+	"slices"
 	"testing"
 	"time"
 
@@ -15,6 +17,74 @@ import (
 	"github.com/nspark-dev/nspark/internal/launcher"
 	"github.com/nspark-dev/nspark/internal/search"
 )
+
+func TestPluginGridCancelsOldIconsAndKeepsSelection(test *testing.T) {
+	red := applicationIconFixture(test, color.RGBA{R: 255, A: 255})
+	blue := applicationIconFixture(test, color.RGBA{B: 255, A: 255})
+	entries := []search.Entry{
+		{ID: "plugin:one", Kind: search.Plugin, Title: "Tool Alpha"},
+		{ID: "plugin:two", Kind: search.Plugin, Title: "Tool Beta"},
+		{ID: "app", Kind: search.Application, Title: "Tool Gamma"},
+	}
+	type request struct {
+		ctx     context.Context
+		ids     []string
+		publish func(string, string)
+	}
+	requests := make(chan request, 8)
+	app := startView(test, launcher.Options{
+		Index: staticIndex(entries),
+		LoadPluginIcons: func(ctx context.Context, ids []string, publish func(string, string)) {
+			select {
+			case requests <- request{ctx, ids, publish}:
+			case <-ctx.Done():
+			}
+		},
+	})
+	nextRequest := func() request {
+		test.Helper()
+		deadline := time.After(2 * time.Second)
+		for {
+			select {
+			case current := <-requests:
+				if current.ctx.Err() == nil {
+					return current
+				}
+			case <-deadline:
+				test.Fatal("未收到可见插件图标请求")
+			}
+		}
+	}
+	app.Type(queryField, "tool")
+	requireOptions(test, app, "Tool Alpha", "Tool Beta", "Tool Gamma")
+	first := nextRequest()
+	if !slices.Equal(first.ids, []string{"plugin:one", "plugin:two"}) {
+		test.Fatalf("图标请求包含无关入口 %v", first.ids)
+	}
+	app.Key("Right")
+	first.publish("plugin:two", blue)
+	first.publish("plugin:one", "file:///ignored.png")
+	alpha := resultOptions + ` "Tool Alpha" >> ` + entryIcon
+	beta := resultOptions + ` "Tool Beta" >> ` + entryIcon
+	app.WaitUntil(time.Second, func() bool { return app.Find(beta).Image.Source.URI == blue })
+	if len(app.Find(alpha).Ops) == 0 {
+		test.Fatal("非 PNG 来源未保留通用插件图标")
+	}
+	requireSelected(test, app, "Tool Beta")
+	requireQuery(test, app, "tool")
+	app.Type(queryField, " a")
+	requireOptions(test, app, "Tool Alpha")
+	current := nextRequest()
+	if first.ctx.Err() == nil || !slices.Equal(current.ids, []string{"plugin:one"}) {
+		test.Fatalf("旧查询未取消或新查询包含已隐藏入口 %v", current.ids)
+	}
+	current.publish("plugin:one", red)
+	first.publish("plugin:one", blue)
+	app.Settle()
+	if got := app.Find(alpha).Image.Source.URI; got != red {
+		test.Fatal("旧请求覆盖当前查询图标")
+	}
+}
 
 func TestViewShowsDistinctApplicationIconsAndFallback(t *testing.T) {
 	red := applicationIconFixture(t, color.RGBA{R: 255, A: 255})

@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"reflect"
 	"slices"
@@ -26,6 +27,34 @@ func splitPluginEntryID(raw string) (pluginID, code string) {
 	pluginID, code, _ = strings.Cut(raw, "#")
 
 	return pluginID, code
+}
+
+// loadPluginGridIcons 逐个读取当前已启用的安装记录，同插件的多个入口共享一次读取。
+// 只接收入口 ID，不持有查询内容、剪贴板数据或运行会话。
+func loadPluginGridIcons(ctx context.Context, ids []string, records []catalog.Record,
+	load func(context.Context, catalog.Record) (string, error), publish func(string, string),
+) {
+	byPlugin := make(map[string][]string)
+	for _, id := range ids {
+		pluginID, _ := splitPluginEntryID(id)
+		byPlugin[pluginID] = append(byPlugin[pluginID], id)
+	}
+	for _, record := range records {
+		if ctx.Err() != nil {
+			return
+		}
+		entryIDs := byPlugin[record.Manifest.ID]
+		if len(entryIDs) == 0 || !record.Enabled || record.Manifest.Icon == "" {
+			continue
+		}
+		uri, err := load(ctx, record)
+		if err != nil || uri == "" || ctx.Err() != nil {
+			continue
+		}
+		for _, id := range entryIDs {
+			publish(id, uri)
+		}
+	}
 }
 
 // errPluginNotRunnable 表示启动器无法为该插件条目建立内嵌运行会话。

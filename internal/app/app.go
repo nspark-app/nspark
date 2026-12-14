@@ -61,8 +61,9 @@ type Application struct {
 	pluginInstall installflow.Options
 	// pluginSessions 与 pluginLookup 只供同包测试注入假会话和记录；
 	// nil 时读取真实安装器并执行正式运行时。
-	pluginSessions pluginSessionOpener
-	pluginLookup   func(string) (catalog.Record, bool)
+	pluginSessions  pluginSessionOpener
+	pluginLookup    func(string) (catalog.Record, bool)
+	loadPluginIcons func(context.Context, []string, func(string, string))
 	// automaticUpdateCheck 由正式组合根启用；测试默认关闭，避免访问真实目录网络。
 	automaticUpdateCheck bool
 	// durablePreferences 由正式组合根开启；测试默认保留注入的 NSGo 内存存储。
@@ -262,6 +263,9 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) {
 		host.index = syncHost.indexWithAliases(staticIndex.Get)
 	}
 	host.installer = installer
+	a.loadPluginIcons = func(ctx context.Context, ids []string, publish func(string, string)) {
+		loadPluginGridIcons(ctx, ids, installer.Snapshot().Records, installer.LoadInstalledThumbnail, publish)
+	}
 	host.permissionPromptsFor(cx)
 	host.grantRevision = core.NewSignal(cx, uint64(0))
 	settings.Plugins.CapabilityGrants = host.pluginCapabilityGrants
@@ -421,13 +425,14 @@ func (a *Application) launcherContent(
 	return func(view *core.Scope) core.Node {
 		window := desktop.CurrentWindow(view)
 		return launcher.View(view, launcher.Options{
-			Index:        index,
-			Recent:       recent,
-			Brand:        brand,
-			OpenSettings: openSettings,
-			Content:      content,
-			SearchMode:   searchMode,
-			CardLayout:   cardLayout,
+			Index:           index,
+			LoadPluginIcons: a.loadPluginIcons,
+			Recent:          recent,
+			Brand:           brand,
+			OpenSettings:    openSettings,
+			Content:         content,
+			SearchMode:      searchMode,
+			CardLayout:      cardLayout,
 			ContextEntries: func() []search.Entry {
 				if a.contextEntries == nil {
 					return nil

@@ -1,11 +1,13 @@
 package launcher
 
 import (
+	"context"
 	"embed"
 	"io/fs"
 	"path"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/nsgo-dev/nsgo/core"
 
@@ -33,11 +35,55 @@ var entryIcons = sync.OnceValue(func() map[string]*core.SVG {
 	return icons
 })
 
-// entryIcon 优先显示 Windows 适配器已经读出的位图；加载失败时仍保留内置图标。
-func entryIcon(entry search.Entry) core.Node {
+// pluginIcons 只给当前网格提交一次批量读取。查询变化、切换正文和隐藏均取消旧任务。
+func (s *state) pluginIcons(cx *core.Scope, visible []search.Entry) map[string]*core.Signal[string] {
+	load := s.opts.LoadPluginIcons
+	if load == nil {
+		return nil
+	}
+	var ids []string
+	for _, entry := range visible {
+		if entry.Kind == search.Plugin {
+			ids = append(ids, entry.ID)
+		}
+	}
+	if len(ids) == 0 || (s.opts.WindowVisible != nil && !s.opts.WindowVisible()) {
+		return nil
+	}
+	ctx, cancel := context.WithTimeout(cx.Context(), 5*time.Second)
+	cx.Cleanup(cancel)
+	icons := make(map[string]*core.Signal[string], len(ids))
+	for _, id := range ids {
+		icons[id] = core.NewSignal(cx, "")
+	}
+	go load(ctx, ids, func(id, uri string) {
+		icon := icons[id]
+		if ctx.Err() != nil || icon == nil {
+			return
+		}
+		cx.Post(func() {
+			if ctx.Err() == nil {
+				icon.Set(uri)
+			}
+		})
+	})
+	return icons
+}
+
+// 插件图标只在独立节点订阅，迟到位图不会重建网格或重置选择。
+func entryIcon(entry search.Entry, plugin *core.Signal[string]) core.Node {
 	fallback := bundledIcon(entry)
+	if plugin != nil {
+		return core.Dynamic(func(*core.Scope) core.Node {
+			return entryImage(plugin.Get(), fallback)
+		})
+	}
+	return entryImage(entry.IconDataURI, fallback)
+}
+
+func entryImage(uri string, fallback core.SVGView) core.Node {
 	// 这里只接受内存中的 PNG，不把搜索目标或其他 URL 交给 NSGo 加载。
-	if !strings.HasPrefix(entry.IconDataURI, "data:image/png;base64,") {
+	if !strings.HasPrefix(uri, "data:image/png;base64,") {
 		return fallback
 	}
 
@@ -48,10 +94,11 @@ func entryIcon(entry search.Entry) core.Node {
 				return fallback
 			}
 			return core.Image{
-				TestID:  "launcher-icon",
-				Class:   "size-8 shrink-0",
-				Source:  core.Src(entry.IconDataURI),
-				OnError: func(error) { failed.Set(true) },
+				TestID:     "launcher-icon",
+				Class:      "size-8 shrink-0",
+				Source:     core.Src(uri),
+				ResizeMode: core.Contain,
+				OnError:    func(error) { failed.Set(true) },
 			}
 		})
 	})

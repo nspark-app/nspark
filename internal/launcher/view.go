@@ -1,6 +1,7 @@
 package launcher
 
 import (
+	"context"
 	"slices"
 	"strings"
 	"time"
@@ -33,6 +34,8 @@ const (
 type Options struct {
 	// Index 返回已构建的搜索索引；异步发布时替换快照，不在按键时重新转写。
 	Index func() *search.Index
+	// LoadPluginIcons 在后台按可见入口 ID 批量读取插件图标，结果仅更新当前网格。
+	LoadPluginIcons func(ctx context.Context, ids []string, publish func(id, uri string))
 	// Recent 由宿主在应用作用域持有，让新启动器沿用本次运行的最近使用。
 	// nil 时视图自行持有；不写磁盘，不改变重启后不恢复会话的约定。
 	Recent *core.Signal[[]search.Entry]

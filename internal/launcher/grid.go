@@ -392,7 +392,7 @@ func (s *state) results(cx *core.Scope) core.Node {
 		Style: core.Style{Direction: core.Column},
 		Children: []core.Node{
 			s.sectionHeader(title, len(items), expanded, colors),
-			s.scroll(label, len(visible), s.grid(visible, colors, selection, refs, s.queryToken.Get())),
+			s.scroll(label, len(visible), s.grid(cx, visible, colors, selection, refs)),
 		},
 	}
 }
@@ -519,7 +519,9 @@ func (s *state) maxScrollHeight() core.Points {
 }
 
 // grid 把可见项排成固定行高的行，再交给滚动区域。
-func (s *state) grid(visible []search.Entry, colors palette, selection *core.Memo[int], refs []core.Ref, query string) core.Node {
+func (s *state) grid(cx *core.Scope, visible []search.Entry, colors palette, selection *core.Memo[int], refs []core.Ref) core.Node {
+	icons := s.pluginIcons(cx, visible)
+	query := s.queryToken.Get()
 	rowWidth := s.width - 2*gridPadX
 	tileWidth := rowWidth / core.Points(s.columns)
 	rows := s.rowCount(len(visible))
@@ -529,13 +531,15 @@ func (s *state) grid(visible []search.Entry, colors palette, selection *core.Mem
 		end := min(start+s.columns, len(visible))
 		tiles := make([]core.Node, 0, end-start)
 		for index := start; index < end; index++ {
+			entry := visible[index]
 			tiles = append(tiles, s.tile(
-				visible[index],
+				entry,
+				entryIcon(entry, icons[entry.ID]),
 				tileWidth,
 				colors,
 				&refs[index],
 				func() bool { return selection.Get() == index },
-				s.queryToken.Get(),
+				query,
 			))
 		}
 		rowNodes = append(rowNodes, core.View{
@@ -563,7 +567,7 @@ func (s *state) grid(visible []search.Entry, colors palette, selection *core.Mem
 // tile 构建单个入口块；Props.Selected 绑定选中语义，选中背景改用 AriaSelected，
 // 使其在原生悬停色之上，且样式更新不触发结果树重建。
 // 动态结果带副标题时标题收为一行，并压紧图标间距，避免超出固定卡片高度。
-func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref *core.Ref, selected func() bool, query string) core.Node {
+func (s *state) tile(entry search.Entry, icon core.Node, width core.Points, colors palette, ref *core.Ref, selected func() bool, query string) core.Node {
 	subtitle := strings.TrimSpace(entry.Subtitle)
 	titleLines := 2
 	gap := iconTextGap
@@ -602,7 +606,7 @@ func (s *state) tile(entry search.Entry, width core.Points, colors palette, ref 
 			TextAlign:  core.TextAlignCenter,
 		},
 	}
-	children := []core.Node{entryIcon(entry), title}
+	children := []core.Node{icon, title}
 	if subtitle != "" {
 		children = append(children, core.Text{
 			TestID:   "launcher-subtitle",

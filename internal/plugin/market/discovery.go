@@ -101,6 +101,9 @@ func (client *Client) DiscoverThirdParty(ctx context.Context) (Snapshot, error) 
 	if err != nil {
 		return Snapshot{}, fmt.Errorf("%w: search response: %w", ErrDiscovery, err)
 	}
+	if err := searchResponse(data); err != nil {
+		return Snapshot{}, fmt.Errorf("%w: search response: %w", ErrDiscovery, err)
+	}
 	var search repositorySearchResponse
 	if err := json.Unmarshal(data, &search); err != nil {
 		return Snapshot{}, fmt.Errorf("%w: search response: %w", ErrDiscovery, err)
@@ -220,6 +223,9 @@ func (client *Client) fetchThirdPartyRelease(ctx context.Context, repository, wa
 	data, err := readLimited(response.Body, client.maxCatalogBytes())
 	if err != nil {
 		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: read releases: %w", errThirdPartyRequest, err)
+	}
+	if err := releasesResponse(data); err != nil {
+		return githubRelease{}, releaseAsset{}, false, fmt.Errorf("%w: parse releases: %w", errThirdPartyRequest, err)
 	}
 	var releases []githubRelease
 	if err := json.Unmarshal(data, &releases); err != nil {

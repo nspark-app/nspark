@@ -94,6 +94,20 @@ func TestRefreshFallsBackToCache(t *testing.T) {
 			},
 			want: ErrInvalidCatalog,
 		},
+		{
+			name: "缺少插件列表",
+			handler: func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Write([]byte(`{"formatVersion":1}`))
+			},
+			want: ErrInvalidCatalog,
+		},
+		{
+			name: "插件列表为 null",
+			handler: func(writer http.ResponseWriter, _ *http.Request) {
+				writer.Write([]byte(`{"formatVersion":1,"plugins":null}`))
+			},
+			want: ErrInvalidCatalog,
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(tc.handler)

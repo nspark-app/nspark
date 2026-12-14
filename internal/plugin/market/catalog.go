@@ -23,6 +23,9 @@ func ParseCatalog(data []byte) (Catalog, error) {
 
 // 条目来源由目录请求或缓存外层指定，不能由插件元数据自行声明。
 func parseCatalog(data []byte, source string) (Catalog, error) {
+	if err := catalogResponse(data); err != nil {
+		return Catalog{}, fmt.Errorf("%w: %w", ErrInvalidCatalog, err)
+	}
 	var wire catalogWire
 	if err := json.Unmarshal(data, &wire, json.RejectUnknownMembers(true)); err != nil {
 		return Catalog{}, fmt.Errorf("%w: %w", ErrInvalidCatalog, err)

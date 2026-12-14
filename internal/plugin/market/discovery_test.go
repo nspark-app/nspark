@@ -195,6 +195,56 @@ func TestDiscoverThirdPartyPreservesCacheOnRepositoryRequestFailure(t *testing.T
 	}
 }
 
+func TestDiscoverThirdPartyReplacesCacheOnlyWithCompleteResults(test *testing.T) {
+	for _, scenario := range []struct {
+		name     string
+		search   string
+		releases string
+		complete bool
+	}{
+		{name: "missing items", search: `{}`},
+		{name: "null items", search: `{"items":null}`},
+		{name: "incomplete search", search: `{"incomplete_results":true,"items":[]}`},
+		{name: "missing repository identity", search: `{"items":[{}]}`},
+		{name: "null releases", search: `{"items":[{"full_name":"community/example"}]}`, releases: `null`},
+		{name: "empty search", search: `{"incomplete_results":false,"items":[]}`, complete: true},
+		{name: "empty releases", search: `{"items":[{"full_name":"community/example"}]}`, releases: `[]`, complete: true},
+	} {
+		test.Run(scenario.name, func(test *testing.T) {
+			cache, previous := thirdPartyCacheFixture(test)
+			server := httptest.NewServer(http.HandlerFunc(func(writer http.ResponseWriter, request *http.Request) {
+				switch request.URL.Path {
+				case "/search":
+					fmt.Fprint(writer, scenario.search)
+				case "/community/example/HEAD/README.md":
+					fmt.Fprint(writer, "```nspark-plugin\n{\"format\":\"nspark-plugin\",\"formatVersion\":1,\"id\":\"dev.community.example\",\"name\":\"社区插件\"}\n```\n")
+				case "/repos/community/example/releases":
+					fmt.Fprint(writer, scenario.releases)
+				default:
+					http.NotFound(writer, request)
+				}
+			}))
+			defer server.Close()
+			client := &Client{
+				ThirdPartySearchURL: server.URL + "/search", ThirdPartyRawBaseURL: server.URL,
+				GitHubAPIBaseURL: server.URL, ThirdPartyCache: cache,
+			}
+			snapshot, err := client.DiscoverThirdParty(test.Context())
+			cached, cacheErr := cache.Load()
+			if cacheErr != nil {
+				test.Fatal(cacheErr)
+			}
+			if scenario.complete {
+				if err != nil || len(snapshot.Plugins) != 0 || !reflect.DeepEqual(snapshot, cached) {
+					test.Fatalf("合法空列表未更新缓存: %v", err)
+				}
+			} else if !errors.Is(err, ErrDiscovery) || snapshot.FetchedAt != "" || !reflect.DeepEqual(previous, cached) {
+				test.Fatalf("不完整结果被接受或覆盖缓存: %v", err)
+			}
+		})
+	}
+}
+
 func TestDiscoverThirdPartyRejectsDuplicatePluginIDs(t *testing.T) {
 	cache, want := thirdPartyCacheFixture(t)
 	metadata := `{"format":"nspark-plugin","formatVersion":1,"id":"dev.community.duplicate","name":"社区插件","releaseAsset":"community.nspp"}`

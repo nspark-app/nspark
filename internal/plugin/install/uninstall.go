@@ -44,6 +44,12 @@ type UninstallResult struct {
 // 本方法不读取或执行清单、入口或辅助程序，也不删除 plugin-data；它不提供
 // OS 级隔离或跨资源事务保证。
 func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (UninstallResult, error) {
+	return s.uninstall(ctx, expected, nil)
+}
+
+func (s *Store) uninstall(ctx context.Context, expected catalog.Record,
+	cleanup *uninstallCleanupJournal,
+) (UninstallResult, error) {
 	if s == nil || s.opsLock == nil || s.catalog == nil {
 		return UninstallResult{}, ErrStoreClosed
 	}
@@ -88,6 +94,11 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 	if err := s.verifyUninstallPaths(ctx, canonicalExpected); err != nil {
 		return UninstallResult{}, err
 	}
+	if cleanup != nil {
+		if err := s.discardUninstallCleanupsForPlugin(id); err != nil {
+			return UninstallResult{}, err
+		}
+	}
 	// 重命名不能落在被外部替换成链接或重解析点的 staging 父目录上。
 	if err := s.requireUninstallStagingDir(); err != nil {
 		return UninstallResult{}, err
@@ -108,6 +119,22 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 	if err := ctx.Err(); err != nil {
 		return UninstallResult{}, err
 	}
+	if cleanup != nil {
+		cleanup.Record = canonicalExpected.Clone()
+		if err := s.writeUninstallCleanup(*cleanup); err != nil {
+			return UninstallResult{}, err
+		}
+		if err := ctx.Err(); err != nil {
+			if cleanupErr := s.discardUninstallCleanup(canonicalExpected.TransactionID); cleanupErr != nil {
+				s.markNeedsRecovery()
+				return UninstallResult{}, &CommitError{
+					State: CommitNotCommitted,
+					Err:   errors.Join(err, cleanupErr),
+				}
+			}
+			return UninstallResult{}, err
+		}
+	}
 
 	renameErr := s.ops.rename(s.root, id, stagingDirname+"/"+staging)
 	if renameErr != nil {
@@ -117,8 +144,17 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 		case sourceErr == nil && stagingErr == nil && stagingExists && !sourceExists:
 			// 重命名原语可能实际完成但返回错误；观察到目标目录后按已提交收尾。
 			return s.finishUninstalled(canonicalExpected, staging,
-				fmt.Errorf("rename plugin directory: %w", renameErr))
+				fmt.Errorf("rename plugin directory: %w", renameErr), cleanup != nil)
 		case sourceErr == nil && stagingErr == nil && sourceExists && !stagingExists:
+			if cleanup != nil {
+				if cleanupErr := s.discardUninstallCleanup(canonicalExpected.TransactionID); cleanupErr != nil {
+					s.markNeedsRecovery()
+					return UninstallResult{}, &CommitError{
+						State: CommitUncertain,
+						Err:   errors.Join(ErrUncertainCommit, fmt.Errorf("rename plugin directory: %w", renameErr), cleanupErr),
+					}
+				}
+			}
 			return UninstallResult{}, &CommitError{
 				State: CommitNotCommitted,
 				Err:   fmt.Errorf("rename plugin directory: %w", renameErr),
@@ -139,7 +175,7 @@ func (s *Store) Uninstall(ctx context.Context, expected catalog.Record) (Uninsta
 		}
 	}
 
-	return s.finishUninstalled(canonicalExpected, staging, nil)
+	return s.finishUninstalled(canonicalExpected, staging, nil, cleanup != nil)
 }
 
 // RemovePluginData 按插件 ID 删除安装根下的持久化数据目录。
@@ -222,11 +258,20 @@ func (s *Store) verifyUninstallPaths(ctx context.Context, record catalog.Record)
 //
 // 提交点已通过重命名到达，任何清理失败都不能回滚为“仍已安装”；此时保留
 // 暂存残留、阻塞写入，交给 Recover 重新验证并清理。
-func (s *Store) finishUninstalled(record catalog.Record, staging string, cause error) (UninstallResult, error) {
+func (s *Store) finishUninstalled(record catalog.Record, staging string, cause error, persistCleanup bool) (UninstallResult, error) {
 	result := UninstallResult{Committed: true}
 	var errs []error
 	if cause != nil {
 		errs = append(errs, cause)
+	}
+	cleanupCommitted := !persistCleanup
+	if persistCleanup {
+		if err := s.markUninstallCommitted(record); err != nil {
+			s.markNeedsRecovery()
+			errs = append(errs, err)
+		} else {
+			cleanupCommitted = true
+		}
 	}
 
 	records := slices.DeleteFunc(s.catalog.Snapshot(), func(candidate catalog.Record) bool {
@@ -236,9 +281,11 @@ func (s *Store) finishUninstalled(record catalog.Record, staging string, cause e
 		s.markNeedsRecovery()
 		errs = append(errs, fmt.Errorf("update catalog snapshot: %w", err))
 	}
-	if err := s.removeUninstallStaging(stagingDirname + "/" + staging); err != nil {
-		s.markNeedsRecovery()
-		errs = append(errs, err)
+	if cleanupCommitted {
+		if err := s.removeUninstallStaging(stagingDirname + "/" + staging); err != nil {
+			s.markNeedsRecovery()
+			errs = append(errs, err)
+		}
 	}
 	if len(errs) > 0 {
 		return result, &CommitError{State: CommitPublished, Committed: true, Err: errors.Join(errs...)}

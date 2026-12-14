@@ -237,6 +237,219 @@ func TestStoreUninstallCleanupFailureRequiresRecovery(t *testing.T) {
 	}
 }
 
+func TestStoreUninstallCleanupIntentIsDiscardedBeforeCommit(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+
+	dataFile := filepath.Join(root, pluginDataDirname, record.Manifest.ID, "keep.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	rename := store.ops.rename
+	store.ops.rename = func(*os.Root, string, string) error { return errInjected }
+	result, err := store.UninstallWithData(t.Context(), record, true)
+	commitErr, ok := errors.AsType[*CommitError](err)
+	if result.Committed || !ok || commitErr.State != CommitNotCommitted {
+		t.Fatalf("UninstallWithData() = %v, %v; want not committed", result, err)
+	}
+	store.ops.rename = rename
+
+	cleanups, err := store.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 0 {
+		t.Fatalf("PendingUninstallCleanups() = %+v, %v; want no intent", cleanups, err)
+	}
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "keep" {
+		t.Fatalf("pre-commit uninstall changed persistent data: %q, %v", data, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, record.Manifest.ID)); err != nil {
+		t.Fatalf("pre-commit uninstall removed plugin files: %v", err)
+	}
+}
+
+func TestStoreUninstallCancellationAfterIntentWriteDoesNotCommit(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	createFile := store.ops.createFile
+	store.ops.createFile = func(root *os.Root, logical string, data []byte) (bool, error) {
+		created, err := createFile(root, logical, data)
+		if strings.HasSuffix(logical, ".json") {
+			cancel()
+		}
+		return created, err
+	}
+	result, err := store.UninstallWithData(ctx, record, true)
+	if result.Committed || !errors.Is(err, context.Canceled) {
+		t.Fatalf("UninstallWithData(canceled after intent) = %v, %v; want canceled before commit", result, err)
+	}
+	store.ops.createFile = createFile
+	cleanups, err := store.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 0 {
+		t.Fatalf("PendingUninstallCleanups() = %+v, %v; want no pre-commit intent", cleanups, err)
+	}
+	if _, err := os.Stat(filepath.Join(root, record.Manifest.ID)); err != nil {
+		t.Fatalf("canceled uninstall moved plugin files: %v", err)
+	}
+}
+
+func TestStoreUninstallCleanupIntentSurvivesReopenAndTracksSteps(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	id := record.Manifest.ID
+	dataFile := filepath.Join(root, pluginDataDirname, id, "keep-until-retry.txt")
+	tempFile := filepath.Join(root, pluginTempDirname, id, "scratch.tmp")
+	for _, path := range []string{dataFile, tempFile} {
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte("pending"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	removeAll := store.ops.removeAll
+	store.ops.removeAll = func(*os.Root, string) error { return errInjected }
+	result, err := store.UninstallWithData(t.Context(), record, true)
+	commitErr, ok := errors.AsType[*CommitError](err)
+	if !result.Committed || !ok || commitErr.State != CommitPublished {
+		t.Fatalf("UninstallWithData() = %v, %v; want published cleanup failure", result, err)
+	}
+	store.ops.removeAll = removeAll
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	reopened := openStore(t, root)
+	defer func() {
+		if err := reopened.Close(); err != nil {
+			t.Errorf("reopened Store.Close() error = %v", err)
+		}
+	}()
+	cleanups, err := reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 1 {
+		t.Fatalf("PendingUninstallCleanups() = %+v, %v; want one cleanup", cleanups, err)
+	}
+	cleanup := cleanups[0]
+	if cleanup.PluginID != id || cleanup.TransactionID != record.TransactionID ||
+		!cleanup.DeleteData || !cleanup.DataPending || !cleanup.TempPending {
+		t.Fatalf("persisted cleanup = %+v", cleanup)
+	}
+
+	if err := reopened.RemovePluginTemp(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.CompleteUninstallTempCleanup(t.Context(), id, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallTempCleanup() error = %v", err)
+	}
+	cleanups, err = reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 1 || cleanups[0].TempPending || !cleanups[0].DataPending {
+		t.Fatalf("pending cleanup after temp step = %+v, %v", cleanups, err)
+	}
+
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "pending" {
+		t.Fatalf("persistent data changed before explicit cleanup: %q, %v", data, err)
+	}
+	if err := reopened.RemovePluginData(t.Context(), id); err != nil {
+		t.Fatal(err)
+	}
+	if err := reopened.CompleteUninstallDataCleanup(t.Context(), id, record.TransactionID); err != nil {
+		t.Fatalf("CompleteUninstallDataCleanup() error = %v", err)
+	}
+	cleanups, err = reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 0 {
+		t.Fatalf("PendingUninstallCleanups() after completion = %+v, %v", cleanups, err)
+	}
+}
+
+func TestStoreRecoverCompletesUninstallAfterCommitMarkerFailure(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+	dataFile := filepath.Join(root, pluginDataDirname, record.Manifest.ID, "must-survive-first-open.txt")
+	if err := os.MkdirAll(filepath.Dir(dataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile, []byte("pending"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	createFile := store.ops.createFile
+	store.ops.createFile = func(root *os.Root, logical string, data []byte) (bool, error) {
+		if strings.Contains(logical, ".committed.done") {
+			return false, errInjected
+		}
+		return createFile(root, logical, data)
+	}
+	result, err := store.UninstallWithData(t.Context(), record, true)
+	commitErr, ok := errors.AsType[*CommitError](err)
+	if !result.Committed || !ok || commitErr.State != CommitPublished {
+		t.Fatalf("UninstallWithData() = %v, %v; want published marker failure", result, err)
+	}
+	if err := store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "pending" {
+		t.Fatalf("data was deleted before commit recovery: %q, %v", data, err)
+	}
+
+	reopened := openStore(t, root)
+	defer func() {
+		if err := reopened.Close(); err != nil {
+			t.Errorf("reopened Store.Close() error = %v", err)
+		}
+	}()
+	cleanups, err := reopened.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 1 || !cleanups[0].DataPending {
+		t.Fatalf("PendingUninstallCleanups() after recovery = %+v, %v", cleanups, err)
+	}
+	requirePathMissing(t, filepath.Join(root, stagingDirname,
+		uninstallStagingPrefix+record.TransactionID))
+	if data, err := os.ReadFile(dataFile); err != nil || string(data) != "pending" {
+		t.Fatalf("recovery itself deleted persistent data: %q, %v", data, err)
+	}
+}
+
+func TestStoreUninstallCleanupIntentDoesNotTargetReinstalledPlugin(t *testing.T) {
+	t.Parallel()
+	store, record, root := uninstallFixture(t)
+
+	removeAll := store.ops.removeAll
+	store.ops.removeAll = func(*os.Root, string) error { return errInjected }
+	result, err := store.UninstallWithData(t.Context(), record, true)
+	if !result.Committed || err == nil {
+		t.Fatalf("UninstallWithData() = %v, %v; want committed cleanup failure", result, err)
+	}
+	store.ops.removeAll = removeAll
+	if err := store.Recover(t.Context()); err != nil {
+		t.Fatalf("Recover() before reinstall = %v", err)
+	}
+
+	filename := storePackage(t, t.TempDir(), "reinstalled.nspp", "1.0.1")
+	prepared := mustPrepare(t, store, filename)
+	installed := mustCommit(t, store, prepared, "")
+	newDataFile := filepath.Join(root, pluginDataDirname, record.Manifest.ID, "new.txt")
+	if err := os.MkdirAll(filepath.Dir(newDataFile), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(newDataFile, []byte("new"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	cleanups, err := store.PendingUninstallCleanups(t.Context())
+	if err != nil || len(cleanups) != 0 {
+		t.Fatalf("PendingUninstallCleanups() = %+v, %v; want stale intent discarded", cleanups, err)
+	}
+	if data, err := os.ReadFile(newDataFile); err != nil || string(data) != "new" {
+		t.Fatalf("old cleanup intent affected reinstalled data: %q, %v", data, err)
+	}
+	if current, ok := store.Lookup(record.Manifest.ID); !ok || current.TransactionID != installed.Record.TransactionID {
+		t.Fatalf("reinstalled current = %+v, %v", current, ok)
+	}
+}
+
 // TestStoreRecoverFinishesInterruptedUninstall 模拟提交点之后进程中断：
 // 插件目录已在 staging 下，重开 Store 必须完成清理而不把它当成损坏插件。
 func TestStoreRecoverFinishesInterruptedUninstall(t *testing.T) {

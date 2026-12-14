@@ -22,6 +22,9 @@ func (s *Store) recoverLocked(ctx context.Context) error {
 	if err := s.recoverJournals(ctx); err != nil {
 		return err
 	}
+	if err := s.recoverUninstallCleanupIntents(ctx); err != nil {
+		return err
+	}
 	// 卸载提交后留在 staging 的目录不参与 Catalog；清理失败必须让 Store 保持
 	// 待恢复，不能把“已移出列表但残留未删”说成完全成功。
 	if err := s.recoverUninstallStaging(ctx); err != nil {
@@ -51,7 +54,7 @@ func (s *Store) recoverJournals(ctx context.Context) error {
 		}
 
 		name := entry.Name()
-		if name == storeLockFilename || name == stagingDirname {
+		if name == storeLockFilename || name == stagingDirname || name == uninstallCleanupDirname {
 			continue
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
@@ -232,7 +235,7 @@ func (s *Store) loadCatalog() error {
 	records := make([]catalog.Record, 0, len(entries))
 	for _, entry := range entries {
 		name := entry.Name()
-		if name == storeLockFilename || name == stagingDirname {
+		if name == storeLockFilename || name == stagingDirname || name == uninstallCleanupDirname {
 			continue
 		}
 		if entry.Type()&os.ModeSymlink != 0 {

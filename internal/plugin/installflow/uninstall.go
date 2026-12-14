@@ -137,17 +137,20 @@ func (p *Installer) UninstallWithData(expected catalog.Record, deleteData bool, 
 func (p *Installer) handleUninstall(ctx context.Context, expected catalog.Record, deleteData bool) {
 	// 接收时已立即标记忙碌；worker 登记 active context 后再发布操作开始快照。
 	p.publishState()
-	result, err := p.store.Uninstall(ctx, expected)
-	var dataErr, tempErr error
+	result, err := p.store.UninstallWithData(ctx, expected, deleteData)
+	var dataFailed, tempFailed bool
 	if err == nil && result.Committed {
-		// 临时数据与持久化数据分开：卸载始终清理临时目录，持久化数据仅在显式
-		// 选择时删除，且两者都在卸载提交后执行，避免“数据丢了、插件还在”。
-		tempErr = p.removePluginTemp(ctx, expected.Manifest.ID)
-		if deleteData {
-			dataErr = p.removePluginData(ctx, expected.Manifest.ID)
+		var cleanupErr error
+		dataFailed, tempFailed, cleanupErr = p.retryUninstallCleanup(ctx)
+		if cleanupErr != nil {
+			err = &install.CommitError{
+				State:     install.CommitPublished,
+				Committed: true,
+				Err:       cleanupErr,
+			}
 		}
 	}
-	p.finishUninstalled(expected, result, err, deleteData, dataErr, tempErr)
+	p.finishUninstalled(expected, result, err, deleteData, dataFailed, tempFailed)
 }
 
 // finishUninstalled 按真实提交点合并结果；已提交时记录必须从展示快照移除。
@@ -156,7 +159,7 @@ func (p *Installer) finishUninstalled(
 	result install.UninstallResult,
 	err error,
 	deleteData bool,
-	dataErr, tempErr error,
+	dataFailed, tempFailed bool,
 ) {
 	p.mu.Lock()
 	p.state.Phase = Idle
@@ -172,13 +175,6 @@ func (p *Installer) finishUninstalled(
 			p.state.Message = MessageUninstalledDataCleared
 		}
 		p.state.Error = false
-		pending := uninstallCleanupPending{data: deleteData && dataErr != nil, temp: tempErr != nil}
-		if pending.data || pending.temp {
-			if p.uninstallCleanup == nil {
-				p.uninstallCleanup = make(map[string]uninstallCleanupPending)
-			}
-			p.uninstallCleanup[expected.Manifest.ID] = pending
-		}
 	}
 	if err != nil {
 		message, isError, blocked := uninstallFailureState(err)
@@ -190,11 +186,11 @@ func (p *Installer) finishUninstalled(
 		p.state.Error = isError
 		p.state.RecoveryRequired = p.state.RecoveryRequired || blocked
 		p.blocked = p.blocked || blocked
-	} else if dataErr != nil {
+	} else if dataFailed {
 		// 插件文件已移除但数据目录未删干净：不阻塞后续安装，仅如实提示可重试。
 		p.state.Message = MessageUninstallDataFailed
 		p.state.Error = true
-	} else if tempErr != nil {
+	} else if tempFailed {
 		// 临时数据清理失败不影响持久化数据与后续安装，如实提示即可。
 		p.state.Message = MessageUninstallTempFailed
 		p.state.Error = true

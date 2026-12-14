@@ -22,28 +22,65 @@ import (
 	"github.com/nspark-dev/nspark/internal/titlesearch"
 )
 
-// 模拟真实面板可见性，运行从安装目录读取的 TSX，并用同一图时钟核对恢复期限。
-func TestPluginRunnerEmbeddedTimers(t *testing.T) {
-	requireWindowsStore(t)
-	if nsgotest.Target() != "" {
-		t.Skip("使用合成可见性和手动时钟")
-	}
-	code, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(`
+const timerPluginFixture = `
 import { mount, signal, Text, View } from "nsgo";
 const ticks = signal(0), result = signal("waiting"), frames = signal(0);
 const interval = setInterval((step) => ticks.set(ticks() + step), 1000, 1);
 setTimeout((value) => result.set(value), 1500, "done");
 const canceled = setTimeout(() => result.set("canceled"), 1600);
 function frame() { frames.set(frames() + 1); requestAnimationFrame(frame); }
-requestAnimationFrame(frame);
+if (animate) requestAnimationFrame(frame);
 mount(() => <View>
   <Text testID="ticks">{String(ticks())}</Text>
   <Text testID="frames">{String(frames())}</Text>
   <Text testID="result">{result}</Text>
   <Text testID="clear" onPress={() => { clearInterval(interval); clearTimeout(canceled); }}>取消</Text>
-</View>);`)}}, "main.tsx")
+</View>);`
+
+func newTimerSession(test *testing.T, declared, granted bool) *pluginruntime.Session {
+	test.Helper()
+	// 原生测试等待绘制稳定，连续动画只在能逐帧推进的无头用例中启用。
+	source := "const animate = false;\n" + timerPluginFixture
+	if nsgotest.Target() == "" {
+		source = "const animate = true;\n" + timerPluginFixture
+	}
+	code, err := bundler.Compile(fstest.MapFS{"main.tsx": {Data: []byte(source)}}, "main.tsx")
 	if err != nil {
-		t.Fatal(err)
+		test.Fatal(err)
+	}
+	root := test.TempDir()
+	record := pluginSearchRecord(test, runnerTestID, true)
+	if declared {
+		record.Manifest.Capabilities = []string{capability.BackgroundRunning}
+	}
+	writeUIPluginInstallation(test, root, record, code)
+	store, err := install.OpenStore(test.Context(), root)
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(func() {
+		if err := store.Close(); err != nil {
+			test.Error(err)
+		}
+	})
+	// nil 沿用安装授权，撤销后需要显式传入空集合。
+	options := pluginruntime.Options{ManifestBytes: 64 << 10, BundleBytes: 4 << 20, GrantedCapabilities: []string{}}
+	if granted {
+		options.GrantedCapabilities = []string{capability.BackgroundRunning}
+	}
+	session, err := pluginruntime.New(test.Context(), store, runnerTestID, record.TransactionID, options)
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(session.Close)
+	return session
+}
+
+// 模拟真实面板可见性，运行从安装目录读取的 TSX，并用同一图时钟核对恢复期限。
+func TestPluginRunnerEmbeddedTimers(t *testing.T) {
+	requireWindowsStore(t)
+	if nsgotest.Target() != "" {
+		t.Skip("使用合成可见性和手动时钟")
 	}
 	for _, scenario := range []struct {
 		name              string
@@ -56,31 +93,7 @@ mount(() => <View>
 		{name: "已授权", declared: true, granted: true},
 	} {
 		t.Run(scenario.name, func(test *testing.T) {
-			root := test.TempDir()
-			record := pluginSearchRecord(test, runnerTestID, true)
-			if scenario.declared {
-				record.Manifest.Capabilities = []string{capability.BackgroundRunning}
-			}
-			writeUIPluginInstallation(test, root, record, code)
-			store, err := install.OpenStore(test.Context(), root)
-			if err != nil {
-				test.Fatal(err)
-			}
-			test.Cleanup(func() {
-				if err := store.Close(); err != nil {
-					test.Error(err)
-				}
-			})
-			granted := []string{}
-			if scenario.granted {
-				granted = append(granted, capability.BackgroundRunning)
-			}
-			session, err := pluginruntime.New(test.Context(), store, runnerTestID, record.TransactionID,
-				pluginruntime.Options{ManifestBytes: 64 << 10, BundleBytes: 4 << 20, GrantedCapabilities: granted})
-			if err != nil {
-				test.Fatal(err)
-			}
-			test.Cleanup(session.Close)
+			session := newTimerSession(test, scenario.declared, scenario.granted)
 			const recovery = 20 * time.Second
 			harness := startRunnerHarness(test, recovery, nil)
 			harness.open(test)
@@ -128,6 +141,66 @@ mount(() => <View>
 			harness.app.WaitUntil(time.Second, func() bool { return session.State().Phase == pluginruntime.PhaseClosed })
 		})
 	}
+}
+
+// 两个实例先后使用同一个原生面板，只有第二个获得后台权限。时间由 NSGo 测试时钟推进。
+func TestNativePluginRunnerEmbeddedTimers(test *testing.T) {
+	if nsgotest.Target() != "windows" {
+		test.Skip("需要 Windows 原生面板的可见性通知")
+	}
+	const recovery = 10 * time.Second
+	ordinary := newTimerSession(test, true, false)
+	background := newTimerSession(test, true, true)
+	harness := startNativeRunnerHarness(test, recovery)
+	// 原生窗口由测试显式隐藏，推进时钟时不因测试进程未获前台而额外触发隐藏。
+	harness.app.Post(func() {
+		harness.panel.foreground = func() bool { return true }
+		harness.panel.watchFocus()
+	})
+	harness.app.Settle()
+	open := func(session *pluginruntime.Session) {
+		test.Helper()
+		harness.sessions <- session
+		harness.open(test)
+		harness.surface.WaitFor("id:ticks", 3*time.Second)
+	}
+	check := func(ticks, result string) {
+		test.Helper()
+		if got := harness.surface.Find("id:ticks").Text; got != ticks {
+			test.Fatalf("周期计数 = %s，期望 %s", got, ticks)
+		}
+		if got := harness.surface.Find("id:result").Text; got != result {
+			test.Fatalf("单次回调结果 = %s，期望 %s", got, result)
+		}
+	}
+
+	open(ordinary)
+	for range 2 {
+		harness.app.Advance(350 * time.Millisecond)
+		harness.hide(test)
+		harness.app.Advance(3 * time.Second)
+		harness.show(test)
+		check("0", "waiting")
+	}
+	harness.app.Advance(450 * time.Millisecond)
+	check("1", "waiting")
+	harness.surface.Press("id:clear")
+	harness.app.Advance(2 * time.Second)
+	check("1", "done")
+	harness.surface.Key("Escape")
+	harness.surface.WaitFor("id:launcher-query", time.Second)
+	harness.app.WaitUntil(time.Second, func() bool { return ordinary.State().Phase == pluginruntime.PhaseClosed })
+
+	open(background)
+	harness.hide(test)
+	harness.app.Advance(2500 * time.Millisecond)
+	harness.show(test)
+	check("2", "canceled")
+	harness.hide(test)
+	harness.app.FastForward(recovery + time.Second)
+	harness.app.WaitUntil(time.Second, func() bool { return background.State().Phase == pluginruntime.PhaseClosed })
+	harness.show(test)
+	harness.surface.WaitFor("id:launcher-query", time.Second)
 }
 
 // 自制原生 TSX 同时提供正文输入和标题栏搜索，避免用假会话证明桥接可用。

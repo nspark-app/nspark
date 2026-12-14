@@ -131,6 +131,7 @@ var (
 )
 
 const (
+	wmGetIcon  = 0x007F
 	wmSetIcon  = 0x0080
 	iconSmall  = 0
 	iconBig    = 1

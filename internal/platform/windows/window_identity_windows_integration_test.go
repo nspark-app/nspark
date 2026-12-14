@@ -3,6 +3,10 @@
 package windows
 
 import (
+	"bytes"
+	"image"
+	"image/color"
+	"image/png"
 	"runtime"
 	"syscall"
 	"testing"
@@ -10,6 +14,41 @@ import (
 
 	systemwindows "golang.org/x/sys/windows"
 )
+
+// TestWindowIconFromPNGRoundTrip 验证 PNG 解码后的大、小窗口图标都已交给 HWND。
+func TestWindowIconFromPNGRoundTrip(test *testing.T) {
+	runtime.LockOSThread()
+	defer runtime.UnlockOSThread()
+	handle := createIdentityTestWindow(test)
+	test.Cleanup(func() { user32.NewProc("DestroyWindow").Call(handle) })
+
+	imageData := image.NewNRGBA(image.Rect(0, 0, 32, 32))
+	for y := 0; y < 32; y++ {
+		for x := 0; x < 32; x++ {
+			imageData.SetNRGBA(x, y, color.NRGBA{R: 40, G: 90, B: 210, A: 255})
+		}
+	}
+	var pngData bytes.Buffer
+	if err := png.Encode(&pngData, imageData); err != nil {
+		test.Fatal(err)
+	}
+	release, err := SetWindowIconFromPNG(handle, pngData.Bytes())
+	if err != nil {
+		test.Fatal(err)
+	}
+	test.Cleanup(func() {
+		procSendMessageW.Call(handle, wmSetIcon, iconBig, 0)
+		procSendMessageW.Call(handle, wmSetIcon, iconSmall, 0)
+		release()
+	})
+	runtime.GC()
+	for _, iconType := range []uintptr{iconBig, iconSmall} {
+		icon, _, _ := procSendMessageW.Call(handle, wmGetIcon, iconType, 0)
+		if icon == 0 {
+			test.Fatalf("WM_GETICON(%d) 没有返回已设置的图标", iconType)
+		}
+	}
+}
 
 // TestWindowAppUserModelIDRoundTrip 只创建本测试的隐藏 HWND，不更改进程身份或
 // 注册表。验证每个窗口的实际属性，不把属性可读写当作任务栏视觉分组验收。

@@ -480,6 +480,109 @@ func TestSyncTargetCredentialDeletionRequiresConfirmation(test *testing.T) {
 	}
 }
 
+func TestSyncTargetPassphraseRotationDialog(test *testing.T) {
+	initial := SyncTargetState{Configured: true, Enabled: true, CredentialReady: true,
+		Target: syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}}
+	var state *core.Signal[SyncTargetState]
+	var current, next []byte
+	var operation context.Context
+	var finish func(error)
+	calls := 0
+	const oldValue, newValue = "old-passphrase", "  new-passphrase  "
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		state = core.NewSignal(scope, initial)
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{State: state.Get, RotatePassphrase: func(ctx context.Context, oldBytes, newBytes []byte, done func(error)) {
+				if string(oldBytes) != oldValue || string(newBytes) != newValue {
+					test.Error("页面改写了原始口令")
+				}
+				calls++
+				current, next, operation, finish = oldBytes, newBytes, ctx, done
+				busy := initial
+				busy.Busy = true
+				state.Set(busy)
+			}},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	const button = "id:app-settings-sync-rotate"
+	const dialog = button + "-dialog"
+	const submit = button + "-confirm-button"
+	open := func() {
+		surface.ScrollIntoView(button)
+		surface.Press(button)
+		surface.WaitFor(dialog, time.Second)
+		for _, field := range []string{"-current", "-next", "-confirm"} {
+			if surface.Find(button+field).Text != "" {
+				test.Fatal("重新打开弹窗后保留了口令")
+			}
+		}
+	}
+	for _, blocked := range []SyncTargetState{
+		{Configured: true, Enabled: true}, {Configured: true, CredentialReady: true},
+		{Configured: true, CredentialReady: true, Enabled: true, RecoveryRequired: true},
+		{Configured: true, CredentialReady: true, Enabled: true, PreviewReady: true},
+	} {
+		blocked.Target = initial.Target
+		app.Post(func() { state.Set(blocked) })
+		app.Settle()
+		if !surface.Find(button).Props.Disabled {
+			test.Fatal("不可操作的目标允许更换口令")
+		}
+	}
+	app.Post(func() { state.Set(initial) })
+	app.Settle()
+	surface.ScrollIntoView("id:app-settings-sync-passphrase")
+	surface.Type("id:app-settings-sync-passphrase", oldValue)
+	open()
+	surface.Type(button+"-current", oldValue)
+	surface.Press(button + "-cancel")
+	surface.WaitForGone(dialog, time.Second)
+	open()
+	surface.Type(button+"-next", newValue)
+	surface.Key("escape")
+	surface.WaitForGone(dialog, time.Second)
+	open()
+	surface.Press(submit)
+	if message := surface.Find(button + "-error"); message.Props.Role != core.RoleAlert || !strings.Contains(message.Text, "8 个字符") {
+		test.Fatal("弹窗未提示口令长度要求")
+	}
+	surface.Type(button+"-current", oldValue)
+	surface.Type(button+"-next", newValue)
+	surface.Press(submit)
+	if calls != 0 || !strings.Contains(surface.Find(button+"-error").Text, "不一致") {
+		test.Fatal("新口令未确认就执行换钥")
+	}
+	surface.Type(button+"-confirm", newValue)
+	surface.Press(submit)
+	surface.WaitForGone(dialog, time.Second)
+	if calls != 1 || !surface.Find(button).Props.Disabled || surface.Find("id:app-settings-sync-passphrase").Text != "" ||
+		!bytes.Equal(current, make([]byte, len(oldValue))) || !bytes.Equal(next, make([]byte, len(newValue))) {
+		test.Fatal("提交后允许重复操作或未清理口令")
+	}
+	app.Post(func() { state.Set(initial); finish(nil) })
+	app.Settle()
+	if !strings.Contains(surface.Find("id:app-settings-sync-status").Text, "已更换") {
+		test.Fatal("未显示换钥结果")
+	}
+	open()
+	surface.Type(button+"-current", oldValue)
+	surface.Type(button+"-next", newValue)
+	surface.Type(button+"-confirm", newValue)
+	surface.Press(submit)
+	surface.Press("id:app-settings-nav-general")
+	if calls != 2 || !errors.Is(operation.Err(), context.Canceled) {
+		test.Fatal("离页没有取消换钥任务")
+	}
+	surface.Press("id:app-settings-nav-sync")
+	app.Post(func() { state.Set(initial); finish(syncflow.ErrRotationUncertain) })
+	app.Settle()
+	if surface.Exists("id:app-settings-sync-status") {
+		test.Fatal("旧页面的回调覆盖了新页面")
+	}
+}
+
 func TestSyncTargetCredentialDeletionFailureAndLateResult(test *testing.T) {
 	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
 	initial := SyncTargetState{Target: target, Configured: true, CredentialReady: true}
@@ -574,6 +677,7 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 	}{
 		{errors.Join(syncflow.ErrRecoveryRequired, context.Canceled), "恢复核对"},
 		{errors.Join(syncflow.ErrCommitUncertain, syncremote.ErrUnavailable), "恢复核对"},
+		{errors.Join(syncflow.ErrRotationUncertain, syncflow.ErrCommitUncertain, context.Canceled), "重试更换"},
 		{errors.Join(syncflow.ErrRecoveryRequired, ErrSyncPluginApply), "恢复核对"},
 		{syncproto.ErrInvalidPassphrase, "1024 字节"},
 		{syncproto.ErrAuthentication, "口令不正确或加密数据已损坏"},

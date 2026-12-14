@@ -107,7 +107,8 @@ func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 		},
 		Preview: host.preview, SetPreviewChoice: host.setPreviewChoice,
 		CommitPreview: host.commitPreview, InspectRecovery: host.inspectRecovery,
-		ApplyRecovery: host.applyRecovery, CancelPreview: host.cancelPreview,
+		RotatePassphrase: host.rotatePassphrase,
+		ApplyRecovery:    host.applyRecovery, CancelPreview: host.cancelPreview,
 	}
 }
 
@@ -1039,6 +1040,57 @@ func (host *syncTargetHost) commitPreview(ctx context.Context, passphrase []byte
 		job.mu.Unlock()
 		host.owner.Post(func() { host.applyCommitted(job, committed, done) })
 	})
+}
+
+// rotatePassphrase 在后台核对远端和本机配对，任务结束前清理借入口令的副本。
+func (host *syncTargetHost) rotatePassphrase(ctx context.Context, current, next []byte, done func(error)) {
+	if done == nil || host == nil || host.closed {
+		return
+	}
+	if host.busy || host.previewJob != nil || host.recoveryJob != nil {
+		done(settingsview.ErrPreferenceBusy)
+		return
+	}
+	state := host.state.GetUntracked()
+	switch {
+	case ctx == nil || !state.Configured || state.Unavailable || host.profile == nil:
+		done(syncprofile.ErrInvalidProfile)
+		return
+	case ctx.Err() != nil:
+		done(ctx.Err())
+		return
+	case !state.Enabled:
+		done(syncflow.ErrDisabled)
+		return
+	case state.RecoveryRequired:
+		done(syncflow.ErrRecoveryRequired)
+		return
+	case !state.CredentialReady:
+		done(syncprofile.ErrCredential)
+		return
+	}
+	oldBytes, newBytes := bytes.Clone(current), bytes.Clone(next)
+	host.run(ctx, func(operation context.Context) (settingsview.SyncTargetState, error) {
+		defer clear(oldBytes)
+		defer clear(newBytes)
+		operation, cancel := context.WithTimeout(operation, syncPreviewTimeout)
+		defer cancel()
+		codec, err := settingsview.NewSyncConfigurationCodec()
+		if err != nil {
+			return state, err
+		}
+		connection, err := host.profile.Connect(operation, syncprofile.ConnectOptions{
+			Enabled: true, Credentials: host.credentials, Codec: codec, HTTPClient: host.httpClient,
+		})
+		if err == nil {
+			_, err = connection.RotatePassphrase(operation, oldBytes, newBytes)
+		}
+		actual, refreshErr := host.selectedTargetState(host.ctx)
+		if err != nil {
+			return actual, err
+		}
+		return actual, refreshErr
+	}, done)
 }
 
 // prepareCommit 在写入恢复日志和远端前核对完整决议，并推演启用状态检查点。

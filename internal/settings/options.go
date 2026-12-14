@@ -219,6 +219,9 @@ type SyncTargetOptions struct {
 	SetPreviewChoice func(int, SyncPreviewChoice)
 	// CommitPreview 按用户选择提交远端候选，再应用本地偏好并完成配套检查点。
 	CommitPreview func(context.Context, []byte, []SyncPreviewChoice, func(error))
+	// RotatePassphrase 认证并更换远端及本机口令，中断后可用原输入补齐本机配对。
+	// 页面只在调用期间借出口令，后台任务须自行复制并在结束时清理。
+	RotatePassphrase func(context.Context, []byte, []byte, func(error))
 	// InspectRecovery 只读取并核对待恢复现场，不应用配置或清理恢复日志。
 	InspectRecovery func(context.Context, []byte, func(SyncRecoveryObservation, error))
 	// ApplyRecovery 在用户明确确认后，将仍与已提交候选一致的远端配置恢复到本机。

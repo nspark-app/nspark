@@ -1082,6 +1082,15 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 		return operationErr
 	}
 	preview := func(done func(error)) { host.preview(ctx, passphrase, done) }
+	rotate := func(done func(error)) {
+		current, next := bytes.Clone(passphrase), []byte("changed-test-passphrase")
+		host.options().RotatePassphrase(ctx, current, next, done)
+		clear(current)
+		clear(next)
+	}
+	if err := perform(rotate); !errors.Is(err, syncflow.ErrDisabled) {
+		test.Fatalf("未启用的目标允许更换口令: %v", err)
+	}
 	if err := perform(preview); !errors.Is(err, syncflow.ErrDisabled) {
 		test.Fatalf("未启用的目标允许生成预览: %v", err)
 	}
@@ -1090,6 +1099,9 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	}
 	if err := perform(preview); err != nil {
 		test.Fatalf("新设备预览失败: %v", err)
+	}
+	if err := perform(rotate); !errors.Is(err, settingsview.ErrPreferenceBusy) {
+		test.Fatalf("预览期间允许更换口令: %v", err)
 	}
 	remoteMu.Lock()
 	previewWrites := writes
@@ -1114,6 +1126,19 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	if err != nil || !syncdata.Equal(stored.Records, want) {
 		test.Fatal("远端记录未完整落盘")
 	}
+	if err := perform(func(done func(error)) {
+		host.rotatePassphrase(ctx, []byte("wrong-test-passphrase"), []byte("changed-test-passphrase"), done)
+	}); !errors.Is(err, syncproto.ErrAuthentication) || syncHostState(app, host).Problem == "" {
+		test.Fatalf("错误口令未报告失败: %v", err)
+	}
+	if err := perform(rotate); err != nil {
+		test.Fatalf("已应用同步后无法换钥: %v", err)
+	}
+	if actual := syncHostState(app, host); actual.Busy || actual.RecoveryRequired || actual.Problem != "" || !actual.CredentialReady {
+		test.Fatal("换钥后未刷新同步状态")
+	}
+	passphrase = []byte("changed-test-passphrase")
+	defer clear(passphrase)
 	if err := perform(preview); err != nil {
 		test.Fatalf("第二轮预览失败: %v", err)
 	}
@@ -1181,7 +1206,7 @@ func TestSyncTargetFirstSyncImportsRemoteCustomData(test *testing.T) {
 	}
 	remoteMu.Lock()
 	defer remoteMu.Unlock()
-	if writes != 1 {
+	if writes != 2 {
 		test.Fatalf("上传次数 = %d", writes)
 	}
 }

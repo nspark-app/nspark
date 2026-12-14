@@ -40,6 +40,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	selectedRepository := core.NewSignal(scope, "")
 	secret := core.NewSignal(scope, "")
 	passphrase := core.NewSignal(scope, "")
+	rotateOpen := core.NewSignal(scope, false)
 	status := core.NewSignal(scope, "")
 	failed := core.NewSignal(scope, false)
 	deleteOpen := core.NewSignal(scope, false)
@@ -458,6 +459,27 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		passphrase.Set("")
 		status.Set("同步预览已取消；本地配置和远端数据未改变")
 	}
+	rotateDisabled := func() bool {
+		current := stateFunc()
+		return options.RotatePassphrase == nil || !configured() || !current.Enabled || !current.CredentialReady || current.Busy ||
+			current.Unavailable || current.RecoveryRequired || current.PreviewBusy || current.PreviewReady
+	}
+	rotate := func(current, next []byte) {
+		passphrase.Set("")
+		failed.Set(false)
+		status.Set("正在更换同步口令…")
+		options.RotatePassphrase(pageContext, current, next, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			failed.Set(err != nil)
+			if err != nil {
+				status.Set(SyncTargetError(err))
+				return
+			}
+			status.Set("同步口令已更换。其他已同步设备也需用原口令和新口令执行一次更换。")
+		})
+	}
 	return core.View{TestID: "app-settings-sync", Style: core.Style{Direction: core.Column, Gap: 20, Padding: core.All(32)}, Children: []core.Node{
 		core.Text{Content: "同步", Style: core.Style{Color: colors.text, FontSize: 20, FontWeight: core.FontWeightSemibold}},
 		core.Text{Content: "为 WebDAV 或 GitHub 自有仓库配置加密同步目标。同步口令不会保存或上传。",
@@ -521,7 +543,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 16}, Children: []core.Node{
 					core.View{Style: core.Style{Direction: core.Column, Gap: 2, FlexGrow: 1}, Children: []core.Node{
 						core.Text{Content: "启用当前目标的同步", Style: labelStyle},
-						core.Text{Content: "只在手动预览、提交或恢复时连接远端。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+						core.Text{Content: "只在手动预览、提交、恢复或更换口令时连接远端。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
 					}},
 					settingsEnabledSwitch("app-settings-sync-enabled", "启用当前目标的同步", func() bool {
 						return stateFunc().Enabled
@@ -720,6 +742,16 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					return "保存同步目标"
 				}}},
 			},
+			core.Show{When: func() bool { return configured() && options.RotatePassphrase != nil }, Then: func(*core.Scope) core.Node {
+				return base.Button{TestID: "app-settings-sync-rotate", Label: "更换同步口令", Disabled: rotateDisabled,
+					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) {
+						if rotateDisabled() {
+							return
+						}
+						rotateOpen.Set(true)
+					}, Children: []core.Node{core.Text{Content: "更换同步口令"}}}
+			}},
 			core.Show{When: func() bool { return configured() && options.RemoveCredential != nil }, Then: func(*core.Scope) core.Node {
 				return base.Button{
 					TestID: "app-settings-sync-delete", Label: "删除本机访问凭据", Disabled: deleteDisabled,
@@ -747,6 +779,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}),
 		}},
 		syncCredentialDeleteDialog(colors, deleteOpen, deleteDisabled, removeCredential),
+		syncPassphraseRotateDialog(scope, colors, rotateOpen, rotateDisabled, rotate),
 	}}
 }
 
@@ -1146,6 +1179,84 @@ func syncCredentialDeleteDialog(
 	}
 }
 
+func syncPassphraseRotateDialog(
+	scope *core.Scope,
+	colors settingsTheme,
+	open *core.Signal[bool],
+	disabled func() bool,
+	rotate func([]byte, []byte),
+) core.Node {
+	current := core.NewSignal(scope, "")
+	next := core.NewSignal(scope, "")
+	confirm := core.NewSignal(scope, "")
+	problem := core.NewSignal(scope, "")
+	dismiss := func() {
+		current.Set("")
+		next.Set("")
+		confirm.Set("")
+		problem.Set("")
+		open.Set(false)
+	}
+	submit := func(core.PressEvent) {
+		if !open.GetUntracked() || disabled() {
+			return
+		}
+		oldBytes, newBytes := []byte(current.GetUntracked()), []byte(next.GetUntracked())
+		defer clear(oldBytes)
+		defer clear(newBytes)
+		switch {
+		case syncproto.ValidatePassphrase(oldBytes) != nil || syncproto.ValidatePassphrase(newBytes) != nil:
+			problem.Set(SyncTargetError(syncproto.ErrInvalidPassphrase))
+		case next.GetUntracked() != confirm.GetUntracked():
+			problem.Set("两次输入的新口令不一致")
+		case current.GetUntracked() == next.GetUntracked():
+			problem.Set(SyncTargetError(syncflow.ErrSamePassphrase))
+		default:
+			dismiss()
+			rotate(oldBytes, newBytes)
+		}
+	}
+	inputStyle := core.Style{Height: core.Pt(34), Padding: core.Symmetric(0, 10), Background: colors.control,
+		BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6, Color: colors.text,
+		FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text, OutlineOffset: 1}}
+	input := func(id, label string, value *core.Signal[string]) core.Input {
+		return core.Input{TestID: "app-settings-sync-rotate-" + id, Label: label, Placeholder: label,
+			Masked: true, MaxLength: 1024, Value: value.Get, OnChange: func(text string) {
+				value.Set(text)
+				problem.Set("")
+			}, Disabled: disabled, Style: inputStyle}
+	}
+	warning := "口令不会保存或上传。如果其他设备已更换口令，请输入相同的原口令和新口令来更新本机。"
+	return base.Dialog{
+		TestID: "app-settings-sync-rotate-dialog", BackdropTestID: "app-settings-sync-rotate-backdrop",
+		Open: open.Get, OnOpenChange: func(nextOpen bool, _ base.Reason) {
+			if !nextOpen {
+				dismiss()
+			}
+		},
+		Role: core.RoleAlertDialog, Label: "更换同步口令", AccessibilityDescription: warning,
+		BackdropStyle: core.Style{Background: core.RGBA(0x000000, 0.32)}, LayerStyle: core.Style{Direction: core.Row},
+		Before: []core.Node{core.View{Style: core.Style{Width: core.Pt(SidebarWidth)}}},
+		PopupStyle: core.Style{Direction: core.Column, Width: core.Pct(100), MaxWidth: core.Pt(pluginSettingsDialogWidth), Padding: core.All(20), Gap: 12,
+			Background: colors.card, BorderWidth: 1, BorderColor: colors.border, CornerRadius: 6}, PopupStyleFunc: colors.popupStyle,
+		Children: []core.Node{
+			core.Text{Content: "更换同步口令", Style: core.Style{Color: colors.text, FontSize: 16, FontWeight: core.FontWeightSemibold}},
+			core.Text{Content: warning, Style: core.Style{Color: colors.subtle, FontSize: 13}},
+			input("current", "本机当前口令", current), input("next", "新口令", next), input("confirm", "确认新口令", confirm),
+			core.Show{When: func() bool { return problem.Get() != "" }, Then: func(*core.Scope) core.Node {
+				return core.Text{TestID: "app-settings-sync-rotate-error", Role: core.RoleAlert, ContentFunc: problem.Get,
+					Style: core.Style{Color: colors.danger, FontSize: 12}}
+			}},
+			core.View{Style: core.Style{Direction: core.Row, JustifyContent: core.JustifyEnd, Gap: 12}, Children: []core.Node{
+				base.Button{TestID: "app-settings-sync-rotate-cancel", Label: "取消更换", AutoFocus: true, Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) { dismiss() }, Children: []core.Node{core.Text{Content: "取消"}}},
+				base.Button{TestID: "app-settings-sync-rotate-confirm-button", Label: "确认更换同步口令", Disabled: disabled, Style: pluginSettingsPrimaryButtonStyle(colors),
+					OnPress: submit, Children: []core.Node{core.Text{Content: "确认更换"}}},
+			}},
+		},
+	}
+}
+
 func targetDetailRow(label, value string, labelStyle core.Style) core.Node {
 	return core.View{Style: core.Style{Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12}, Children: []core.Node{
 		core.Text{Content: label, Style: labelStyle},
@@ -1162,6 +1273,8 @@ func SyncTargetError(err error) string {
 		return "请先启用当前目标的同步。"
 	case errors.Is(err, syncflow.ErrRecoveryStateChanged):
 		return "恢复现场已变化，请重新核对本机配置与远端候选。"
+	case errors.Is(err, syncflow.ErrRotationUncertain):
+		return "口令更换结果待核对。请先用新口令生成同步预览，若口令验证失败，再用相同的原口令和新口令重试更换。"
 	case errors.Is(err, syncflow.ErrRecoveryRequired), errors.Is(err, syncflow.ErrCommitUncertain):
 		return "同步结果需要恢复核对。请先核对恢复现场，再继续同步。"
 	case errors.Is(err, syncflow.ErrNoRecovery):
@@ -1180,6 +1293,8 @@ func SyncTargetError(err error) string {
 		return "同步口令去除首尾空白后至少需要 8 个字符，原始口令最多 1024 字节。"
 	case errors.Is(err, syncproto.ErrAuthentication):
 		return "同步口令不正确或加密数据已损坏，请核对口令和数据。"
+	case errors.Is(err, syncflow.ErrSamePassphrase):
+		return "新口令必须与当前口令不同。"
 	case errors.Is(err, syncproto.ErrUnsupportedVersion), errors.Is(err, syncproto.ErrUnsupportedSchema), errors.Is(err, syncproto.ErrUnsupportedSuite):
 		return "当前版本无法读取此同步格式，请核对各设备的应用版本。"
 	case errors.Is(err, syncflow.ErrRemoteMissing):
@@ -1190,6 +1305,8 @@ func SyncTargetError(err error) string {
 		return "请为每个同步冲突选择要保留的值。"
 	case errors.Is(err, syncremote.ErrUnauthorized):
 		return "远端拒绝访问，请检查本机访问凭据和账户权限。"
+	case errors.Is(err, syncremote.ErrConflict):
+		return "远端文件已变化，请重新核对后重试。"
 	case errors.Is(err, syncremote.ErrUnavailable):
 		return "无法连接同步服务，请检查网络或稍后重试。"
 	case errors.Is(err, context.DeadlineExceeded):

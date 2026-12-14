@@ -11,15 +11,26 @@ import (
 	"github.com/nspark-dev/nspark/internal/search"
 )
 
-// localFilePath 只解码拖放和剪贴板的本机文件 URL，磁盘访问留给后台任务。
+// fileURLPath 只解码原生文件 URL，磁盘访问留给后台任务。
 // NSGo 0.5.0 的 core.FileFromURL 会同步检查文件并拒绝文件夹。
-func localFilePath(raw string) (string, bool) {
+func fileURLPath(raw string, allowShare bool) (string, bool) {
 	uri, err := url.Parse(raw)
 	if err != nil || uri.Scheme != "file" || uri.User != nil || uri.Opaque != "" ||
-		(uri.Host != "" && !strings.EqualFold(uri.Host, "localhost")) ||
 		uri.RawQuery != "" || uri.ForceQuery || uri.Fragment != "" ||
 		!strings.HasPrefix(uri.Path, "/") || strings.HasPrefix(uri.Path, "//") || strings.ContainsAny(uri.Path, "\\\x00") {
 		return "", false
+	}
+	// 文件管理器把共享路径拆成主机和共享名，安装包的拖放仍限本机。
+	if uri.Host != "" && !strings.EqualFold(uri.Host, "localhost") {
+		if !allowShare || uri.Host == "." || uri.Host == ".." || strings.ContainsAny(uri.Host, ":?\\/\x00") {
+			return "", false
+		}
+		share, _, _ := strings.Cut(uri.Path[1:], "/")
+		if share == "" || share == "." || share == ".." || strings.Contains(share, ":") {
+			return "", false
+		}
+		path := filepath.FromSlash("//" + uri.Host + uri.Path)
+		return path, filepath.VolumeName(path) != "" && filepath.IsAbs(path)
 	}
 	path := uri.Path
 	if filepath.VolumeName(path[1:]) != "" {
@@ -39,7 +50,7 @@ func clipboardFiles(ctx context.Context, uris []string) []search.InputFile {
 		if ctx.Err() != nil {
 			return nil
 		}
-		path, ok := localFilePath(uri)
+		path, ok := fileURLPath(uri, true)
 		if !ok {
 			return nil
 		}

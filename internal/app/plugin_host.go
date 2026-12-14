@@ -255,7 +255,7 @@ func pluginSettingsOptions(ctx context.Context, cx *core.Scope, options installf
 			notice.Set(installflow.MessageManyFiles)
 			return
 		}
-		filename, ok := localFilePath(uris[0])
+		filename, ok := fileURLPath(uris[0], false)
 		if !ok {
 			notice.Set(installflow.ErrorMessage(installflow.ErrFile))
 			return

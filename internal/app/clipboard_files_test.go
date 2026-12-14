@@ -33,7 +33,7 @@ func TestClipboardFilesPreserveWholeSelection(test *testing.T) {
 	}
 	for _, invalid := range []string{
 		clipboardTestURI(filepath.Join(directory, "missing")), "https://example.com/file", "file:relative",
-		fileURI + "?query", fileURI + "#fragment", "file://remote/share/file", "file:////remote/share/file",
+		fileURI + "?query", fileURI + "#fragment", "file:////remote/share/file",
 	} {
 		if got := clipboardFiles(test.Context(), []string{fileURI, invalid}); len(got) != 0 {
 			test.Fatal("无效选择不能作为单文件匹配")

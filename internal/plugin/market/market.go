@@ -53,7 +53,7 @@ const idPattern = `^[a-z]([a-z0-9_-]*[a-z0-9_])?(\.[a-z]([a-z0-9_-]*[a-z0-9_])?)
 var (
 	idRegexp         = regexp.MustCompile(idPattern)
 	repositoryRegexp = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})/[A-Za-z0-9._-]{1,100}$`)
-	tagRegexp        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
+	tagRegexp        = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._+-]{0,127}$`)
 	platformRegexp   = regexp.MustCompile(`^[a-z][a-z0-9_]{0,31}$`)
 
 	// ErrInvalidCatalog 表示目录 JSON 语法、结构或字段边界不合法。

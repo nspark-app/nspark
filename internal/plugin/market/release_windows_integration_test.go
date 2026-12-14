@@ -66,7 +66,7 @@ func TestGeneratedThirdPartyReleasePreview(test *testing.T) {
 	ctx := test.Context()
 	directory := filepath.Join(test.TempDir(), "project")
 	plugin, err := project.Create(ctx, directory, project.CreateOptions{
-		ID: "dev.example.community", Name: "社区时钟", Version: "0.1.0", Category: "效率工具",
+		ID: "dev.example.community", Name: "社区时钟", Version: "0.1.0+Windows.7", Category: "效率工具",
 		NSGoVersion: project.SupportedNSGoVersion, HostAPIVersion: project.SupportedHostAPIVersion,
 	})
 	if err != nil {
@@ -86,8 +86,8 @@ func TestGeneratedThirdPartyReleasePreview(test *testing.T) {
 		case "/community/clock/HEAD/README.md":
 			http.ServeFile(writer, request, filepath.Join(directory, "README.md"))
 		case "/repos/community/clock/releases":
-			io.WriteString(writer, `[{"tag_name":"v0.1.0","published_at":"2026-12-14T00:00:00Z","assets":[{"name":"plugin.nspp"}]}]`)
-		case "/community/clock/releases/download/v0.1.0/plugin.nspp":
+			io.WriteString(writer, `[{"tag_name":"v0.1.0+Windows.7","published_at":"2026-12-14T00:00:00Z","assets":[{"name":"plugin.nspp"}]}]`)
+		case "/community/clock/releases/download/v0.1.0+Windows.7/plugin.nspp":
 			http.ServeFile(writer, request, archive)
 		default:
 			http.NotFound(writer, request)

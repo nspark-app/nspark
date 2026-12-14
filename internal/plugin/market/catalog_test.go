@@ -59,6 +59,19 @@ func TestParseCatalog(t *testing.T) {
 	}
 }
 
+func TestParseCatalogReleaseBuildMetadata(t *testing.T) {
+	const version = "1.2.3+Windows.7"
+	data := strings.ReplaceAll(validCatalogJSON, "1.2.3", version)
+	catalog, err := ParseCatalog([]byte(data))
+	if err != nil {
+		t.Fatal(err)
+	}
+	entry := catalog.Plugins[0]
+	if entry.Version != version || entry.Release.Tag != "v"+version || entry.Release.Asset != "example-"+version+".nspp" {
+		t.Fatalf("目录未保留发布标识: %+v", entry)
+	}
+}
+
 func TestParseCatalogAllowsEmpty(t *testing.T) {
 	catalog, err := ParseCatalog([]byte(`{"formatVersion": 1, "plugins": []}`))
 	if err != nil {

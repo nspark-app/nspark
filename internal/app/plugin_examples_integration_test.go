@@ -31,27 +31,34 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 
 	for _, example := range []struct {
 		name       string
+		source     string
 		permission string
+		denied     bool
 	}{
 		{name: "storage", permission: capability.Storage},
 		{name: "file-read", permission: capability.FilesystemRead},
 		{name: "file-write", permission: capability.FilesystemWrite},
 		{name: "background", permission: capability.BackgroundRunning},
+		{name: "background-denied", source: "background", permission: capability.BackgroundRunning, denied: true},
 		{name: "network", permission: capability.Network},
 		{name: "open-url", permission: capability.OpenURL},
 		{name: "window", permission: capability.WindowCreateManage},
 	} {
 		test.Run(example.name, func(test *testing.T) {
-			if example.name == "background" && nsgotest.Target() != "" {
+			source := example.source
+			if source == "" {
+				source = example.name
+			}
+			if source == "background" && nsgotest.Target() != "" {
 				test.Skip("后台计时示例需要隔离测试时钟")
 			}
-			if example.name == "window" && nsgotest.Target() != "windows" {
+			if source == "window" && nsgotest.Target() != "windows" {
 				test.Skip("需要 NSGo Windows 原生窗口")
 			}
 			projectDir := filepath.Join(test.TempDir(), "project")
 			manifest, err := project.Create(test.Context(), projectDir, project.CreateOptions{
 				ID: runnerTestID, Name: "开发示例", HostAPIVersion: project.SupportedHostAPIVersion,
-				NSGoVersion: project.SupportedNSGoVersion, Version: "0.1.0", Example: example.name,
+				NSGoVersion: project.SupportedNSGoVersion, Version: "0.1.0", Example: source,
 			})
 			if err != nil {
 				test.Fatal(err)
@@ -87,6 +94,9 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 				test.Fatalf("生成清单 capabilities = %v", manifest.Capabilities)
 			}
 			grants := []string{example.permission}
+			if example.denied {
+				grants = []string{}
+			}
 			session, err := pluginruntime.New(test.Context(), store, installed.Record.Manifest.ID,
 				installed.Record.TransactionID, pluginruntime.Options{
 					ManifestBytes: policy.ManifestBytes, BundleBytes: policy.Limits.FileBytes,
@@ -99,7 +109,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 
 			runnerSession := pluginSession(session)
 			var requests atomic.Int32
-			if example.name == "network" {
+			if source == "network" {
 				runnerSession = pluginSessionWithFetcher{
 					pluginSession: session,
 					fetcher: func(request *http.Request) (*http.Response, error) {
@@ -118,7 +128,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			harness := startRunnerHarness(test, time.Minute, nil)
 			harness.sessions <- runnerSession
 			harness.open(test)
-			switch example.name {
+			switch source {
 			case "storage":
 				verifyGeneratedStorage(test, harness)
 			case "file-read":
@@ -126,7 +136,7 @@ func TestGeneratedDeveloperExamplesRunInInstalledSessions(test *testing.T) {
 			case "file-write":
 				verifyGeneratedFileWrite(test, harness)
 			case "background":
-				verifyGeneratedBackgroundTimer(test, harness)
+				verifyGeneratedBackgroundTimer(test, harness, example.denied)
 			case "network":
 				verifyGeneratedNetwork(test, harness)
 				if got := requests.Load(); got != 1 {
@@ -206,7 +216,7 @@ func verifyGeneratedFileWrite(test *testing.T, harness *runnerHarness) {
 	}
 }
 
-func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness) {
+func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness, denied bool) {
 	test.Helper()
 	harness.surface.Press("id:example-action")
 	harness.app.Advance(1100 * time.Millisecond)
@@ -218,6 +228,23 @@ func verifyGeneratedBackgroundTimer(test *testing.T, harness *runnerHarness) {
 	harness.setVisible(test, false)
 	harness.app.Advance(2100 * time.Millisecond)
 	duringHide := harness.surface.Find("id:example-status").Text
+	if denied {
+		if duringHide != previous {
+			test.Fatalf("未授权的后台计时在隐藏期仍继续：%q → %q", previous, duringHide)
+		}
+		harness.setVisible(test, true)
+		harness.app.Advance(time.Second)
+		resumed := harness.surface.Find("id:example-status").Text
+		if resumed == duringHide {
+			test.Fatalf("恢复显示后后台计时未从剩余时间继续：%q", resumed)
+		}
+		harness.surface.Press("id:example-action")
+		harness.app.Advance(2 * time.Second)
+		if got := harness.surface.Find("id:example-status").Text; got != resumed {
+			test.Fatalf("停止按钮后计时仍在运行：%q → %q", resumed, got)
+		}
+		return
+	}
 	if duringHide == previous {
 		test.Fatalf("已授权的后台计时未在隐藏期继续：%q", duringHide)
 	}

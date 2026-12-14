@@ -21,7 +21,10 @@ import (
 	"github.com/nspark-dev/nspark/internal/syncremote"
 )
 
-const rotationChildDirectory = "NSPARK_TEST_ROTATION_DIRECTORY"
+const (
+	syncChildDirectory = "NSPARK_TEST_SYNC_DIRECTORY"
+	syncChildStage     = "NSPARK_TEST_SYNC_STAGE"
+)
 
 // 子进程只在远端已确认后暂停。通过管道把模拟服务的密文交给父进程持有，避免随进程丢失。
 type interruptedRotation struct {
@@ -36,15 +39,19 @@ func (journal interruptedRotation) RekeyApplied(ctx context.Context, revision st
 			return syncjournal.State{}, err
 		}
 	}
-	if _, err := fmt.Fprintln(os.Stdout, string(journal.remote.object.Data)); err != nil {
-		return syncjournal.State{}, err
+	return syncjournal.State{}, pauseSyncChild(journal.remote.object.Data)
+}
+
+func pauseSyncChild(sealed []byte) error {
+	if _, err := fmt.Fprintln(os.Stdout, string(sealed)); err != nil {
+		return err
 	}
 	_, _ = io.Copy(io.Discard, os.Stdin)
-	return syncjournal.State{}, syncjournal.ErrIO
+	return syncjournal.ErrIO
 }
 
 func TestRotationCrashChild(test *testing.T) {
-	directory := os.Getenv(rotationChildDirectory)
+	directory := os.Getenv(syncChildDirectory)
 	if directory == "" {
 		return
 	}
@@ -59,12 +66,12 @@ func TestRotationCrashChild(test *testing.T) {
 	}
 	remote := &memoryRemote{exists: true, object: syncremote.Object{Version: "v1", Data: state.Baseline}}
 	client, _ := pairedClient(test, remote)
-	journal := interruptedRotation{Store: store, remote: remote, replaceFirst: os.Getenv("NSPARK_TEST_ROTATION_STAGE") == "after"}
+	journal := interruptedRotation{Store: store, remote: remote, replaceFirst: os.Getenv(syncChildStage) == "after"}
 	_, err = client.RotateRecorded(test.Context(), []byte(testPassphrase), []byte(rotatedPassphrase), journal)
 	test.Fatalf("未在预期位置结束测试进程: %v", err)
 }
 
-func interruptRotation(test *testing.T, directory, stage string) []byte {
+func interruptSyncChild(test *testing.T, child, directory, stage string) []byte {
 	test.Helper()
 	executable, err := os.Executable()
 	if err != nil {
@@ -72,8 +79,8 @@ func interruptRotation(test *testing.T, directory, stage string) []byte {
 	}
 	ctx, cancel := context.WithTimeout(test.Context(), 20*time.Second)
 	defer cancel()
-	command := exec.CommandContext(ctx, executable, "-test.run=^TestRotationCrashChild$")
-	command.Env = append(os.Environ(), rotationChildDirectory+"="+directory, "NSPARK_TEST_ROTATION_STAGE="+stage)
+	command := exec.CommandContext(ctx, executable, "-test.run=^"+child+"$")
+	command.Env = append(os.Environ(), syncChildDirectory+"="+directory, syncChildStage+"="+stage)
 	input, err := command.StdinPipe()
 	if err != nil {
 		test.Fatal(err)
@@ -94,19 +101,19 @@ func interruptRotation(test *testing.T, directory, stage string) []byte {
 	}()
 	data, err := bufio.NewReader(io.LimitReader(output, syncproto.MaxSealedBytes+1)).ReadBytes('\n')
 	if err != nil {
-		test.Fatalf("等待换钥提交点失败: %v", err)
+		test.Fatalf("等待同步断点 %s 失败: %v", stage, err)
 	}
 	if _, err := syncproto.Decode(data); err != nil {
-		test.Fatalf("子进程未交付远端密文: %v", err)
+		test.Fatalf("子进程未交付有效密文: %v", err)
 	}
 	if err := command.Process.Kill(); err != nil {
 		test.Fatal(err)
 	}
 	var exitErr *exec.ExitError
 	if err := command.Wait(); !errors.As(err, &exitErr) || ctx.Err() != nil {
-		test.Fatalf("未能在换钥提交点强制结束子进程: %v", err)
+		test.Fatalf("未能在同步断点 %s 强制结束子进程: %v", stage, err)
 	}
-	return data
+	return bytes.TrimSuffix(data, []byte{'\n'})
 }
 
 func TestRotationRecoveryAfterForcedTermination(test *testing.T) {
@@ -122,7 +129,7 @@ func TestRotationRecoveryAfterForcedTermination(test *testing.T) {
 			if err := store.Close(); err != nil {
 				test.Fatal(err)
 			}
-			sealed := interruptRotation(test, directory, stage)
+			sealed := interruptSyncChild(test, "TestRotationCrashChild", directory, stage)
 			remote := &memoryRemote{exists: true, object: syncremote.Object{Version: "v2", Data: sealed}}
 			client, _ := pairedClient(test, remote)
 			reopened, err := syncjournal.Open(directory, appliedProfile)

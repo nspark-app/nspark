@@ -200,7 +200,11 @@ func (client *Client) Download(ctx context.Context, entry Entry, dir string) (st
 // 只对临时网络错误和 5xx 重试一次；重试仍受调用方 context 约束。响应体
 // 关闭时释放本次请求的超时 context。
 func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http.Response, error) {
-	if err := validateEndpoint(endpoint); err != nil {
+	return client.doGetWithPolicy(ctx, endpoint, accept, validateEndpoint)
+}
+
+func (client *Client) doGetWithPolicy(ctx context.Context, endpoint, accept string, validate func(string) error) (*http.Response, error) {
+	if err := validate(endpoint); err != nil {
 		return nil, err
 	}
 	timeout := client.RequestTimeout
@@ -221,27 +225,17 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 		}
 		request.Header.Set("Accept", accept)
 		request.Header.Set("User-Agent", "NSpark")
-		host := strings.ToLower(request.URL.Host)
-		client.limitMu.Lock()
-		retryAt := client.retryAt[host]
-		client.limitMu.Unlock()
-		if !retryAt.IsZero() && client.now().Before(retryAt) {
-			cancel()
-			return nil, ErrRateLimited
-		}
-		response, err := client.httpClient().Do(request)
+		response, err := client.request(request, validate)
 		if err != nil {
 			cancel()
 			if ctx.Err() != nil {
 				return nil, ctx.Err()
 			}
+			if errors.Is(err, ErrRateLimited) {
+				return nil, ErrRateLimited
+			}
 			lastErr = err
 			continue
-		}
-		if client.recordRateLimit(host, response) {
-			response.Body.Close()
-			cancel()
-			return nil, ErrRateLimited
 		}
 		if response.StatusCode >= 500 && response.Header.Get("Retry-After") == "" && attempt+1 < requestAttempts {
 			response.Body.Close()
@@ -255,6 +249,53 @@ func (client *Client) doGet(ctx context.Context, endpoint, accept string) (*http
 	}
 
 	return nil, lastErr
+}
+
+// 跳转到 CDN 时单独检查目标主机的冷却期。只复制标准 HTTP 客户端，所有市场请求共用限流记录。
+func (client *Client) request(request *http.Request, validate func(string) error) (*http.Response, error) {
+	host := strings.ToLower(request.URL.Host)
+	if client.rateLimited(host) {
+		return nil, ErrRateLimited
+	}
+	transport := client.httpClient()
+	if original, ok := transport.(*http.Client); ok {
+		checked := *original
+		checked.CheckRedirect = func(next *http.Request, via []*http.Request) error {
+			if err := validate(next.URL.String()); err != nil {
+				return err
+			}
+			destination := strings.ToLower(next.URL.Host)
+			if client.rateLimited(destination) {
+				return ErrRateLimited
+			}
+			if original.CheckRedirect != nil {
+				if err := original.CheckRedirect(next, via); err != nil {
+					return err
+				}
+			} else if len(via) >= 10 {
+				return errors.New("market: too many redirects")
+			}
+			host = destination
+			return nil
+		}
+		transport = &checked
+	}
+	response, err := transport.Do(request)
+	if err != nil {
+		return nil, err
+	}
+	if client.recordRateLimit(host, response) {
+		response.Body.Close()
+		return nil, ErrRateLimited
+	}
+	return response, nil
+}
+
+func (client *Client) rateLimited(host string) bool {
+	client.limitMu.Lock()
+	retryAt := client.retryAt[host]
+	client.limitMu.Unlock()
+	return !retryAt.IsZero() && client.now().Before(retryAt)
 }
 
 // recordRateLimit 按请求来源记住冷却期，避免反复刷新耗尽 GitHub 配额。普通 403 不推断为限流。
@@ -289,6 +330,11 @@ func (client *Client) recordRateLimit(host string, response *http.Response) bool
 	}
 	client.limitMu.Lock()
 	defer client.limitMu.Unlock()
+	for origin, deadline := range client.retryAt {
+		if !deadline.After(now) {
+			delete(client.retryAt, origin)
+		}
+	}
 	if client.retryAt == nil {
 		client.retryAt = make(map[string]time.Time)
 	}

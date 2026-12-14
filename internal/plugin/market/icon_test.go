@@ -362,6 +362,53 @@ func TestClientLoadIconRedirects(t *testing.T) {
 	}
 }
 
+func TestMarketIconSharesRateLimitWithCatalog(test *testing.T) {
+	now := time.Date(2026, 12, 14, 12, 0, 0, 0, time.UTC)
+	var calls int
+	client := &Client{
+		CatalogURL: "https://icons.example/catalog.json", Now: func() time.Time { return now },
+		HTTPClient: marketIconRoundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return marketIconResponse(http.StatusTooManyRequests, http.NoBody, 0), nil
+		}),
+	}
+	if _, err := client.LoadIcon(test.Context(), "https://icons.example/one"); !errors.Is(err, ErrRateLimited) {
+		test.Fatal(err)
+	}
+	if _, err := client.Refresh(test.Context()); !errors.Is(err, ErrRateLimited) || calls != 1 {
+		test.Fatalf("图标限流后仍请求同源目录，错误 %v，请求 %d 次", err, calls)
+	}
+	now = now.Add(time.Minute)
+	if _, err := client.Refresh(test.Context()); !errors.Is(err, ErrRateLimited) || calls != 2 {
+		test.Fatalf("冷却结束后没有重试目录，错误 %v，请求 %d 次", err, calls)
+	}
+	if _, err := client.LoadIcon(test.Context(), "https://ICONS.example/two"); !errors.Is(err, ErrRateLimited) || calls != 2 {
+		test.Fatalf("目录限流后仍请求同源图标，错误 %v，请求 %d 次", err, calls)
+	}
+}
+
+func TestMarketRateLimitFollowsRedirectHost(test *testing.T) {
+	var originCalls, cdnCalls int
+	client := &Client{HTTPClient: &http.Client{Transport: marketIconRoundTripFunc(func(request *http.Request) (*http.Response, error) {
+		if request.URL.Host == "cdn.example" {
+			cdnCalls++
+			return marketIconResponse(http.StatusTooManyRequests, http.NoBody, 0), nil
+		}
+		originCalls++
+		response := marketIconResponse(http.StatusFound, http.NoBody, 0)
+		response.Header.Set("Location", "https://cdn.example/icon")
+		return response, nil
+	})}}
+	for range 2 {
+		if _, err := client.LoadIcon(test.Context(), "https://icons.example/start"); !errors.Is(err, ErrRateLimited) {
+			test.Fatal(err)
+		}
+	}
+	if originCalls != 2 || cdnCalls != 1 {
+		test.Fatalf("重定向应只暂停目标主机，来源请求 %d 次，目标请求 %d 次", originCalls, cdnCalls)
+	}
+}
+
 func TestClientLoadIconErrorsAndCancellation(t *testing.T) {
 	t.Run("nil client", func(t *testing.T) {
 		var client *Client

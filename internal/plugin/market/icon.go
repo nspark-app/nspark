@@ -34,29 +34,7 @@ func (client *Client) LoadIcon(ctx context.Context, endpoint string) (string, er
 	if err := ctx.Err(); err != nil {
 		return "", fmt.Errorf("%w: %w", ErrFetch, err)
 	}
-	if err := validateMarketIconEndpoint(endpoint); err != nil {
-		return "", err
-	}
-
-	// 只为图标复制标准 HTTP 客户端，重定向不能绕过端点边界，也不改变目录/资产请求策略。
-	iconClient := &Client{HTTPClient: client.HTTPClient, RequestTimeout: client.RequestTimeout, Now: client.Now}
-	if original, ok := client.httpClient().(*http.Client); ok {
-		checked := *original
-		checked.CheckRedirect = func(request *http.Request, via []*http.Request) error {
-			if err := validateMarketIconEndpoint(request.URL.String()); err != nil {
-				return err
-			}
-			if original.CheckRedirect != nil {
-				return original.CheckRedirect(request, via)
-			}
-			if len(via) >= 10 {
-				return fmt.Errorf("%w: too many icon redirects", ErrFetch)
-			}
-			return nil
-		}
-		iconClient.HTTPClient = &checked
-	}
-	response, err := iconClient.doGet(ctx, endpoint, "image/png,image/jpeg")
+	response, err := client.doGetWithPolicy(ctx, endpoint, "image/png,image/jpeg", validateMarketIconEndpoint)
 	if err != nil {
 		return "", fmt.Errorf("%w: %w", ErrFetch, err)
 	}

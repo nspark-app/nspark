@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Conditions,
-    [ValidateSet('cold-idle', 'plugin', 'control-window')][string[]]$Scenarios = @('cold-idle', 'plugin'),
+    [ValidateSet('cold-idle', 'plugin', 'control-window', 'control-process', 'control-loop')][string[]]$Scenarios = @('cold-idle', 'plugin'),
     [switch]$Standalone,
     [ValidateRange(1, 20)][int]$Rounds = 3,
     [ValidateRange(1, 120)][int]$Samples = 60,
@@ -16,6 +16,9 @@ $ErrorActionPreference = 'Stop'
 if (!$IsWindows) { throw '采样需要 Windows 原生测试后端。' }
 if ($WarmupSamples -ge $Samples) { throw '稳定区间至少需要一个样本。' }
 if ($Scenarios.Count -ne @($Scenarios | Sort-Object -Unique).Count) { throw '不能重复选择同一工况。' }
+if (!$Standalone -and ($Scenarios -contains 'control-process' -or $Scenarios -contains 'control-loop')) {
+    throw '进程与消息循环对照需要 -Standalone。'
+}
 
 $repository = Split-Path -Parent $PSScriptRoot
 $commit = git -C $repository rev-parse HEAD
@@ -49,6 +52,8 @@ for ($round = 1; $round -le $Rounds; $round++) {
             }
             'cold-idle' { '空安装根，启动器搜索页，系统设置索引，关闭市场自动刷新，无应用扫描' }
             'control-window' { '同一测试程序，仅打开 800×520 的 NSGo 文本窗口' }
+            'control-process' { '进入 NSGo 消息循环前的独立测试进程' }
+            'control-loop' { '独立 NSGo 消息循环，不创建应用窗口与托盘' }
         }
         $directory = Join-Path $output "$round-$scenario"
         [void][System.IO.Directory]::CreateDirectory($directory)
@@ -106,6 +111,9 @@ for ($round = 1; $round -le $Rounds; $round++) {
             StableP50Bytes = $report.StableAccountedHostBytes.P50
             StableP95Bytes = $report.StableAccountedHostBytes.P95
             PeakBytes = $report.AccountedHostBytes.Peak
+            StablePrivateWorkingSetP50Bytes = $report.StableAccountedPrivateWorkingSetBytes.P50
+            StablePrivateWorkingSetP95Bytes = $report.StableAccountedPrivateWorkingSetBytes.P95
+            PeakPrivateWorkingSetBytes = $report.AccountedPrivateWorkingSetBytes.Peak
             GoRuntimeEndBytes = $runtime.after.runtimeBytes
             AllDirectChildrenIdentified = $report.AllDirectChildrenIdentified
         }

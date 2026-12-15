@@ -2,7 +2,7 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateRange(1, 2147483647)][int]$HostProcessId,
-    [Parameter(Mandatory)][ValidateSet('cold-idle', 'plugin', 'control-window')][string]$Scenario,
+    [Parameter(Mandatory)][ValidateSet('cold-idle', 'plugin', 'control-window', 'control-process', 'control-loop')][string]$Scenario,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Build,
     [Parameter(Mandatory)][ValidateNotNullOrEmpty()][string]$Conditions,
     [ValidateRange(1, 86400)][int]$Samples = 60,
@@ -14,13 +14,36 @@ param(
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
-if (!$IsWindows) { throw '仅支持 Windows 的 Private Bytes 采样。' }
+if (!$IsWindows) { throw '仅支持 Windows 内存采样。' }
 if ($WarmupSamples -ge $Samples) { throw '稳定区间至少需要一个样本。' }
 
 # 从指定宿主开始，只查询该宿主及其直接子进程，不采集命令行或环境变量。
 function Read-NSparkProcesses {
     Get-CimInstance -ClassName Win32_Process -Filter "ProcessId = $HostProcessId OR ParentProcessId = $HostProcessId" `
         -Property ProcessId, ParentProcessId, CreationDate, ExecutablePath, PrivatePageCount
+}
+
+# 同名进程的性能计数器实例名会变化，始终按 PID 匹配并复核创建时间。
+function Read-NSparkPrivateWorkingSets($Processes) {
+    $filter = ($Processes | ForEach-Object { "IDProcess = $([int]$_.ProcessId)" }) -join ' OR '
+    $counters = Get-CimInstance -ClassName Win32_PerfRawData_PerfProc_Process -Filter $filter -Property IDProcess, WorkingSetPrivate
+    $result = @{}
+    foreach ($counter in $counters) {
+        $number = [int]$counter.IDProcess
+        if ($null -eq $counter.WorkingSetPrivate -or $result.ContainsKey($number)) {
+            throw "进程 $number 的专用工作集计数器无效。"
+        }
+        $result.Add($number, [long]$counter.WorkingSetPrivate)
+    }
+    $confirmed = @{}
+    foreach ($process in (Read-NSparkProcesses)) { $confirmed[[int]$process.ProcessId] = $process.CreationDate }
+    foreach ($process in $Processes) {
+        $number = [int]$process.ProcessId
+        if (!$result.ContainsKey($number) -or $confirmed[$number] -ne $process.CreationDate) {
+            throw "进程 $number 的专用工作集缺失或进程身份发生变化。"
+        }
+    }
+    return $result
 }
 
 function Get-NSparkDistribution([long[]]$Values) {
@@ -58,15 +81,17 @@ $series = for ($index = 0; $index -lt $Samples; $index++) {
     $processes = @(Read-NSparkProcesses)
     $root = @($processes | Where-Object ProcessId -EQ $HostProcessId)
     if ($root.Count -ne 1) { throw '宿主已退出，采样中止。' }
+    # 父 PID 可能已被复用，排除早于宿主创建的旧进程。
+    $processes = @($processes | Where-Object { $null -eq $_.CreationDate -or $_.CreationDate -ge $root[0].CreationDate })
+    $resident = Read-NSparkPrivateWorkingSets $processes
     $totals = @{ 'host' = 0L; 'host-child' = 0L; 'plugin-helper' = 0L; 'unknown' = 0L }
+    $workingSets = $totals.Clone()
     $complete = $true
     $rows = foreach ($process in $processes) {
         $processId = [int]$process.ProcessId
         if ($null -eq $process.CreationDate -or $null -eq $process.PrivatePageCount) {
             throw "进程 $processId 的采样信息不完整。"
         }
-        # 父 PID 可能已被复用，排除早于宿主创建的旧进程。
-        if ($process.CreationDate -lt $root[0].CreationDate) { continue }
         $start = $process.CreationDate.ToUniversalTime().ToString('o')
         $identity = "$start|$($process.ExecutablePath)"
         if ($index -eq 0 -and $roles.ContainsKey($processId)) {
@@ -83,6 +108,7 @@ $series = for ($index = 0; $index -lt $Samples; $index++) {
         }
         $bytes = [long]$process.PrivatePageCount
         $totals[$role] += $bytes
+        $workingSets[$role] += $resident[$processId]
         [ordered]@{
             PID = $processId
             ParentPID = [int]$process.ParentProcessId
@@ -91,6 +117,7 @@ $series = for ($index = 0; $index -lt $Samples; $index++) {
             Role = $role
             PluginId = if ($role -eq 'plugin-helper') { $PluginHelper[$processId] }
             PrivateBytes = $bytes
+            PrivateWorkingSetBytes = $resident[$processId]
         }
     }
     if ($index -eq 0 -and $identities.Count -ne $roles.Count) {
@@ -104,12 +131,15 @@ $series = for ($index = 0; $index -lt $Samples; $index++) {
         Unknown = $totals.unknown
         AccountedHostBytes = $totals.host + $totals['host-child']
         AllDirectChildrenIdentified = $complete
+        PrivateWorkingSetByRole = $workingSets
+        AccountedPrivateWorkingSetBytes = $workingSets.host + $workingSets['host-child']
         Processes = @($rows)
     }
 }
 
 $series = @($series)
 $values = @($series.AccountedHostBytes)
+$residentValues = @($series.AccountedPrivateWorkingSetBytes)
 [ordered]@{
     Scenario = $Scenario
     Build = $Build
@@ -120,5 +150,7 @@ $values = @($series.AccountedHostBytes)
     AllDirectChildrenIdentified = $series.AllDirectChildrenIdentified -notcontains $false
     AccountedHostBytes = Get-NSparkDistribution $values
     StableAccountedHostBytes = Get-NSparkDistribution ($values | Select-Object -Skip $WarmupSamples)
+    AccountedPrivateWorkingSetBytes = Get-NSparkDistribution $residentValues
+    StableAccountedPrivateWorkingSetBytes = Get-NSparkDistribution ($residentValues | Select-Object -Skip $WarmupSamples)
     Series = $series
 } | ConvertTo-Json -Depth 6

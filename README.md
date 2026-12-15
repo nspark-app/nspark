@@ -495,19 +495,32 @@ Windows 原生应用测试已使用隔离的假凭据存储验证新增 WebDAV �
 
 ## Windows 内存采样
 
-开发回归可从仓库根目录运行以下命令。每轮为每个工况单独启动一个 NSGo Windows 原生测试进程，进程就绪后由外部脚本采集 Private Bytes，结束时复核窗口和插件状态。默认输出到系统临时目录下唯一的 `nspark-memory-*` 文件夹。每轮的 `report.json` 包含进程明细，`runtime.json` 记录同一 PID 在采样前后的 Go 堆、GC 计数和 `Sys - HeapReleased` 估算值。脚本不会强制 GC。
+开发回归可从仓库根目录运行以下命令。每轮为每个工况单独启动一个 NSGo Windows 原生测试进程，进程就绪后由外部脚本采集专用工作集和 Private Bytes，结束时复核窗口和插件状态。默认输出到系统临时目录下唯一的 `nspark-memory-*` 文件夹。每轮的 `report.json` 包含进程明细，`runtime.json` 记录同一 PID 在采样前后的 Go 堆、GC 计数和 `Sys - HeapReleased` 估算值。脚本不会强制 GC。
 
 ```powershell
 ./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Rounds 3 -Samples 60 -IntervalMs 1000 -WarmupSamples 10
 ./scripts/Invoke-NSparkMemoryScenarios.ps1 -Conditions $conditions -Scenarios control-window -Rounds 3
-./scripts/Invoke-NSparkMemoryScenarios.ps1 -Standalone -Conditions $conditions -Scenarios plugin,cold-idle,control-window -Rounds 3 -Samples 12 -IntervalMs 500 -WarmupSamples 2
+./scripts/Invoke-NSparkMemoryScenarios.ps1 -Standalone -Conditions $conditions -Scenarios control-process,control-loop,control-window,cold-idle,plugin -Rounds 3 -Samples 8 -IntervalMs 500 -WarmupSamples 2
 ```
 
 默认的 `cold-idle` 使用空安装目录和可见搜索页，`plugin` 从搜索打开自制 TSX 计数器并点击一次。两者使用正式应用的启动逻辑、系统设置索引与临时安装根，关闭市场自动刷新，省略开始菜单扫描。`control-window` 只在同一测试程序中打开一个 800×520 的文本窗口。运行时保持测试窗口可见，测试时钟在采样期间不推进。脚本保留系统缓存，数据包含测试框架开销。正式验收还需在发布构建、完整应用索引及选定的代表性插件上复测。
 
 `-Standalone` 使用 `go test -c` 构建独立程序，应用 ID 为 `dev.nspark.test.memory`，每轮使用独立的 `APPDATA` 和 `LOCALAPPDATA`。该模式直接运行 NSGo 消息循环和真实时钟，启动器工况会创建托盘并尝试注册默认快捷键。插件工况通过宿主入口打开单例计数器，首次存储回执到达后静置一秒开始采样，结束时再发入口更新，收到同一实例的第二次回执才保留报告。它验证会话响应，窗口是否持续可见需另行核对。
 
-2026-12-15 在 i7-12700、约 32 GiB、Windows 10.0.26300、Ultra Performance、Go 1.27.4 和 NSGo 0.5.0 上运行了上述独立模式短测。按十进制 MB 计算，三轮空闲峰值为 136.5–136.8 MB，插件峰值为 139.8–141.5 MB，纯文本窗口对照为 125.6–126.4 MB。每轮 12 个样本，间隔 500 ms，前 2 个为预热，均未发现未知直接子进程。两种宿主工况均超过 100 MB。未清理系统缓存，未记录显示配置，构建仍包含 Go 测试代码，正式性能验收待完成。
+2026-12-15 在 i7-12700、UHD 770、Windows 10.0.26300、Ultra Performance、Go 1.27.4 和 NSGo 0.5.0 上短测。基于 `3cd2501` 加本轮采样修改，各工况三轮，每轮 8 个样本、间隔 500 ms、预热 2 个样本。表中是各轮采样峰值范围，单位为十进制 MB。保留系统缓存，未记录缩放，未发现未知直接子进程。
+
+| 工况 | 专用工作集 | Private Bytes | 结束时 Go 运行时估算 |
+| --- | ---: | ---: | ---: |
+| 独立测试进程，进入消息循环前 | 16.3–16.9 | 67.2–68.6 | 17.5–18.9 |
+| NSGo 消息循环，无窗口与托盘 | 41.7–42.3 | 118.1–118.8 | 18.3–18.8 |
+| 仅文本窗口 | 50.1–50.3 | 127.4–128.0 | 19.0–19.2 |
+| 空闲启动器 | 58.8–59.1 | 135.4–136.4 | 18.8–20.2 |
+| 内嵌计数器 | 64.8–65.3 | 142.3–142.8 | 23.6–24.4 |
+| `cmd/nspark` 独立构建，启动后 4 秒开始采样 | 69.6–76.8 | 146.1–154.4 | 未采集 |
+
+最后一行用独立应用 ID 和临时数据目录构建 Windows GUI 主程序（`-s -w`，启用应用扫描和自动更新检查）。它与前五行的测试构建配置不同，不能把差额直接归给图标或应用扫描。空闲和插件工况的 Private Bytes 均超过 100 MB，正式发行包和代表性插件仍需复测。
+
+同一测试构建中，进入消息循环阶段增加约 25 MB 专用工作集和 50 MB Private Bytes，Go 运行时估算变化不到 1 MB。优先对照 NSGo 的 Windows 原生初始化和模块加载，需进一步跟踪分配才能归因到具体库。计数器相对空闲增加约 6 MB 专用工作集。仅调整 Go GC 难以消除消息循环阶段的差额，当前未修改 GC 或主动清空工作集。
 
 在 PowerShell 7.2+ 中用 `scripts/Measure-NSparkMemory.ps1` 采集已启动的宿主及其直接子进程。冷启动空闲使用 `cold-idle`，代表性插件稳定运行时使用 `plugin`。按同一机器和构建分别重复采样，每轮在 `Conditions` 中记录硬件、电源、显示器和缩放、初始化与静置步骤、插件组合及轮次。下面假设 `$hostProcessId`、`$build` 和 `$conditions` 已填写为本轮核对过的宿主 PID、构建提交和模式、测试条件。
 
@@ -516,7 +529,7 @@ Windows 原生应用测试已使用隔离的假凭据存储验证新增 WebDAV �
 Invoke-Pester -Script ./scripts/Measure-NSparkMemory.Tests.ps1
 ```
 
-脚本按 Windows `Win32_Process.PrivatePageCount` 记录字节数。通过 `-HostChildId` 登记宿主自有子进程 PID 数组，通过 `-PluginHelper @{$helperPid = $pluginId}` 登记待单列的辅助程序。只登记首个样本时已运行且归属已核实的进程。后续以 PID、创建时间和映像路径匹配，未知进程单列为 `Unknown`。JSON 包含时间序列、全程和去掉预热样本后的最小值、最近秩 P50/P95 及峰值。`AccountedHostBytes` 只汇总宿主和已登记的自有子进程。原始文件含本机路径，应在本地保存，分享前脱敏。
+脚本通过 `Win32_PerfRawData_PerfProc_Process.WorkingSetPrivate` 统计驻留物理内存的专用页，通过 `Win32_Process.PrivatePageCount` 统计进程私有提交量。计数器按 PID 匹配，前后复核创建时间，缺失或重复则中止。通过 `-HostChildId` 登记宿主自有子进程 PID 数组，通过 `-PluginHelper @{$helperPid = $pluginId}` 登记待单列的辅助程序。只登记首个样本时已运行且归属已核实的进程。后续以 PID、创建时间和映像路径匹配，未知进程单列为 `Unknown`。JSON 包含时间序列、全程和去掉预热样本后的最小值、最近秩 P50/P95 及峰值。`AccountedPrivateWorkingSetBytes` 和 `AccountedHostBytes` 分别汇总宿主及已登记自有子进程的专用工作集和 Private Bytes。原始文件含本机路径，应在本地保存，分享前脱敏。
 
 `AllDirectChildrenIdentified` 为假时存在归属未核实的进程。脚本不自动识别重挂接进程、孙进程和两次采样间退出的短任务。两个场景的目标均为 100 MB Private Bytes，示例采样参数仅供开发测量，正式验收仍需核对进程登记并确定基准机、工况、采样参数和判定方法。
 

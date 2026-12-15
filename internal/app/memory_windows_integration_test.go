@@ -118,7 +118,14 @@ func TestStandaloneMemoryScenario(test *testing.T) {
 		test.Fatal("未隔离采样进程的数据目录")
 	}
 	scenario := os.Getenv("NSPARK_MEMORY_SCENARIO")
-	if scenario != "cold-idle" && scenario != "plugin" && scenario != "control-window" {
+	switch scenario {
+	case "control-process":
+		if err := waitMemorySample(test.Context(), directory); err != nil {
+			test.Fatal(err)
+		}
+		return
+	case "cold-idle", "plugin", "control-window", "control-loop":
+	default:
 		test.Fatal("无效的采样工况")
 	}
 	root := test.TempDir()
@@ -160,11 +167,14 @@ write("mounted");`
 			scope.Quit()
 			return
 		}
-		if scenario == "control-window" {
+		switch scenario {
+		case "control-loop":
+			desktop.SetShutdownMode(scope, desktop.ShutdownOnExplicit)
+		case "control-window":
 			desktop.OpenWindow(scope, desktop.WindowOptions{Title: "NSpark 采样对照", Width: 800, Height: 520}, func(*core.Scope) core.Node {
 				return core.Text{Content: "NSpark"}
 			})
-		} else {
+		default:
 			application.start(ctx, scope)
 		}
 		scope.Cleanup(cancel)
@@ -189,7 +199,7 @@ func runStandaloneSample(ctx context.Context, directory, scenario string, scope 
 	startup, cancel := context.WithTimeout(ctx, 20*time.Second)
 	defer cancel()
 	var data *pluginstorage.Plugin
-	if scenario != "control-window" {
+	if scenario == "cold-idle" || scenario == "plugin" {
 		select {
 		case store := <-opened:
 			if scenario == "plugin" {

@@ -624,6 +624,33 @@ func TestLauncherOpensHostSettingsSections(t *testing.T) {
 	}
 }
 
+func TestGitHubSyncWithoutOAuthClient(test *testing.T) {
+	host := New(nil, noApplications, nil, nil, nil)
+	host.EnableSyncTargetSettings()
+	host.syncCredentials = &syncTestVault{}
+	application := nsgotest.StartApp(test, func(scope *core.Scope) {
+		host.start(test.Context(), scope)
+	}, testDesktopEnvironment())
+	panel := launcherPanel(test, application)
+	panel.Type("id:launcher-query", "同步设置")
+	settleLauncherSearch(application)
+	panel.Key("Enter")
+	const selector = "id:app-settings-sync-target-kind"
+	panel.WaitUntil(3*time.Second, func() bool { return panel.Exists(selector) && panel.Enabled(selector) })
+	panel.Focus(selector)
+	panel.Key("down")
+	panel.Press("role:option /^GitHub 仓库$/")
+	if panel.Exists("id:app-settings-sync-github-login") || !panel.Exists("id:app-settings-sync-owner") {
+		test.Fatal("未配置 OAuth 时错误地显示了设备登录，隐藏了手动配置")
+	}
+	panel.Type("id:app-settings-sync-github-client-id", "fixture-client")
+	panel.Press("id:app-settings-sync-github-enable")
+	panel.WaitFor("id:app-settings-sync-github-login", time.Second)
+	if panel.Exists("id:app-settings-sync-owner") || panel.Exists("id:app-settings-sync-credential") {
+		test.Fatal("设备登录和手动凭据输入同时出现")
+	}
+}
+
 func TestApplicationsSearchableBeforeIconsLoad(t *testing.T) {
 	if nsgotest.Target() != "" {
 		t.Skip("此用例在无头模式控制图标加载的完成时机")

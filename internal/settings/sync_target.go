@@ -31,6 +31,8 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	kind := core.NewSignal(scope, syncprofile.WebDAV)
 	endpoint := core.NewSignal(scope, "")
 	apiEndpoint := core.NewSignal(scope, "https://api.github.com")
+	githubClientID := core.NewSignal(scope, "")
+	githubClientStatus := core.NewSignal(scope, "")
 	username := core.NewSignal(scope, "")
 	owner := core.NewSignal(scope, "")
 	repository := core.NewSignal(scope, "")
@@ -204,6 +206,20 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 						repositoryDescription, status, failed, colors, inputStyle, labelStyle,
 					)
 				}),
+				core.Show{When: func() bool { return !githubStateFunc().Available && options.GitHub.SetClientID != nil }, Then: func(*core.Scope) core.Node {
+					return core.View{TestID: "app-settings-sync-github-client", Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+						core.Text{Content: "GitHub OAuth Client ID（仅保存在本次运行内）", Style: labelStyle},
+						core.Input{TestID: "app-settings-sync-github-client-id", Label: "GitHub OAuth Client ID", Placeholder: "输入 OAuth App 的 Client ID", Value: githubClientID.Get, OnChange: githubClientID.Set, Style: inputStyle},
+						base.Button{TestID: "app-settings-sync-github-enable", Label: "启用 GitHub 登录", Disabled: func() bool { return strings.TrimSpace(githubClientID.Get()) == "" }, Style: pluginSettingsSecondaryButtonStyle(colors), OnPress: func(core.PressEvent) {
+							if err := options.GitHub.SetClientID(strings.TrimSpace(githubClientID.Get())); err != nil {
+								githubClientStatus.Set("GitHub 配置无效，请检查 Client ID")
+								return
+							}
+							githubClientStatus.Set("GitHub 登录已启用")
+						}, Children: []core.Node{core.Text{Content: "启用 GitHub 登录"}}},
+						core.Text{ContentFunc: githubClientStatus.Get, Style: core.Style{Color: colors.subtle, FontSize: 12}},
+					}}
+				}},
 				core.Show{When: func() bool { return !githubStateFunc().Available }, Then: func(*core.Scope) core.Node {
 					return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
 						input("app-settings-sync-endpoint", "GitHub API 地址", "https://api.github.com", apiEndpoint.Get, apiEndpoint.Set, false),

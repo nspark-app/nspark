@@ -227,6 +227,7 @@ type GitHubAccountState struct {
 // 页面只接收脱敏展示数据，访问令牌不经过设置层。
 type GitHubAccountOptions struct {
 	State            func() GitHubAccountState
+	SetClientID      func(string) error
 	Login            func(context.Context, func(error))
 	Cancel           func()
 	OpenURL          func(string)

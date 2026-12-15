@@ -47,31 +47,32 @@ type githubAccountClient interface {
 // syncTargetHost 在图线程串行接受动作；后台只处理文件与凭据，不等待图线程回调。
 // profile 只由唯一 worker 访问，Close 取消并等待 worker 后释放；页面销毁不销毁长期 profile。
 type syncTargetHost struct {
-	owner            *core.Scope
-	ctx              context.Context
-	cancel           context.CancelFunc
-	dataDir          string
-	credentials      credentialVault
-	githubClient     githubAccountClient
-	githubState      *core.Signal[*settingsview.GitHubAccountState]
-	githubToken      []byte
-	githubCancel     context.CancelFunc
-	githubGeneration uint64
-	state            *core.Signal[settingsview.SyncTargetState]
-	customDataState  *core.Signal[*settingsview.CustomDataState]
-	workers          sync.WaitGroup
-	profile          *syncprofile.Profile
-	customDataStore  *syncdata.Store
-	customDataRepo   *syncdata.Repository
-	recoveryJob      *syncPreviewJob
-	recoveryRevision string
-	recoveryDiscard  syncflow.RecoveryDiscard
-	installer        *installflow.Installer
-	previewJob       *syncPreviewJob
-	httpClient       *http.Client
-	applyPreferences settingsview.PreferenceApplier
-	busy             bool
-	closed           bool
+	owner              *core.Scope
+	ctx                context.Context
+	cancel             context.CancelFunc
+	dataDir            string
+	credentials        credentialVault
+	githubClient       githubAccountClient
+	customGitHubClient bool
+	githubState        *core.Signal[*settingsview.GitHubAccountState]
+	githubToken        []byte
+	githubCancel       context.CancelFunc
+	githubGeneration   uint64
+	state              *core.Signal[settingsview.SyncTargetState]
+	customDataState    *core.Signal[*settingsview.CustomDataState]
+	workers            sync.WaitGroup
+	profile            *syncprofile.Profile
+	customDataStore    *syncdata.Store
+	customDataRepo     *syncdata.Repository
+	recoveryJob        *syncPreviewJob
+	recoveryRevision   string
+	recoveryDiscard    syncflow.RecoveryDiscard
+	installer          *installflow.Installer
+	previewJob         *syncPreviewJob
+	httpClient         *http.Client
+	applyPreferences   settingsview.PreferenceApplier
+	busy               bool
+	closed             bool
 }
 
 func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTargetHost {
@@ -96,13 +97,17 @@ func newSyncTargetHost(owner *core.Scope, credentials credentialVault) *syncTarg
 }
 
 func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
+	var setClientID func(string) error
+	if host.githubClient == nil || host.customGitHubClient {
+		setClientID = host.setGitHubClientID
+	}
 	return settingsview.SyncTargetOptions{
 		State: host.state.Get, Configure: host.configure, RemoveCredential: host.removeCredential,
 		SwitchTarget: host.switchTarget, SwitchGitHub: host.switchGitHub,
 		SetEnabled:      host.setSyncEnabled,
 		ConfigureGitHub: host.configureGitHub,
 		GitHub: settingsview.GitHubAccountOptions{
-			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub,
+			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub, SetClientID: setClientID,
 			OpenURL:          func(value string) { host.owner.OpenURL(value, nil) },
 			CreateRepository: host.createGitHubRepository,
 		},
@@ -326,6 +331,25 @@ func (host *syncTargetHost) githubAccountState() settingsview.GitHubAccountState
 	return state
 }
 
+// 仅在未预配置 OAuth 时允许临时启用设备登录，不持久化输入或替换正在使用的客户端。
+func (host *syncTargetHost) setGitHubClientID(value string) error {
+	if host.closed || host.githubCancel != nil || host.busy || (host.githubClient != nil && !host.customGitHubClient) {
+		return settingsview.ErrPreferenceBusy
+	}
+	if value == "" {
+		host.githubClient = nil
+	} else {
+		client, err := githubaccount.New(githubaccount.Config{ClientID: value})
+		if err != nil {
+			return err
+		}
+		host.githubClient = client
+	}
+	host.customGitHubClient = value != ""
+	host.cancelGitHub()
+	return nil
+}
+
 func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
 	if done == nil || host == nil || host.closed || host.githubClient == nil {
 		if done != nil {
@@ -353,10 +377,11 @@ func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
 	stop := context.AfterFunc(host.ctx, cancel)
 	state := settingsview.GitHubAccountState{Available: true, Busy: true}
 	host.githubState.Set(&state)
+	client := host.githubClient
 	host.workers.Go(func() {
 		defer stop()
 		defer cancel()
-		token, err := host.githubClient.Authorize(operation, func(value githubaccount.DevicePrompt) {
+		token, err := client.Authorize(operation, func(value githubaccount.DevicePrompt) {
 			host.owner.Post(func() {
 				if host.closed || host.githubGeneration != generation {
 					return
@@ -371,10 +396,10 @@ func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
 		var user githubaccount.User
 		var repositories []githubaccount.Repository
 		if err == nil {
-			user, err = host.githubClient.CurrentUser(operation, token.Value)
+			user, err = client.CurrentUser(operation, token.Value)
 		}
 		if err == nil {
-			repositories, err = host.githubClient.ListPrivateRepositories(operation, token.Value)
+			repositories, err = client.ListPrivateRepositories(operation, token.Value)
 		}
 		if err == nil {
 			if host.owner.Disposed() || operation.Err() != nil {
@@ -461,11 +486,12 @@ func (host *syncTargetHost) createGitHubRepository(
 	state := *host.githubState.GetUntracked()
 	state.Busy, state.Problem = true, ""
 	host.githubState.Set(&state)
+	client := host.githubClient
 	host.workers.Go(func() {
 		defer clear(secret)
 		defer cancel()
 		defer stop()
-		repository, err := host.githubClient.CreatePrivateRepository(operation, secret, githubaccount.RepositoryInput{
+		repository, err := client.CreatePrivateRepository(operation, secret, githubaccount.RepositoryInput{
 			Name: name, Description: description,
 		})
 		host.owner.Post(func() {
@@ -506,6 +532,8 @@ func githubRepositories(repositories []githubaccount.Repository) []settingsview.
 
 func githubAccountProblem(err error) string {
 	switch {
+	case errors.Is(err, githubaccount.ErrCreationUncertain):
+		return "无法确认仓库创建结果，请先检查 GitHub 仓库列表，避免重复创建"
 	case errors.Is(err, context.Canceled):
 		return "GitHub 登录已取消"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -515,19 +543,25 @@ func githubAccountProblem(err error) string {
 	case errors.Is(err, githubaccount.ErrAccessDenied):
 		return "已取消 GitHub 授权"
 	case errors.Is(err, githubaccount.ErrDeviceFlowDisabled):
-		return "GitHub Device Flow 尚未启用"
+		return "请在 GitHub OAuth App 设置中启用 Device Flow 后重试"
+	case errors.Is(err, githubaccount.ErrUnavailable):
+		return "无法连接 GitHub，请检查网络和代理设置后重试"
+	case errors.Is(err, githubaccount.ErrInvalidResponse):
+		return "GitHub 返回了无法识别的响应，请检查网络和 OAuth 应用配置"
+	case errors.Is(err, githubaccount.ErrTooManyRepositories):
+		return "私有仓库数量超过读取上限"
+	case errors.Is(err, githubaccount.ErrInvalidRequest):
+		return "GitHub 请求参数无效，请检查登录配置和仓库信息"
 	case errors.Is(err, githubaccount.ErrUnauthorized), errors.Is(err, githubaccount.ErrMissingScope):
 		return "GitHub 授权无效或权限不足，请重新登录"
 	case errors.Is(err, githubaccount.ErrRateLimited):
 		return "GitHub 请求过于频繁，请稍后重试"
 	case errors.Is(err, githubaccount.ErrInvalidRepository), errors.Is(err, githubaccount.ErrConflict):
 		return "仓库名称无效或已存在，请检查后重试"
-	case errors.Is(err, githubaccount.ErrCreationUncertain):
-		return "无法确认仓库创建结果；请先检查 GitHub 仓库列表，避免重复创建"
 	case errors.Is(err, githubaccount.ErrForbidden):
 		return "GitHub 拒绝此操作，请检查授权范围或组织策略"
 	default:
-		return "GitHub 请求未完成；访问凭据和远端数据未显示"
+		return "GitHub 请求失败，请稍后重试"
 	}
 }
 

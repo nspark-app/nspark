@@ -493,6 +493,27 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 	}
 }
 
+func TestGitHubAccountProblemClassifiesRequestFailures(t *testing.T) {
+	for _, testCase := range []struct {
+		name string
+		err  error
+		want string
+	}{
+		{name: "network unavailable", err: githubaccount.ErrUnavailable, want: "检查网络和代理"},
+		{name: "invalid response", err: githubaccount.ErrInvalidResponse, want: "无法识别的响应"},
+		{name: "missing scope", err: githubaccount.ErrMissingScope, want: "权限不足"},
+		{name: "device flow disabled", err: githubaccount.ErrDeviceFlowDisabled, want: "启用 Device Flow"},
+		{name: "unknown", err: errors.New("private detail"), want: "GitHub 请求失败，请稍后重试"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			problem := githubAccountProblem(testCase.err)
+			if !strings.Contains(problem, testCase.want) || strings.Contains(problem, "访问凭据和远端数据未显示") || strings.Contains(problem, "private detail") {
+				t.Fatalf("githubAccountProblem() = %q, want safe message containing %q", problem, testCase.want)
+			}
+		})
+	}
+}
+
 func TestConfigureGitHubRejectsNilContext(test *testing.T) {
 	vault := &syncTestVault{}
 	app, host := startSyncTargetHost(test, vault, nil)

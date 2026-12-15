@@ -263,7 +263,10 @@ func (a *Application) start(ctx context.Context, cx *core.Scope) func([]string) 
 	if a.syncTargets {
 		syncHost = newSyncTargetHost(cx, a.syncCredentials)
 		syncHost.installer = installer
-		syncHost.githubClient = a.githubClient
+		// 空指针存入接口后不再等于 nil，会误启用设备登录并遮住手动配置。
+		if a.githubClient != nil {
+			syncHost.githubClient = a.githubClient
+		}
 		host.index = syncHost.indexWithAliases(staticIndex.Get)
 	}
 	host.installer = installer

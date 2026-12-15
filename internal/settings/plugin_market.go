@@ -16,7 +16,7 @@ import (
 	"github.com/nspark-dev/nspark/internal/plugin/market"
 )
 
-const marketGridLimit = 12
+const marketHomeLimit = 6
 
 // 分类图标使用已有 Lucide 素材，名称沿用参考截图；不改变清单的自定义分类。
 type marketCategoryStyle struct {
@@ -69,7 +69,6 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	snapshot MarketState, page *marketPageState,
 ) core.Node {
 	parts := []core.Node{pluginMarketHeader(settings, colors, snapshot)}
-	parts = append(parts, pluginMarketBanner(snapshot, page, colors))
 	if snapshot.Refreshing() {
 		message := "正在加载插件市场…"
 		if snapshot.ThirdPartyLoading && !snapshot.Loading {
@@ -88,9 +87,6 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	}
 	if snapshot.DownloadError != "" {
 		parts = append(parts, pluginMarketStatusView(colors, snapshot.DownloadError, true))
-	}
-	if snapshot.ThirdPartyCached && snapshot.ThirdPartyFetchedAt != "" {
-		parts = append(parts, pluginMarketStatusView(colors, "第三方发现缓存于 "+marketFetchedLabel(snapshot.ThirdPartyFetchedAt)+"（可能不是最新）", false))
 	}
 	if len(snapshot.Entries) == 0 {
 		if !snapshot.Refreshing() && snapshot.Error == "" && snapshot.ThirdPartyError == "" {
@@ -116,6 +112,8 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 			title = "分类：" + category
 		case page.list.Get() == "recent":
 			title = "最近更新"
+		case page.list.Get() == "all":
+			title = "全部插件"
 		}
 		parts = append(parts, pluginMarketSectionHeader(colors, fmt.Sprintf("%s（%d）", title, len(entries)),
 			base.Button{TestID: "plugin-market-category-clear", Label: "返回全部分类",
@@ -137,38 +135,34 @@ func pluginMarketBody(settings Options, state installflow.State, colors settings
 	latest := pluginMarketSorted(entries)
 	parts = append(parts,
 		pluginMarketCategorySection(settings, colors, entries, page),
-		pluginMarketSectionHeader(colors, "浏览插件", nil),
-		pluginMarketBrowseSection(settings, colors, entries, page),
-		pluginMarketSectionHeader(colors, "探索发现", pluginMarketShuffleButton(colors, page, len(entries))),
-		pluginMarketGrid(settings, state, colors, snapshot, page, "explore", pluginMarketRotated(latest, page.seed.Get()), marketGridLimit),
-		pluginMarketSectionHeader(colors, "最新发布", nil),
-		pluginMarketGrid(settings, state, colors, snapshot, page, "latest", latest, marketGridLimit),
+		pluginMarketSectionHeader(colors, fmt.Sprintf("最近更新（%d）", len(entries)), pluginMarketAllButton(colors, page)),
+		pluginMarketGrid(settings, state, colors, snapshot, page, "latest", latest, marketHomeLimit),
 	)
 	return pluginMarketRoot(parts...)
 }
 
 func pluginMarketRoot(children ...core.Node) core.Node {
 	return core.View{TestID: "plugin-market", Style: core.Style{
-		Direction: core.Column, Gap: 16, Padding: core.Edges{Top: 20, Right: 24, Bottom: 24, Left: 24},
+		Direction: core.Column, Gap: 12, Padding: core.Edges{Top: 16, Right: 20, Bottom: 24, Left: 20},
 	}, Children: children}
 }
 
-// 目录时间与刷新集中在一行，不在正文重复增加标题栏、返回条或另一份搜索框。
+// 目录状态与刷新集中在一行，优先把首屏空间留给分类和真实插件。
 func pluginMarketHeader(settings Options, colors settingsTheme, snapshot MarketState) core.Node {
 	timestamp := ""
 	if snapshot.ThirdPartyFetchedAt != "" {
-		timestamp = "第三方发现于 " + marketFetchedLabel(snapshot.ThirdPartyFetchedAt)
+		timestamp = "社区发现于 " + marketFetchedLabel(snapshot.ThirdPartyFetchedAt)
 		if snapshot.ThirdPartyCached {
-			timestamp += "（可能不是最新）"
+			timestamp += "（缓存可能过期）"
 		}
 	}
 	if snapshot.FetchedAt != "" {
 		if timestamp != "" {
-			timestamp += " · "
+			timestamp += "  ·  "
 		}
-		timestamp += "目录更新于 " + marketFetchedLabel(snapshot.FetchedAt)
+		timestamp += "官方目录 " + marketFetchedLabel(snapshot.FetchedAt)
 		if snapshot.Cached {
-			timestamp += "（来自缓存，可能不是最新）"
+			timestamp += "（缓存可能过期）"
 		}
 	}
 	return core.View{TestID: "plugin-market-status", Style: core.Style{
@@ -205,12 +199,13 @@ func pluginMarketSectionHeader(colors settingsTheme, title string, extra core.No
 	}}
 }
 
-func pluginMarketShuffleButton(colors settingsTheme, page *marketPageState, count int) core.Node {
-	return base.Button{TestID: "plugin-market-shuffle", Label: "换一批",
+func pluginMarketAllButton(colors settingsTheme, page *marketPageState) core.Node {
+	return base.Button{TestID: "plugin-market-all-open", Label: "查看全部插件",
 		Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
-		Disabled: func() bool { return count <= 1 },
-		OnPress:  func(core.PressEvent) { page.seed.Set(page.seed.GetUntracked() + 1) },
-		Children: []core.Node{core.Icon{SVG: lucide.RefreshCw(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)}}, core.Text{Content: "换一批"}},
+		OnPress: func(core.PressEvent) { page.list.Set("all") },
+		Children: []core.Node{core.Text{Content: "全部插件"}, core.Icon{
+			SVG: lucide.ChevronRight(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13)},
+		}},
 	}
 }
 
@@ -285,28 +280,7 @@ func pluginMarketCategoryCard(colors settingsTheme, style marketCategoryStyle, c
 	}
 }
 
-// 没有下载排名数据时只提供真实浏览入口，不把总数或日期称作“排行榜”。
-func pluginMarketBrowseSection(settings Options, colors settingsTheme, entries []market.Entry, page *marketPageState) core.Node {
-	card := func(id, title, description string, icon *core.SVG, color core.Color) core.Node {
-		return base.Button{TestID: "plugin-market-browse-" + id, Label: title,
-			Style: core.Style{Height: core.Pt(64), Direction: core.Row, AlignItems: core.AlignCenter, Gap: 12,
-				Padding: core.Symmetric(10, 16), BorderWidth: 1, BorderColor: colors.border, CornerRadius: 8,
-				FocusVisible: &core.Style{OutlineWidth: 2, OutlineColor: colors.text}},
-			StyleFunc: colors.controlStyle,
-			OnPress:   func(core.PressEvent) { page.list.Set(id) },
-			Children: []core.Node{pluginMarketIconTile(marketCategoryStyle{icon: icon, color: color}, 36, 20),
-				core.View{Style: core.Style{Direction: core.Column, Gap: 3, FlexGrow: 1}, Children: []core.Node{
-					core.Text{Content: title, Style: core.Style{Color: colors.text, FontSize: 13, FontWeight: core.FontWeightSemibold}},
-					core.Text{Content: description, MaxLines: 1, Style: core.Style{Color: colors.subtle, FontSize: 11}},
-				}}, core.Icon{SVG: lucide.ChevronRight(), Style: core.Style{Width: core.Pt(13), Height: core.Pt(13), Color: colors.subtle}}},
-		}
-	}
-	return core.View{StyleFunc: func() core.Style { return pluginMarketGridStyle(settings) }, Children: []core.Node{
-		card("all", "全部插件", fmt.Sprintf("浏览 %d 个目录插件", len(entries)), lucide.LayoutGrid(), core.RGB(0xF59A1C)),
-		card("recent", "最近更新", "按发布时间查看最新版本", lucide.Clock(), core.RGB(0x19B59E)),
-	}}
-}
-
+// 首页只展示有限的近期更新，完整目录视图不截断。
 func pluginMarketGrid(settings Options, state installflow.State, colors settingsTheme,
 	snapshot MarketState, page *marketPageState, section string, entries []market.Entry, limit int,
 ) core.Node {
@@ -476,15 +450,6 @@ func pluginMarketSorted(entries []market.Entry) []market.Entry {
 		return strings.Compare(left.Name, right.Name)
 	})
 	return sorted
-}
-
-func pluginMarketRotated(entries []market.Entry, seed uint64) []market.Entry {
-	if len(entries) == 0 {
-		return nil
-	}
-	offset := int((seed % uint64(len(entries))) * uint64(min(marketGridLimit, max(1, len(entries)-1))) % uint64(len(entries)))
-	rotated := slices.Clone(entries[offset:])
-	return append(rotated, entries[:offset]...)
 }
 
 func pluginMarketEntries(settings Options) []market.Entry {

@@ -86,43 +86,29 @@ func marketTestEntry() market.Entry {
 }
 
 // TestPluginMarketListAndInstall 验证市场页展示来源、缓存时间、能力摘要并提交所选条目。
-func TestPluginMarketBannerShowsEntryAndCanRotate(t *testing.T) {
+func TestPluginMarketHomePrioritizesCategoriesAndRecentUpdates(t *testing.T) {
 	h := startMarketTest(t)
 	h.openMarket(t)
 	first := marketTestEntry()
 	second := marketTestEntry()
 	second.ID = "dev.example.second"
 	second.Name = "第二款插件"
+	second.UpdatedAt = "2026-12-10T12:00:00Z"
 	h.publish(t, MarketState{Entries: []market.Entry{first, second}})
-	initial := h.surface.Find("id:plugin-market-banner").Props.Label
-	h.surface.Press("id:plugin-market-banner-next")
-	rotated := h.surface.Find("id:plugin-market-banner").Props.Label
-	if initial == rotated || !strings.Contains(rotated, "第二款插件") {
-		t.Fatalf("banner rotation: before=%q after=%q", initial, rotated)
+	texts := strings.Join(h.surface.Texts(), "\n")
+	categoryIndex, recentIndex := strings.Index(texts, "插件分类"), strings.Index(texts, "最近更新（2）")
+	if categoryIndex < 0 || recentIndex < 0 || categoryIndex >= recentIndex {
+		t.Fatalf("市场首页应先显示分类，再显示最近更新：%q", texts)
 	}
-	h.surface.Press("id:plugin-market-banner")
-	h.surface.WaitFor("id:plugin-market-detail", time.Second)
-}
-
-func TestPluginMarketBannerRotatesAutomatically(t *testing.T) {
-	h := startMarketTest(t)
-	h.openMarket(t)
-	first := marketTestEntry()
-	second := marketTestEntry()
-	second.ID = "dev.example.automatic-banner"
-	second.Name = "自动轮播插件"
-	h.publish(t, MarketState{Entries: []market.Entry{first, second}})
-	if !strings.Contains(h.surface.Find("id:plugin-market-banner").Props.Label, first.Name) {
-		t.Fatalf("initial banner = %+v", h.surface.Find("id:plugin-market-banner").Props)
+	if strings.Contains(texts, "插件推荐") || !h.surface.Exists("id:plugin-market-entry-latest-"+second.ID) ||
+		strings.Index(texts, second.Name) >= strings.Index(texts, first.Name) {
+		t.Fatalf("首页不应伪造推荐，且应优先展示最近更新：%q", texts)
 	}
-	h.app.Advance(6 * time.Second)
-	h.surface.WaitUntil(time.Second, func() bool {
-		return strings.Contains(h.surface.Find("id:plugin-market-banner").Props.Label, second.Name)
-	})
-	h.surface.Press("id:app-settings-nav-plugins")
-	h.surface.WaitFor("id:plugin-list", time.Second)
-	h.app.Advance(12 * time.Second)
-	h.surface.Find("id:plugin-list")
+	h.surface.Press("id:plugin-market-all-open")
+	h.surface.WaitFor("id:plugin-market-entry-category-"+first.ID, time.Second)
+	if !h.surface.Exists("id:plugin-market-entry-category-" + second.ID) {
+		t.Fatal("查看全部后应显示未截断的目录列表")
+	}
 }
 
 func TestPluginMarketShowsThirdPartyCacheFreshness(t *testing.T) {
@@ -131,7 +117,7 @@ func TestPluginMarketShowsThirdPartyCacheFreshness(t *testing.T) {
 	entry := marketTestEntry()
 	entry.Source = market.SourceThirdParty
 	h.publish(t, MarketState{Entries: []market.Entry{entry}, ThirdPartyFetchedAt: "2026-12-09T12:00:00Z", ThirdPartyCached: true})
-	if timestamp := h.surface.Find("id:plugin-market-timestamp").Text; !strings.Contains(timestamp, "第三方发现于") || !strings.Contains(timestamp, "可能不是最新") {
+	if timestamp := h.surface.Find("id:plugin-market-timestamp").Text; !strings.Contains(timestamp, "社区发现于") || !strings.Contains(timestamp, "缓存可能过期") {
 		t.Fatalf("third-party timestamp = %q", timestamp)
 	}
 }
@@ -214,7 +200,7 @@ func TestPluginMarketUnknownSourceIsUnverified(test *testing.T) {
 		}
 	}
 	check()
-	harness.surface.Press("id:plugin-market-banner")
+	harness.surface.Press("id:plugin-market-entry-latest-" + entry.ID)
 	harness.surface.WaitFor("id:plugin-market-detail", time.Second)
 	check()
 }
@@ -237,7 +223,7 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 		t.Fatal("市场页缺少目录条目")
 	}
 	visible := strings.Join(h.surface.Texts(), "\n")
-	for _, want := range []string{"官方", "v0.1.3", "来自缓存"} {
+	for _, want := range []string{"官方", "v0.1.3", "缓存可能过期"} {
 		if !strings.Contains(visible, want) {
 			t.Fatalf("市场页缺少 %q；可见文本：%q", want, visible)
 		}
@@ -293,7 +279,7 @@ func TestPluginMarketInstalledAndErrors(t *testing.T) {
 	if !h.surface.Exists("text:/无法连接插件目录，已显示上次缓存/") {
 		t.Fatal("市场页缺少离线缓存提示")
 	}
-	if !h.surface.Exists("text:/来自缓存，可能不是最新/") {
+	if !h.surface.Exists("text:/缓存可能过期/") {
 		t.Fatal("市场页缺少缓存时间说明")
 	}
 }

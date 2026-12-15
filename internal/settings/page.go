@@ -15,8 +15,6 @@ type PageState struct {
 type marketPageState struct {
 	category  *core.Signal[string]
 	list      *core.Signal[string]
-	seed      *core.Signal[uint64]
-	banner    *core.Signal[uint64]
 	detailID  *core.Signal[string]
 	detailTab *core.Signal[string]
 }
@@ -32,12 +30,6 @@ func (p *marketPageState) reset() {
 func (p *marketPageState) openDetail(id string) {
 	p.detailTab.Set("details")
 	p.detailID.Set(id)
-}
-
-func (p *marketPageState) advanceBanner(count int) {
-	if count > 1 {
-		p.banner.Set((p.banner.GetUntracked() + 1) % uint64(count))
-	}
 }
 
 func (p *marketPageState) closeDetail() {
@@ -66,8 +58,6 @@ func NewPageState(cx *core.Scope) *PageState {
 		market: marketPageState{
 			category:  core.NewSignal(cx, ""),
 			list:      core.NewSignal(cx, ""),
-			seed:      core.NewSignal(cx, uint64(0)),
-			banner:    core.NewSignal(cx, uint64(0)),
 			detailID:  core.NewSignal(cx, ""),
 			detailTab: core.NewSignal(cx, "details"),
 		},

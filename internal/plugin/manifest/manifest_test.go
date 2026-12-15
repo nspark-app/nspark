@@ -600,7 +600,7 @@ func TestCheckCompatibility(t *testing.T) {
 		t.Parallel()
 
 		m := base.Clone()
-		m.Capabilities = []string{"clipboard.read", "network"}
+		m.Capabilities = []string{"clipboard.read", "clipboard.write", "network"}
 		other := host
 		other.Capabilities = []string{"network", "clipboard.read", "clipboard.write"}
 		if err := CheckCompatibility(m, other); err != nil {

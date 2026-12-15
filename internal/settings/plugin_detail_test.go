@@ -157,7 +157,7 @@ func testPluginDetailRequestsExactState(t *testing.T, enabled bool) {
 	target.Enabled = !enabled
 	h.publish(installflow.State{Phase: installflow.Idle, Records: []catalog.Record{target}})
 	if h.surface.Find("id:plugin-detail-status").Text != pluginEnabledLabel(target.Enabled) ||
-		h.surface.Find("id:plugin-detail-capabilities").Text != "clipboard.read" ||
+		h.surface.Find("id:plugin-detail-capabilities").Text != "读取剪贴板" ||
 		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "声明能力") ||
 		!strings.Contains(strings.Join(h.surface.Texts(), "\n"), "下次启动实例时生效") {
 		t.Fatal("confirmed result did not update detail, or request aliased the source record")

@@ -155,7 +155,7 @@ func TestAboutDiagnosticsExport(t *testing.T) {
 	if got := surface.Find("id:app-settings-about-last-plugin-error").Text; !strings.Contains(got, "NSP-PLUGIN-003") {
 		t.Fatalf("关于页最近插件错误 = %q", got)
 	}
-	for _, want := range []string{"v9.9.9", "NSGo: 0.5.0", record.Manifest.ID, "能力: clipboard.read", "最近插件错误: 插件运行出错", "NSP-PLUGIN-003"} {
+	for _, want := range []string{"v9.9.9", "NSGo: 0.5.0", record.Manifest.ID, "能力: 读取剪贴板", "最近插件错误: 插件运行出错", "NSP-PLUGIN-003"} {
 		if !strings.Contains(text, want) {
 			t.Fatalf("诊断内容缺少 %q：%q", want, text)
 		}

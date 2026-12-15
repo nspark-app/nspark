@@ -658,6 +658,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 	// 即使清单声明了这些能力也不放行。
 	var services pkg.Capabilities
 	if dynamic == nil {
+		services.Clipboard = capability.CanUseClipboard(granted)
 		if slices.Contains(granted, capability.Network) {
 			services.Network = &pkg.Network{Hosts: []string{"*"}}
 		}
@@ -716,6 +717,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		capabilities, grant := *sandbox.Capabilities, *sandbox.Capabilities
 		capabilities.Network, capabilities.OpenURL = services.Network, services.OpenURL
 		grant.Network, grant.OpenURL = services.Network, services.OpenURL
+		capabilities.Clipboard, grant.Clipboard = services.Clipboard, services.Clipboard
 		capabilities.FS, grant.FS = services.FS, services.FS
 		if storage != nil {
 			methods := storage.methods()

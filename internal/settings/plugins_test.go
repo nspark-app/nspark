@@ -105,9 +105,9 @@ func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
 	}{
 		{name: "未声明", want: "未声明能力"},
 		{name: "空字符串忽略", capabilities: []string{"", "  "}, want: "未声明能力"},
-		{name: "单个能力", capabilities: []string{"clipboard.read"}, want: "clipboard.read"},
+		{name: "单个能力", capabilities: []string{"clipboard.read"}, want: "读取剪贴板"},
 		{name: "后台运行", capabilities: []string{capability.BackgroundRunning}, want: "隐藏期间后台运行"},
-		{name: "多个能力", capabilities: []string{"clipboard.read", "file.write"}, want: "clipboard.read、file.write"},
+		{name: "多个能力", capabilities: []string{"clipboard.read", "file.write"}, want: "读取剪贴板、file.write"},
 		{name: "已知能力使用中文名称", capabilities: []string{
 			capability.Storage, capability.Network, capability.OpenURL,
 			capability.FilesystemRead, capability.FilesystemWrite,
@@ -120,6 +120,20 @@ func TestPluginPreviewCapabilitiesLabel(t *testing.T) {
 				t.Fatalf("pluginPreviewCapabilitiesLabel() = %q，期望 %q", got, tc.want)
 			}
 		})
+	}
+}
+
+func TestPluginCapabilityNoticeForClipboard(t *testing.T) {
+	for _, name := range []string{"clipboard.read", "clipboard.write"} {
+		t.Run(name, func(t *testing.T) {
+			notice := pluginCapabilityNotice([]string{name})
+			if !strings.Contains(notice, "同时声明并授权读取和写入") {
+				t.Fatalf("pluginCapabilityNotice(%q) = %q", name, notice)
+			}
+		})
+	}
+	if got := pluginCapabilityNotice(nil); got != "" {
+		t.Fatalf("pluginCapabilityNotice(nil) = %q, want empty", got)
 	}
 }
 
@@ -210,7 +224,7 @@ func TestPluginPreviewInfoShowsAddedCapabilities(t *testing.T) {
 	if got := app.Find("id:plugin-preview-current-version").Text; got != "1.0.0" {
 		t.Fatalf("当前版本 = %q", got)
 	}
-	if got := app.Find("id:plugin-preview-current-capabilities").Text; got != "clipboard.read" {
+	if got := app.Find("id:plugin-preview-current-capabilities").Text; got != "读取剪贴板" {
 		t.Fatalf("当前能力 = %q", got)
 	}
 	if got := app.Find("id:plugin-preview-added-capabilities").Text; got != "访问网络" {
@@ -486,7 +500,7 @@ func TestPluginSettingsPreviewRiskDialog(t *testing.T) {
 	surface.WaitFor("id:plugin-risk-dialog", time.Second)
 	summary := surface.Find("id:plugin-risk-summary")
 	if summary.Bounds().Size.Height == 0 || !strings.Contains(summary.Text, "本地文件 · example.nspp") ||
-		!strings.Contains(summary.Text, "默认启用") || !strings.Contains(summary.Text, "声明能力：clipboard.read") {
+		!strings.Contains(summary.Text, "默认启用") || !strings.Contains(summary.Text, "声明能力：读取剪贴板") {
 		t.Fatalf("新装确认缺少来源、能力或启用说明：%s", summary.Text)
 	}
 	if confirmed != 0 {

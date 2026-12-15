@@ -306,11 +306,11 @@ func TestPluginSettingsListCompactAndAccessible(t *testing.T) {
 			t.Fatalf("%s 不是单行", prefix)
 		}
 	}
-	if summary := h.surface.Find("id:plugin-record-description-" + record.Manifest.ID).Text; !strings.Contains(summary, "能力：clipboard.read") {
+	if summary := h.surface.Find("id:plugin-record-description-" + record.Manifest.ID).Text; !strings.Contains(summary, "能力：读取剪贴板") {
 		t.Fatalf("列表摘要未展示声明能力：%q", summary)
 	}
 	hint := h.surface.Find("id:plugin-record-" + record.Manifest.ID).Props.Hint
-	if !strings.Contains(hint, record.Manifest.ID) || !strings.Contains(hint, "声明能力：clipboard.read") {
+	if !strings.Contains(hint, record.Manifest.ID) || !strings.Contains(hint, "声明能力：读取剪贴板") {
 		t.Fatalf("详情动作 Hint 缺少 ID 或声明能力：%q", hint)
 	}
 	visible := strings.Join(h.surface.Texts(), "\n")

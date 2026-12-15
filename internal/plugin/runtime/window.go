@@ -452,6 +452,7 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	s.mu.Unlock()
 
 	var services pkg.Capabilities
+	services.Clipboard = capability.CanUseClipboard(granted)
 	if slices.Contains(granted, capability.Network) {
 		services.Network = &pkg.Network{Hosts: []string{"*"}}
 	}
@@ -484,8 +485,8 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 	if entry != nil && entry.addHost(host) == nil {
 		methods = append(methods, entry.methods()...)
 	}
-	capabilities := &pkg.Capabilities{Host: methods, Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
-	grant := &pkg.Capabilities{Host: slices.Clone(methods), Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
+	capabilities := &pkg.Capabilities{Host: methods, Clipboard: services.Clipboard, Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
+	grant := &pkg.Capabilities{Host: slices.Clone(methods), Clipboard: services.Clipboard, Network: services.Network, OpenURL: services.OpenURL, FS: services.FS}
 	return tsx.Sandbox{
 		Capabilities: capabilities, Grant: grant, Host: host,
 		Modules: []string{"nspark/native"},

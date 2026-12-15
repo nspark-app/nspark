@@ -245,7 +245,7 @@ func TestPluginMarketListAndInstall(t *testing.T) {
 	if !h.surface.Enabled("id:plugin-market-install-latest-" + entry.ID) {
 		t.Fatal("空闲状态下的安装按钮不可用")
 	}
-	if hint := h.surface.Find("id:plugin-market-install-latest-" + entry.ID).Props.Hint; hint != "能力：clipboard.read" {
+	if hint := h.surface.Find("id:plugin-market-install-latest-" + entry.ID).Props.Hint; hint != "能力：读取剪贴板" {
 		t.Fatalf("安装动作缺少能力说明：%q", hint)
 	}
 	h.surface.Press("id:plugin-market-install-latest-" + entry.ID)

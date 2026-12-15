@@ -1484,6 +1484,9 @@ func pluginPublisherLabel(source catalog.Source) string {
 // pluginCapabilityNotice 按清单披露能力范围，不推断插件实际使用了什么权限。
 func pluginCapabilityNotice(declared []string) string {
 	var notes []string
+	if slices.Contains(declared, capability.ClipboardRead) || slices.Contains(declared, capability.ClipboardWrite) {
+		notes = append(notes, "NSGo 0.5.0 将剪贴板读写作为一项运行时权限；插件需同时声明并授权读取和写入，才可使用剪贴板 API。")
+	}
 	if slices.Contains(declared, capability.Network) {
 		notes = append(notes, "插件声明会访问网络。宿主不代理网络请求，关闭授权也无法保证阻止插件联网。")
 	}
@@ -1514,6 +1517,10 @@ func pluginCapabilityLabel(name string) string {
 		return "访问网络"
 	case capability.OpenURL:
 		return "打开系统链接"
+	case capability.ClipboardRead:
+		return "读取剪贴板"
+	case capability.ClipboardWrite:
+		return "写入剪贴板"
 	case capability.FilesystemRead:
 		return "读取文件"
 	case capability.FilesystemWrite:

@@ -18,6 +18,7 @@ import (
 	"github.com/nsgo-dev/nsgo/core"
 	"github.com/nsgo-dev/nsgo/tsx"
 
+	"github.com/nspark-dev/nspark/internal/plugin/capability"
 	"github.com/nspark-dev/nspark/internal/plugin/catalog"
 	"github.com/nspark-dev/nspark/internal/plugin/install"
 	"github.com/nspark-dev/nspark/internal/plugin/manifest"
@@ -240,8 +241,8 @@ func TestNewRejectsIneligibleInstallations(t *testing.T) {
 		{name: "missing", id: "dev.fixture.missing", tx: sessionTestTransaction, want: install.ErrPluginNotInstalled},
 		{name: "disabled", change: func(r *catalog.Record) { r.Enabled = false }, want: install.ErrPluginDisabled},
 		{name: "old transaction", tx: "DDDDDDDDDDDDDDDDDDDDDDDDDD", want: install.ErrTransactionConflict},
-		{name: "declared capability", change: func(r *catalog.Record) {
-			r.Manifest.Capabilities = []string{"clipboard.read"}
+		{name: "unsupported capability", change: func(r *catalog.Record) {
+			r.Manifest.Capabilities = []string{"screen.capture"}
 		}, want: manifest.ErrUnsupportedCapability},
 		{name: "host API", change: func(r *catalog.Record) {
 			r.Manifest.HostAPIVersion = 2
@@ -283,6 +284,31 @@ func TestNewRejectsDataMigrationEntry(t *testing.T) {
 	options.RunWithoutUI = true
 	if _, err := New(t.Context(), store, record.Manifest.ID, record.TransactionID, options); !errors.Is(err, ErrInvalidEntryMode) {
 		t.Fatalf("New(migration entry) error = %v, want ErrInvalidEntryMode", err)
+	}
+}
+
+func TestSessionClipboardCapabilityRequiresReadAndWrite(t *testing.T) {
+	t.Parallel()
+	for _, testCase := range []struct {
+		name     string
+		granted  []string
+		wantOpen bool
+	}{
+		{name: "neither"},
+		{name: "read only", granted: []string{capability.ClipboardRead}},
+		{name: "write only", granted: []string{capability.ClipboardWrite}},
+		{name: "both", granted: []string{capability.ClipboardRead, capability.ClipboardWrite}, wantOpen: true},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			t.Parallel()
+			session := &Session{capabilities: testCase.granted}
+			if got := session.sandbox().Capabilities.Clipboard; got != testCase.wantOpen {
+				t.Fatalf("session sandbox Clipboard = %t, want %t", got, testCase.wantOpen)
+			}
+			if got := session.subwindowSandbox(core.NewHost()).Capabilities.Clipboard; got != testCase.wantOpen {
+				t.Fatalf("subwindow sandbox Clipboard = %t, want %t", got, testCase.wantOpen)
+			}
+		})
 	}
 }
 

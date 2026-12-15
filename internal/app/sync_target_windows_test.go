@@ -493,6 +493,50 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 	}
 }
 
+func TestGitHubLoginOpensVerificationPageAndSurvivesSettingsBlur(test *testing.T) {
+	vault := &syncTestVault{}
+	app, host := startSyncTargetHost(test, vault, nil)
+	waitSyncTargetIdle(app, host)
+	openedURLs := make(chan string, 1)
+	app.OpenURL = func(value string) bool {
+		openedURLs <- value
+		return true
+	}
+	authorizeRelease := make(chan struct{})
+	client := &syncTestGitHubClient{
+		token: []byte("github-test-token"), deviceCode: make(chan struct{}, 1), authorizeRelease: authorizeRelease,
+	}
+	pageContext, cancelPage := context.WithCancel(test.Context())
+	loginDone := make(chan error, 1)
+	app.Post(func() {
+		host.githubClient = client
+		host.loginGitHub(pageContext, func(err error) { loginDone <- err })
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		return syncGitHubState(app, host).Prompt != nil
+	})
+	cancelPage()
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case value := <-openedURLs:
+			if value != "https://github.com/login/device" {
+				test.Errorf("automatically opened URL = %q", value)
+			}
+			return true
+		default:
+			return false
+		}
+	})
+	close(authorizeRelease)
+	app.WaitUntil(5*time.Second, func() bool { return len(loginDone) != 0 })
+	if err := <-loginDone; err != nil {
+		test.Fatalf("settings page blur canceled GitHub authorization: %v", err)
+	}
+	if state := syncGitHubState(app, host); !state.Authenticated || state.Login != "alice" {
+		test.Fatalf("GitHub account state after settings blur = %+v", state)
+	}
+}
+
 func TestGitHubAccountProblemClassifiesRequestFailures(t *testing.T) {
 	for _, testCase := range []struct {
 		name string

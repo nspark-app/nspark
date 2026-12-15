@@ -988,7 +988,7 @@ func githubDevicePanel(
 			current := account()
 			if !current.Authenticated {
 				children := []core.Node{
-					core.Text{Content: "登录 GitHub 后可选择或创建私有仓库；访问令牌只保存在此 Windows 用户的凭据存储中。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
+					core.Text{Content: "点击登录后会自动打开 GitHub 验证页；如未打开，可手动打开并输入验证码。访问令牌只保存在此 Windows 用户的凭据存储中。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
 					base.Button{
 						TestID: "app-settings-sync-github-login", Label: "登录 GitHub", Disabled: func() bool { return account().Busy || options.Login == nil },
 						Style: pluginSettingsSecondaryButtonStyle(colors), OnPress: func(core.PressEvent) {

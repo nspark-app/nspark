@@ -370,7 +370,8 @@ func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
 		return
 	}
 	host.clearGitHubToken()
-	operation, cancel := context.WithCancel(ctx)
+	// 浏览器打开会让设置页失焦或隐藏；授权由应用宿主持有，只随宿主退出或用户取消而结束。
+	operation, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	host.githubCancel = cancel
 	host.githubGeneration++
 	generation := host.githubGeneration
@@ -390,6 +391,14 @@ func (host *syncTargetHost) loginGitHub(ctx context.Context, done func(error)) {
 				current := *host.githubState.GetUntracked()
 				current.Prompt = prompt
 				host.githubState.Set(&current)
+				host.owner.OpenURL(value.VerificationURL, func(opened bool) {
+					if opened || host.closed || host.githubGeneration != generation {
+						return
+					}
+					current := *host.githubState.GetUntracked()
+					current.Problem = "无法自动打开 GitHub 验证页，请手动打开验证页并输入上方验证码"
+					host.githubState.Set(&current)
+				})
 			})
 		})
 		defer token.Clear()

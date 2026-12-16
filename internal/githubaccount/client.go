@@ -19,6 +19,8 @@ import (
 )
 
 const (
+	// DefaultClientID 是 NSpark GitHub OAuth App 的公开 Client ID。
+	DefaultClientID       = "Ov23linq2WctlnEtg0LY"
 	defaultRequestTimeout = 20 * time.Second
 	maxResponseBytes      = 4 << 20
 	maxDeviceResponseSize = 32 << 10
@@ -283,7 +285,7 @@ func (client *Client) CreatePrivateRepository(
 	if err := json.Unmarshal(responseBody, &response); err != nil {
 		return Repository{}, errors.Join(ErrCreationUncertain, ErrInvalidResponse)
 	}
-	if !response.IsPrivate || !response.Permissions.CanPush {
+	if !response.IsPrivate {
 		return Repository{}, errors.Join(ErrCreationUncertain, ErrInvalidResponse)
 	}
 	repository, err := decodeRepository(response)
@@ -550,8 +552,7 @@ func validRepositoryInput(input RepositoryInput) bool {
 }
 
 func decodeRepository(response repositoryResponse) (Repository, error) {
-	if response.ID <= 0 || response.Name == "" || response.FullName == "" || response.Owner.Login == "" ||
-		!response.IsPrivate || !response.Permissions.CanPush {
+	if response.ID <= 0 || response.Name == "" || response.FullName == "" || response.Owner.Login == "" || !response.IsPrivate {
 		return Repository{}, ErrInvalidResponse
 	}
 	return Repository{

@@ -377,14 +377,11 @@ go run ./cmd/nspark-dev test-install -host-api 1 -nsgo 0.5.0 -update .\example-1
 
 GitHub 登录用于选择同步仓库，不会自动开始同步：
 
-1. 在 GitHub 创建 OAuth App，并在应用设置中启用 Device Flow。复制 Client ID；NSpark 不需要 OAuth client secret。应用启动前，在 PowerShell 进程环境中设置 Client ID：
+1. NSpark 已内置 GitHub OAuth App 的公开 Client ID，不需要用户输入 Client ID 或 OAuth client secret。GitHub 设备登录使用 Device Flow；若该 OAuth App 未启用 Device Flow，登录将不可用。
 
    ```powershell
-   $env:NSPARK_GITHUB_OAUTH_CLIENT_ID = "<OAuth App 的 Client ID>"
    nsgo dev -target native -host 127.0.0.1 ./cmd/nspark
    ```
-
-   已运行的 NSpark 不会读取之后设置的环境变量；配置变更后需重新启动应用。`NSPARK_GITHUB_OAUTH_CLIENT_ID` 未设置或无效时，GitHub 登录不可用，WebDAV 仍可配置。
 
 2. 打开“设置 → 同步”，选择 GitHub 目标并点击“登录 GitHub”。在 GitHub 官方设备验证页输入 NSpark 显示的一次性验证码并授权，然后选择当前账号拥有且可写的私有仓库；也可创建新的私有仓库。
 3. 保存目标后，Device Flow 取得的访问令牌作为该同步目标的凭据保存到当前 Windows 用户的凭据存储，不写入普通配置文件或日志。保存目标前，令牌仅用于当前登录与仓库选择流程；同步口令另行输入且不会由应用保存。

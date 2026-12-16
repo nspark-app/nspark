@@ -275,6 +275,30 @@ func TestCreatePrivateRepositoryRequest(t *testing.T) {
 	}
 }
 
+func TestCreatePrivateRepositoryAcceptsMissingOptionalPermissions(t *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.WriteHeader(http.StatusCreated)
+		_, _ = io.WriteString(writer,
+			`{"id":42,"name":"nspark-sync","full_name":"alice/nspark-sync",`+
+				`"private":true,"default_branch":"main","owner":{"login":"alice"}}`)
+	}))
+	t.Cleanup(server.Close)
+	client := newTestClient(t, server, "test-client")
+	repository, err := client.CreatePrivateRepository(
+		t.Context(), []byte(testAccessToken), RepositoryInput{Name: "nspark-sync"},
+	)
+	if err != nil || repository.ID != 42 || repository.FullName != "alice/nspark-sync" || !repository.IsPrivate {
+		t.Fatalf("CreatePrivateRepository() = %+v, %v", repository, err)
+	}
+}
+
+func TestNewAcceptsDefaultClientID(t *testing.T) {
+	client, err := New(Config{ClientID: DefaultClientID})
+	if err != nil || client == nil {
+		t.Fatalf("New(DefaultClientID) = %v, %v", client, err)
+	}
+}
+
 func TestErrorsDoNotExposeTokenOrResponseBody(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusForbidden)

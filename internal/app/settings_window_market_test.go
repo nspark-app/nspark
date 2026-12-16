@@ -92,7 +92,7 @@ func TestSettingsMarketNavigationAndSearch(t *testing.T) {
 	panel := windowSurfaces(h.app)[0]
 	panel.Press("id:launcher-brand")
 	panel.WaitFor("id:plugin-market", time.Second)
-	panel.WaitFor("id:plugin-market-icon-explore-"+entries[0].ID, time.Second)
+	panel.WaitFor("id:plugin-market-icon-latest-"+entries[0].ID, time.Second)
 	if !panel.Exists("id:app-settings-nav-market") || !panel.Exists("id:app-settings-nav-plugins") {
 		t.Fatal("插件市场与已安装插件应是平级菜单")
 	}

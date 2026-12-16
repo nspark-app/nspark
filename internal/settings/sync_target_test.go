@@ -54,6 +54,7 @@ type githubSyncTestHarness struct {
 	target           syncprofile.Target
 	configure        func(context.Context, syncprofile.Target, func(error))
 	cancel           func()
+	logout           func()
 	createRepository func(context.Context, string, string, func(GitHubRepository, error))
 }
 
@@ -77,6 +78,11 @@ func startGitHubSyncPage(test *testing.T) *githubSyncTestHarness {
 					Cancel: func() {
 						if harness.cancel != nil {
 							harness.cancel()
+						}
+					},
+					Logout: func() {
+						if harness.logout != nil {
+							harness.logout()
 						}
 					},
 					OpenURL: func(value string) { harness.openURL = value },
@@ -425,7 +431,7 @@ func TestSyncTargetGitHubDeviceLoginSelectsPrivateRepository(test *testing.T) {
 	})
 	harness.app.Settle()
 	harness.surface.ScrollIntoView("id:app-settings-sync-github-code")
-	if harness.surface.Find("id:app-settings-sync-github-code").Text != "验证码：ABCD-EFGH" {
+	if harness.surface.Find("id:app-settings-sync-github-code").Text != "请在浏览器中输入验证码：ABCD-EFGH" {
 		test.Fatal("Device Flow code was not shown")
 	}
 	harness.surface.Press("id:app-settings-sync-github-open")
@@ -462,6 +468,81 @@ func TestSyncTargetGitHubDeviceLoginSelectsPrivateRepository(test *testing.T) {
 	harness.app.Settle()
 	if !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "凭据存储中") {
 		test.Fatal("saved GitHub token boundary was not communicated")
+	}
+}
+
+func TestSyncTargetGitHubReauthShowsDeviceCodeAndCanCancel(test *testing.T) {
+	target := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
+		Repository: "sync", Path: "nspark-sync.json",
+	}
+	harness := startGitHubSyncPage(test)
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true, CredentialReady: true})
+	})
+	loginDone := make(chan func(error), 1)
+	harness.login = func(_ context.Context, done func(error)) {
+		loginDone <- done
+		harness.account.Set(&GitHubAccountState{Available: true, Busy: true})
+	}
+	cancelCalls := 0
+	harness.cancel = func() {
+		cancelCalls++
+		harness.account.Set(&GitHubAccountState{Available: true})
+	}
+	harness.app.Settle()
+	harness.surface.Press("id:app-settings-sync-github-reauth")
+	harness.app.Settle()
+	if !harness.surface.Exists("id:app-settings-sync-github-cancel") {
+		test.Fatal("cancellation was unavailable while requesting the device code")
+	}
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{
+			Available: true, Busy: true,
+			Prompt: &GitHubDevicePrompt{UserCode: "WXYZ-1234", VerificationURL: "https://github.com/login/device"},
+		})
+	})
+	harness.app.Settle()
+	if got := harness.surface.Find("id:app-settings-sync-github-code").Text; got != "请在浏览器中输入验证码：WXYZ-1234" {
+		test.Fatalf("reauthentication device code = %q", got)
+	}
+	harness.surface.Press("id:app-settings-sync-github-cancel")
+	if cancelCalls != 1 {
+		test.Fatalf("GitHub cancel calls = %d, want 1", cancelCalls)
+	}
+	select {
+	case done := <-loginDone:
+		harness.app.Post(func() { done(context.Canceled) })
+		harness.app.Settle()
+	default:
+		test.Fatal("reauthentication did not start")
+	}
+}
+
+func TestSyncTargetGitHubLogoutClearsAuthenticatedAccount(test *testing.T) {
+	harness := startGitHubSyncPage(test)
+	logoutCalls := 0
+	harness.logout = func() {
+		logoutCalls++
+		harness.account.Set(&GitHubAccountState{Available: true})
+	}
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{
+			Available: true, Authenticated: true, Login: "alice",
+			Repositories: []GitHubRepository{{Owner: "alice", Name: "sync", FullName: "alice/sync"}},
+		})
+	})
+	harness.surface.Focus("id:app-settings-sync-target-kind")
+	harness.surface.Key("down")
+	harness.surface.Press("role:option /^GitHub 仓库$/")
+	harness.app.Settle()
+	harness.surface.Press("id:app-settings-sync-github-logout")
+	harness.app.Settle()
+	if logoutCalls != 1 {
+		test.Fatalf("GitHub logout calls = %d, want 1", logoutCalls)
+	}
+	if harness.surface.Exists("id:app-settings-sync-github-user") {
+		test.Fatal("GitHub account remains visible after logout")
 	}
 }
 
@@ -688,6 +769,34 @@ func TestSyncTargetCredentialDeletionRequiresConfirmation(test *testing.T) {
 	if harness.surface.Exists("id:app-settings-sync-endpoint") ||
 		harness.surface.Find("id:app-settings-sync-save").Props.Disabled {
 		test.Fatal("删除凭据解锁了固定目标或阻止重新输入凭据")
+	}
+}
+
+func TestSyncTargetGitHubLogoutRemovesLocalCredentialOnlyAfterConfirmation(test *testing.T) {
+	target := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
+		Repository: "sync", Path: "nspark-sync.json",
+	}
+	harness := startSyncTargetPage(test, SyncTargetState{Target: target, Configured: true, CredentialReady: true})
+	harness.surface.ScrollIntoView("id:app-settings-sync-delete")
+	if got := harness.surface.Find("id:app-settings-sync-delete").Props.Label; got != "退出 GitHub 登录" {
+		test.Fatalf("GitHub credential action = %q", got)
+	}
+	harness.openDelete()
+	if len(harness.deletions) != 0 {
+		test.Fatal("GitHub token was removed before confirmation")
+	}
+	harness.surface.Press("id:app-settings-sync-delete-confirm")
+	request := harness.deleteRequest(test)
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true})
+		request.done(nil)
+	})
+	harness.app.Settle()
+	message := harness.surface.Find("id:app-settings-sync-status").Text
+	if !strings.Contains(message, "已退出 GitHub 登录") || !strings.Contains(message, "GitHub 设置中撤销") ||
+		!strings.Contains(message, "远端数据保留") {
+		test.Fatalf("GitHub logout status = %q", message)
 	}
 }
 

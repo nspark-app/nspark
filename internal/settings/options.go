@@ -230,6 +230,7 @@ type GitHubAccountOptions struct {
 	SetClientID      func(string) error
 	Login            func(context.Context, func(error))
 	Cancel           func()
+	Logout           func()
 	OpenURL          func(string)
 	CreateRepository func(context.Context, string, string, func(GitHubRepository, error))
 }

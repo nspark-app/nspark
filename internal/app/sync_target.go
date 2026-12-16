@@ -108,7 +108,7 @@ func (host *syncTargetHost) options() settingsview.SyncTargetOptions {
 		SetEnabled:      host.setSyncEnabled,
 		ConfigureGitHub: host.configureGitHub,
 		GitHub: settingsview.GitHubAccountOptions{
-			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub, SetClientID: setClientID,
+			State: host.githubAccountState, Login: host.loginGitHub, Cancel: host.cancelGitHub, Logout: host.logoutGitHub, SetClientID: setClientID,
 			OpenURL:          func(value string) { host.owner.OpenURL(value, nil) },
 			CreateRepository: host.createGitHubRepository,
 		},
@@ -461,6 +461,11 @@ func (host *syncTargetHost) cancelGitHub() {
 	host.clearGitHubToken()
 	available := host.githubClient != nil
 	host.githubState.Set(&settingsview.GitHubAccountState{Available: available})
+}
+
+// logoutGitHub 只退出当前设置页持有的临时 GitHub 登录态，不删除已保存同步目标的本机凭据。
+func (host *syncTargetHost) logoutGitHub() {
+	host.cancelGitHub()
 }
 
 func (host *syncTargetHost) createGitHubRepository(

@@ -201,6 +201,13 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 						Children: []core.Node{core.Text{Content: "重新登录并更新凭据"}}},
 				}}
 			}},
+			core.Show{When: func() bool {
+				return current.Target.Kind == syncprofile.GitHub && githubStateFunc().Busy
+			}, Then: func(*core.Scope) core.Node {
+				return core.Dynamic(func(*core.Scope) core.Node {
+					return githubDevicePrompt(options.GitHub, githubStateFunc, status, colors)
+				})
+			}},
 		}}
 	}
 	resetTargetForm := func() {
@@ -385,6 +392,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		if deleteDisabled() || !deleteOpen.GetUntracked() {
 			return
 		}
+		isGitHub := stateFunc().Target.Kind == syncprofile.GitHub
 		deleteOpen.Set(false)
 		secret.Set("")
 		failed.Set(false)
@@ -399,6 +407,10 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				return
 			}
 			failed.Set(false)
+			if isGitHub {
+				status.Set("已退出 GitHub 登录；本机访问令牌已删除，目标、恢复记录和远端数据保留。GitHub 账号授权仍需在 GitHub 设置中撤销")
+				return
+			}
 			status.Set("本机访问凭据已删除；目标、恢复记录和远端数据保留")
 		})
 	}
@@ -874,8 +886,12 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					}, Children: []core.Node{core.Text{Content: "更换同步口令"}}}
 			}},
 			core.Show{When: func() bool { return configured() && options.RemoveCredential != nil }, Then: func(*core.Scope) core.Node {
+				label := "删除本机访问凭据"
+				if stateFunc().Target.Kind == syncprofile.GitHub {
+					label = "退出 GitHub 登录"
+				}
 				return base.Button{
-					TestID: "app-settings-sync-delete", Label: "删除本机访问凭据", Disabled: deleteDisabled,
+					TestID: "app-settings-sync-delete", Label: label, Disabled: deleteDisabled,
 					Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
 					OnPress: func(core.PressEvent) {
 						if !deleteDisabled() {
@@ -883,7 +899,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 							deleteOpen.Set(true)
 						}
 					},
-					Children: []core.Node{core.Text{Content: "删除本机访问凭据"}},
+					Children: []core.Node{core.Text{Content: label}},
 				}
 			}},
 			core.Dynamic(func(*core.Scope) core.Node {
@@ -1034,7 +1050,7 @@ func githubDevicePanel(
 	return core.View{TestID: "app-settings-sync-github-account", Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
 		core.Show{When: func() bool { return account().Available }, Then: func(*core.Scope) core.Node {
 			current := account()
-			if !current.Authenticated {
+			if !current.Authenticated || current.Busy {
 				children := []core.Node{
 					core.Text{Content: "点击登录后会自动打开 GitHub 验证页；如未打开，可手动打开并输入验证码。访问令牌只保存在此 Windows 用户的凭据存储中。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
 					base.Button{
@@ -1065,39 +1081,8 @@ func githubDevicePanel(
 						}}},
 					},
 				}
-				if current.Prompt != nil {
-					children = append(children,
-						core.Text{TestID: "app-settings-sync-github-code", Content: "验证码：" + current.Prompt.UserCode,
-							Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
-						base.Button{
-							TestID: "app-settings-sync-github-open", Label: "打开 GitHub 验证页",
-							Disabled: func() bool { return options.OpenURL == nil },
-							Style:    pluginSettingsSecondaryButtonStyle(colors),
-							OnPress: func(core.PressEvent) {
-								prompt := account().Prompt
-								if prompt != nil && options.OpenURL != nil {
-									options.OpenURL(prompt.VerificationURL)
-								}
-							},
-							Children: []core.Node{core.Text{Content: "打开验证页"}},
-						},
-					)
-				}
-				if options.Cancel != nil {
-					children = append(children, base.Button{
-						TestID: "app-settings-sync-github-cancel", Label: "取消 GitHub 登录",
-						Disabled: func() bool { return !account().Busy },
-						Style:    pluginSettingsSecondaryButtonStyle(colors),
-						OnPress: func(core.PressEvent) {
-							options.Cancel()
-							status.Set("GitHub 登录已取消")
-						},
-						Children: []core.Node{core.Text{Content: "取消登录"}},
-					})
-				}
-				if current.Problem != "" {
-					children = append(children, core.Text{TestID: "app-settings-sync-github-problem", Role: core.RoleAlert,
-						Content: current.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
+				if current.Busy || current.Prompt != nil || current.Problem != "" {
+					children = append(children, githubDevicePrompt(options, account, status, colors))
 				}
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 			}
@@ -1130,6 +1115,18 @@ func githubDevicePanel(
 					Style: core.Style{Color: colors.text, FontSize: 13}},
 				core.Text{Content: "仅显示当前账号拥有且可写的私有仓库。同步载荷会在本机加密后保存。", Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				selectView,
+			}
+			if options.Logout != nil {
+				children = append(children, base.Button{
+					TestID: "app-settings-sync-github-logout", Label: "退出 GitHub 登录",
+					Disabled: func() bool { return account().Busy },
+					Style:    pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+					OnPress: func(core.PressEvent) {
+						options.Logout()
+						status.Set("已退出 GitHub 登录")
+					},
+					Children: []core.Node{core.Text{Content: "退出 GitHub 登录"}},
+				})
 			}
 			if len(current.Repositories) == 0 {
 				children = append(children, core.Text{Content: "尚无可用私有仓库；可以创建一个新的同步仓库。", Style: core.Style{Color: colors.subtle, FontSize: 12}})
@@ -1178,6 +1175,54 @@ func githubDevicePanel(
 			return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 		}},
 	}}
+}
+
+func githubDevicePrompt(
+	options GitHubAccountOptions,
+	state func() GitHubAccountState,
+	status *core.Signal[string],
+	colors settingsTheme,
+) core.Node {
+	current := state()
+	if current.Prompt == nil && current.Problem == "" && !current.Busy {
+		return nil
+	}
+	children := make([]core.Node, 0, 4)
+	if current.Prompt != nil {
+		children = append(children,
+			core.Text{TestID: "app-settings-sync-github-code", Content: "请在浏览器中输入验证码：" + current.Prompt.UserCode,
+				Style: core.Style{Color: colors.text, FontSize: 14, FontWeight: core.FontWeightSemibold}},
+			base.Button{
+				TestID: "app-settings-sync-github-open", Label: "打开 GitHub 验证页",
+				Disabled: func() bool { return options.OpenURL == nil },
+				Style:    pluginSettingsSecondaryButtonStyle(colors),
+				OnPress: func(core.PressEvent) {
+					prompt := state().Prompt
+					if prompt != nil && options.OpenURL != nil {
+						options.OpenURL(prompt.VerificationURL)
+					}
+				},
+				Children: []core.Node{core.Text{Content: "打开验证页"}},
+			},
+		)
+	}
+	if options.Cancel != nil {
+		children = append(children, base.Button{
+			TestID: "app-settings-sync-github-cancel", Label: "取消 GitHub 登录",
+			Disabled: func() bool { return !state().Busy },
+			Style:    pluginSettingsSecondaryButtonStyle(colors),
+			OnPress: func(core.PressEvent) {
+				options.Cancel()
+				status.Set("GitHub 登录已取消")
+			},
+			Children: []core.Node{core.Text{Content: "取消登录"}},
+		})
+	}
+	if current.Problem != "" {
+		children = append(children, core.Text{TestID: "app-settings-sync-github-problem", Role: core.RoleAlert,
+			Content: current.Problem, Style: core.Style{Color: colors.danger, FontSize: 12}})
+	}
+	return core.View{TestID: "app-settings-sync-github-device-prompt", Style: core.Style{Direction: core.Column, Gap: 8}, Children: children}
 }
 
 func selectedGitHubRepository(state GitHubAccountState, selected string) GitHubRepository {

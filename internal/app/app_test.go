@@ -228,6 +228,29 @@ func TestLauncherBlurPollingClearsQuery(t *testing.T) {
 	}
 }
 
+func TestLauncherRemainsVisibleDuringGitHubAuthorization(t *testing.T) {
+	if nsgotest.Target() != "" {
+		t.Skip("使用手动时钟模拟 GitHub Device Flow 期间的浏览器失焦")
+	}
+	harness := startLauncherHarness(t, nil)
+	authorizationPending := true
+	harness.app.Post(func() {
+		harness.window.foreground = func() bool { return false }
+		harness.window.keepVisibleOnBlur = func() bool { return authorizationPending }
+	})
+	harness.show()
+	harness.app.Advance(launcherFocusGrace + launcherFocusPoll)
+	if !harness.panel.Exists("id:launcher-query") {
+		t.Fatal("GitHub 授权等待期间浏览器取得前台后启动器被自动隐藏")
+	}
+	harness.app.Post(func() { authorizationPending = false })
+	harness.app.Settle()
+	harness.app.Advance(launcherFocusPoll)
+	if harness.panel.Exists("id:launcher-query") {
+		t.Fatal("GitHub 授权结束后启动器失焦仍未恢复自动隐藏")
+	}
+}
+
 func TestNativeLauncherBlurClearsQuery(t *testing.T) {
 	if nsgotest.Target() != "windows" || os.Getenv("NSPARK_TEST_FOREGROUND") != "1" {
 		t.Skip("需在允许测试窗口切换前台的 Windows 桌面设置 NSPARK_TEST_FOREGROUND=1")

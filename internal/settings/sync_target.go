@@ -1107,7 +1107,7 @@ func githubDevicePanel(
 								}
 								if err != nil {
 									failed.Set(true)
-									status.Set("无法确认仓库创建；请先检查 GitHub 仓库列表")
+									status.Set("GitHub 私有仓库创建失败，请查看上方错误提示")
 									return
 								}
 								selected.Set(repository.FullName)

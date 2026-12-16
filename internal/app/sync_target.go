@@ -561,6 +561,8 @@ func githubAccountProblem(err error) string {
 		return "私有仓库数量超过读取上限"
 	case errors.Is(err, githubaccount.ErrInvalidRequest):
 		return "GitHub 请求参数无效，请检查登录配置和仓库信息"
+	case errors.Is(err, githubaccount.ErrRequestRejected):
+		return "GitHub 拒绝了请求，请检查授权范围、账号策略和请求信息"
 	case errors.Is(err, githubaccount.ErrUnauthorized), errors.Is(err, githubaccount.ErrMissingScope):
 		return "GitHub 授权无效或权限不足，请重新登录"
 	case errors.Is(err, githubaccount.ErrRateLimited):

@@ -42,14 +42,15 @@ type syncTargetTestHarness struct {
 }
 
 type githubSyncTestHarness struct {
-	app       *nsgotest.App
-	surface   *nsgotest.Surface
-	state     *core.Signal[SyncTargetState]
-	account   *core.Signal[*GitHubAccountState]
-	login     func(context.Context, func(error))
-	openURL   string
-	target    syncprofile.Target
-	configure func(context.Context, syncprofile.Target, func(error))
+	app              *nsgotest.App
+	surface          *nsgotest.Surface
+	state            *core.Signal[SyncTargetState]
+	account          *core.Signal[*GitHubAccountState]
+	login            func(context.Context, func(error))
+	openURL          string
+	target           syncprofile.Target
+	configure        func(context.Context, syncprofile.Target, func(error))
+	createRepository func(context.Context, string, string, func(GitHubRepository, error))
 }
 
 func startGitHubSyncPage(test *testing.T) *githubSyncTestHarness {
@@ -70,6 +71,11 @@ func startGitHubSyncPage(test *testing.T) *githubSyncTestHarness {
 					State:   func() GitHubAccountState { return *harness.account.Get() },
 					Login:   func(ctx context.Context, done func(error)) { harness.login(ctx, done) },
 					OpenURL: func(value string) { harness.openURL = value },
+					CreateRepository: func(ctx context.Context, name, description string, done func(GitHubRepository, error)) {
+						if harness.createRepository != nil {
+							harness.createRepository(ctx, name, description, done)
+						}
+					},
 				},
 			},
 		}))
@@ -447,6 +453,26 @@ func TestSyncTargetGitHubDeviceLoginSelectsPrivateRepository(test *testing.T) {
 	harness.app.Settle()
 	if !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "凭据存储中") {
 		test.Fatal("saved GitHub token boundary was not communicated")
+	}
+}
+
+func TestSyncTargetGitHubCreateFailureDoesNotClaimUncertain(test *testing.T) {
+	harness := startGitHubSyncPage(test)
+	harness.createRepository = func(_ context.Context, _, _ string, done func(GitHubRepository, error)) {
+		done(GitHubRepository{}, errors.New("GitHub rejected repository request"))
+	}
+	harness.surface.Focus("id:app-settings-sync-target-kind")
+	harness.surface.Key("down")
+	harness.surface.Press("role:option /^GitHub 仓库$/")
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{Available: true, Authenticated: true, Login: "alice"})
+	})
+	harness.app.Settle()
+	harness.surface.ScrollIntoView("id:app-settings-sync-github-create")
+	harness.surface.Press("id:app-settings-sync-github-create")
+	status := harness.surface.Find("id:app-settings-sync-status").Text
+	if strings.Contains(status, "无法确认") || !strings.Contains(status, "创建失败") {
+		test.Fatalf("GitHub 仓库创建错误状态 = %q", status)
 	}
 }
 

@@ -301,6 +301,8 @@ type mainPanel struct {
 	focusStop func() bool
 	// foreground 覆盖前台判断，仅测试使用；nil 时使用原生窗口句柄。
 	foreground func() bool
+	// keepVisibleOnBlur 在外部授权流程需要暂时切换到浏览器时维持面板。
+	keepVisibleOnBlur func() bool
 }
 
 // Detached 返回窗口是否已转为独立正文窗口。
@@ -442,9 +444,11 @@ func (p *mainPanel) watchFocus() {
 			p.focusStop = nil
 			return
 		}
-		if foreground() {
+		isForeground := foreground()
+		keepVisible := !isForeground && p.keepVisibleOnBlur != nil && p.keepVisibleOnBlur()
+		if isForeground {
 			wasFocused = true
-		} else if wasFocused || !p.view.Now().Before(deadline) {
+		} else if !keepVisible && (wasFocused || !p.view.Now().Before(deadline)) {
 			p.focusStop = nil
 			p.Hide()
 			return

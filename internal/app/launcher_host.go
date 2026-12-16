@@ -172,6 +172,14 @@ func (h *launcherHost) newLauncher() *launcherInstance {
 		}
 		return content(view)
 	})
+	inst.panel.keepVisibleOnBlur = func() bool {
+		state := h.settings.SyncTarget.GitHub.State
+		if state == nil {
+			return false
+		}
+		account := state()
+		return account.Busy && !account.Authenticated
+	}
 	inst.panel.onSettingsChanged = h.trackSettings
 	inst.runner.Bind(inst.panel.view)
 	inst.runner.BindChrome(

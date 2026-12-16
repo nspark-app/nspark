@@ -214,6 +214,22 @@ func TestCreatePrivateRepositoryIsNotRetried(t *testing.T) {
 	}
 }
 
+func TestCreatePrivateRepositoryRejectedRequestIsDefinitive(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusNotFound} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
+			server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+				writer.WriteHeader(status)
+			}))
+			t.Cleanup(server.Close)
+			client := newTestClient(t, server, "test-client")
+			_, err := client.CreatePrivateRepository(t.Context(), []byte(testAccessToken), RepositoryInput{Name: "nspark-sync"})
+			if !errors.Is(err, ErrRequestRejected) || errors.Is(err, ErrCreationUncertain) {
+				t.Fatalf("CreatePrivateRepository() error = %v; definitive rejection expected", err)
+			}
+		})
+	}
+}
+
 func TestCreatePrivateRepositoryMalformedSuccessIsUncertain(t *testing.T) {
 	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
 		writer.WriteHeader(http.StatusCreated)

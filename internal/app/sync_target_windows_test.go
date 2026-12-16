@@ -545,6 +545,7 @@ func TestGitHubAccountProblemClassifiesRequestFailures(t *testing.T) {
 	}{
 		{name: "network unavailable", err: githubaccount.ErrUnavailable, want: "检查网络和代理"},
 		{name: "invalid response", err: githubaccount.ErrInvalidResponse, want: "无法识别的响应"},
+		{name: "request rejected", err: githubaccount.ErrRequestRejected, want: "拒绝了请求"},
 		{name: "missing scope", err: githubaccount.ErrMissingScope, want: "权限不足"},
 		{name: "device flow disabled", err: githubaccount.ErrDeviceFlowDisabled, want: "启用 Device Flow"},
 		{name: "unknown", err: errors.New("private detail"), want: "GitHub 请求失败，请稍后重试"},

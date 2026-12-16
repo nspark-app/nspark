@@ -39,6 +39,7 @@ var (
 	ErrInvalidRepository   = errors.New("githubaccount: invalid repository")
 	ErrTooManyRepositories = errors.New("githubaccount: too many repositories")
 	ErrCreationUncertain   = errors.New("githubaccount: repository creation result uncertain")
+	ErrRequestRejected     = errors.New("githubaccount: request rejected")
 	ErrDeviceExpired       = errors.New("githubaccount: device authorization expired")
 	ErrAccessDenied        = errors.New("githubaccount: access denied")
 	ErrDeviceFlowDisabled  = errors.New("githubaccount: device flow unavailable")
@@ -272,7 +273,8 @@ func (client *Client) CreatePrivateRepository(
 	})
 	if err != nil {
 		if !errors.Is(err, ErrUnauthorized) && !errors.Is(err, ErrForbidden) && !errors.Is(err, ErrRateLimited) &&
-			!errors.Is(err, ErrConflict) && !errors.Is(err, ErrInvalidRepository) && !errors.Is(err, ErrInvalidRequest) {
+			!errors.Is(err, ErrConflict) && !errors.Is(err, ErrInvalidRepository) && !errors.Is(err, ErrInvalidRequest) &&
+			!errors.Is(err, ErrRequestRejected) {
 			return Repository{}, errors.Join(ErrCreationUncertain, err)
 		}
 		return Repository{}, err
@@ -453,6 +455,8 @@ func statusError(status int, headers http.Header) error {
 		return ErrInvalidRepository
 	case status == http.StatusRequestTimeout || status >= http.StatusInternalServerError:
 		return ErrUnavailable
+	case status >= http.StatusBadRequest && status < http.StatusInternalServerError:
+		return fmt.Errorf("%w: status %d", ErrRequestRejected, status)
 	default:
 		return fmt.Errorf("%w: status %d", ErrInvalidResponse, status)
 	}

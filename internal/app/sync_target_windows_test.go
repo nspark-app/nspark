@@ -40,6 +40,8 @@ type syncTestGitHubClient struct {
 	token            []byte
 	deviceCode       chan struct{}
 	authorizeRelease <-chan struct{}
+	createStarted    chan struct{}
+	createRelease    chan struct{}
 	createdName      string
 }
 
@@ -81,12 +83,22 @@ func (client *syncTestGitHubClient) ListPrivateRepositories(_ context.Context, t
 }
 
 func (client *syncTestGitHubClient) CreatePrivateRepository(
-	_ context.Context,
+	ctx context.Context,
 	token []byte,
 	input githubaccount.RepositoryInput,
 ) (githubaccount.Repository, error) {
 	if !bytes.Equal(token, client.token) {
 		return githubaccount.Repository{}, githubaccount.ErrUnauthorized
+	}
+	if client.createStarted != nil {
+		close(client.createStarted)
+	}
+	if client.createRelease != nil {
+		select {
+		case <-ctx.Done():
+			return githubaccount.Repository{}, ctx.Err()
+		case <-client.createRelease:
+		}
 	}
 	client.createdName = input.Name
 	return githubaccount.Repository{
@@ -490,6 +502,52 @@ func TestGitHubLoginStoresTokenOnlyAfterTargetConfiguration(test *testing.T) {
 	defer vault.mu.Unlock()
 	if len(vault.values) != 1 || !bytes.Equal(vault.values[host.profile.ID()], client.token) {
 		test.Fatal("GitHub token was not saved under the profile credential ID")
+	}
+}
+
+func TestGitHubRepositoryCreationSurvivesViewContextCancellation(test *testing.T) {
+	app, host := startSyncTargetHost(test, &syncTestVault{}, nil)
+	waitSyncTargetIdle(app, host)
+	client := &syncTestGitHubClient{
+		token: []byte("github-test-token"), createStarted: make(chan struct{}), createRelease: make(chan struct{}),
+	}
+	app.Post(func() {
+		host.githubClient = client
+		host.githubToken = bytes.Clone(client.token)
+		host.githubState.Set(&settingsview.GitHubAccountState{
+			Available: true, Authenticated: true, Login: "alice",
+			Repositories: []settingsview.GitHubRepository{{Owner: "alice", Name: "existing", FullName: "alice/existing"}},
+		})
+	})
+	app.Settle()
+
+	viewContext, cancelView := context.WithCancel(test.Context())
+	defer cancelView()
+	created := make(chan error, 1)
+	app.Post(func() {
+		host.createGitHubRepository(viewContext, "new-sync", "", func(_ settingsview.GitHubRepository, err error) {
+			created <- err
+		})
+	})
+	app.WaitUntil(5*time.Second, func() bool {
+		select {
+		case <-client.createStarted:
+			return syncGitHubState(app, host).Busy
+		default:
+			return false
+		}
+	})
+	cancelView()
+	close(client.createRelease)
+	app.WaitUntil(5*time.Second, func() bool { return len(created) != 0 })
+	if err := <-created; err != nil {
+		test.Fatalf("repository creation inherited the disposed view context: %v", err)
+	}
+	if client.createdName != "new-sync" {
+		test.Fatalf("created repository name = %q", client.createdName)
+	}
+	if state := syncGitHubState(app, host); len(state.Repositories) != 2 || state.Repositories[0].FullName != "alice/new-sync" {
+		test.Fatalf("new repository was not selected first: %+v", state.Repositories)
 	}
 }
 

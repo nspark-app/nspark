@@ -50,6 +50,7 @@ type githubSyncTestHarness struct {
 	openURL          string
 	target           syncprofile.Target
 	configure        func(context.Context, syncprofile.Target, func(error))
+	cancel           func()
 	createRepository func(context.Context, string, string, func(GitHubRepository, error))
 }
 
@@ -68,8 +69,13 @@ func startGitHubSyncPage(test *testing.T) *githubSyncTestHarness {
 					harness.configure(ctx, target, done)
 				},
 				GitHub: GitHubAccountOptions{
-					State:   func() GitHubAccountState { return *harness.account.Get() },
-					Login:   func(ctx context.Context, done func(error)) { harness.login(ctx, done) },
+					State: func() GitHubAccountState { return *harness.account.Get() },
+					Login: func(ctx context.Context, done func(error)) { harness.login(ctx, done) },
+					Cancel: func() {
+						if harness.cancel != nil {
+							harness.cancel()
+						}
+					},
 					OpenURL: func(value string) { harness.openURL = value },
 					CreateRepository: func(ctx context.Context, name, description string, done func(GitHubRepository, error)) {
 						if harness.createRepository != nil {
@@ -473,6 +479,47 @@ func TestSyncTargetGitHubCreateFailureDoesNotClaimUncertain(test *testing.T) {
 	status := harness.surface.Find("id:app-settings-sync-status").Text
 	if strings.Contains(status, "无法确认") || !strings.Contains(status, "创建失败") {
 		test.Fatalf("GitHub 仓库创建错误状态 = %q", status)
+	}
+}
+
+func TestSyncTargetGitHubCreateSurvivesBusyStateUpdate(test *testing.T) {
+	harness := startGitHubSyncPage(test)
+	cancelCalls := 0
+	harness.cancel = func() { cancelCalls++ }
+	harness.createRepository = func(_ context.Context, _, _ string, done func(GitHubRepository, error)) {
+		harness.app.Post(func() {
+			existing := GitHubRepository{Owner: "alice", Name: "existing", FullName: "alice/existing"}
+			created := GitHubRepository{Owner: "alice", Name: "new-sync", FullName: "alice/new-sync"}
+			harness.account.Set(&GitHubAccountState{
+				Available: true, Authenticated: true, Login: "alice", Busy: true, Repositories: []GitHubRepository{existing},
+			})
+			harness.account.Set(&GitHubAccountState{
+				Available: true, Authenticated: true, Login: "alice", Repositories: []GitHubRepository{created, existing},
+			})
+			done(created, nil)
+		})
+	}
+	harness.surface.Focus("id:app-settings-sync-target-kind")
+	harness.surface.Key("down")
+	harness.surface.Press("role:option /^GitHub 仓库$/")
+	harness.app.Post(func() {
+		harness.account.Set(&GitHubAccountState{
+			Available: true, Authenticated: true, Login: "alice",
+			Repositories: []GitHubRepository{{Owner: "alice", Name: "existing", FullName: "alice/existing"}},
+		})
+	})
+	harness.app.Settle()
+	harness.surface.ScrollIntoView("id:app-settings-sync-github-create")
+	harness.surface.Press("id:app-settings-sync-github-create")
+	harness.app.Settle()
+	if cancelCalls != 0 {
+		test.Fatalf("GitHub state update invoked page cleanup %d times", cancelCalls)
+	}
+	if status := harness.surface.Find("id:app-settings-sync-status").Text; !strings.Contains(status, "私有仓库已创建并选中") {
+		test.Fatalf("repository creation status = %q", status)
+	}
+	if repository := harness.surface.Find("id:app-settings-sync-github-repository-value").Text; repository != "alice/new-sync" {
+		test.Fatalf("selected repository = %q", repository)
 	}
 }
 

@@ -488,7 +488,8 @@ func (host *syncTargetHost) createGitHubRepository(
 		return
 	}
 	secret := bytes.Clone(host.githubToken)
-	operation, cancel := context.WithCancel(ctx)
+	// 忙碌状态会重建设置面板的动态作用域；创建请求不能依赖该临时 UI 上下文。
+	operation, cancel := context.WithCancel(context.WithoutCancel(ctx))
 	host.githubCancel = cancel
 	host.githubGeneration++
 	generation := host.githubGeneration
@@ -512,7 +513,7 @@ func (host *syncTargetHost) createGitHubRepository(
 			current := *host.githubState.GetUntracked()
 			current.Busy = false
 			if err == nil {
-				current.Repositories = append(current.Repositories, settingsview.GitHubRepository{
+				current.Repositories = slices.Insert(slices.Clone(current.Repositories), 0, settingsview.GitHubRepository{
 					Owner: repository.Owner, Name: repository.Name, FullName: repository.FullName,
 					DefaultBranch: repository.DefaultBranch,
 				})

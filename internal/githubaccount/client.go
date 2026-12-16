@@ -73,6 +73,29 @@ type AccessToken struct {
 	Value []byte
 }
 
+// ResponseError 仅暴露 GitHub HTTP 状态码和安全的请求 ID，不包含响应正文。
+type ResponseError struct {
+	StatusCode int
+	RequestID  string
+	cause      error
+}
+
+func (responseError *ResponseError) Error() string {
+	causeMessage := "unexpected response status"
+	if responseError.cause != nil {
+		causeMessage = responseError.cause.Error()
+	}
+	if responseError.RequestID == "" {
+		return fmt.Sprintf("githubaccount: HTTP %d: %s", responseError.StatusCode, causeMessage)
+	}
+	return fmt.Sprintf("githubaccount: HTTP %d (request ID %s): %s",
+		responseError.StatusCode, responseError.RequestID, causeMessage)
+}
+
+func (responseError *ResponseError) Unwrap() error {
+	return responseError.cause
+}
+
 // Clear 清理访问令牌的底层字节。
 func (token *AccessToken) Clear() {
 	if token == nil {
@@ -441,27 +464,49 @@ func (client *Client) execute(ctx context.Context, options requestOptions) ([]by
 }
 
 func statusError(status int, headers http.Header) error {
+	var cause error
 	switch {
 	case status == http.StatusUnauthorized:
-		return ErrUnauthorized
+		cause = ErrUnauthorized
 	case status == http.StatusForbidden:
 		if headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != "" {
-			return ErrRateLimited
+			cause = ErrRateLimited
+		} else {
+			cause = ErrForbidden
 		}
-		return ErrForbidden
 	case status == http.StatusTooManyRequests:
-		return ErrRateLimited
+		cause = ErrRateLimited
 	case status == http.StatusConflict || status == http.StatusPreconditionFailed:
-		return ErrConflict
+		cause = ErrConflict
 	case status == http.StatusUnprocessableEntity:
-		return ErrInvalidRepository
+		cause = ErrInvalidRepository
 	case status == http.StatusRequestTimeout || status >= http.StatusInternalServerError:
-		return ErrUnavailable
+		cause = ErrUnavailable
 	case status >= http.StatusBadRequest && status < http.StatusInternalServerError:
-		return fmt.Errorf("%w: status %d", ErrRequestRejected, status)
+		cause = ErrRequestRejected
 	default:
-		return fmt.Errorf("%w: status %d", ErrInvalidResponse, status)
+		cause = ErrInvalidResponse
 	}
+	return &ResponseError{
+		StatusCode: status,
+		RequestID:  safeRequestID(headers.Get("X-GitHub-Request-Id")),
+		cause:      cause,
+	}
+}
+
+func safeRequestID(value string) string {
+	if value == "" || len(value) > 128 {
+		return ""
+	}
+	for _, character := range value {
+		isLowercaseLetter := character >= 'a' && character <= 'z'
+		isUppercaseLetter := character >= 'A' && character <= 'Z'
+		isDigit := character >= '0' && character <= '9'
+		if !isLowercaseLetter && !isUppercaseLetter && !isDigit && character != '-' {
+			return ""
+		}
+	}
+	return value
 }
 
 func transportError(ctx context.Context, err error) error {

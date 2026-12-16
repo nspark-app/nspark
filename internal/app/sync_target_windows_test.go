@@ -548,6 +548,11 @@ func TestGitHubAccountProblemClassifiesRequestFailures(t *testing.T) {
 		{name: "request rejected", err: githubaccount.ErrRequestRejected, want: "拒绝了请求"},
 		{name: "missing scope", err: githubaccount.ErrMissingScope, want: "权限不足"},
 		{name: "device flow disabled", err: githubaccount.ErrDeviceFlowDisabled, want: "启用 Device Flow"},
+		{name: "uncertain create", err: errors.Join(githubaccount.ErrCreationUncertain,
+			&githubaccount.ResponseError{StatusCode: http.StatusServiceUnavailable, RequestID: "AB12-CD34"}),
+			want: "HTTP 503，请求 ID AB12-CD34"},
+		{name: "uncertain network create", err: errors.Join(githubaccount.ErrCreationUncertain, githubaccount.ErrUnavailable),
+			want: "GitHub 服务或网络中断"},
 		{name: "unknown", err: errors.New("private detail"), want: "GitHub 请求失败，请稍后重试"},
 	} {
 		t.Run(testCase.name, func(t *testing.T) {

@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"encoding/base32"
 	"errors"
+	"fmt"
 	"maps"
 	"net/http"
 	"os"
@@ -540,9 +541,29 @@ func githubRepositories(repositories []githubaccount.Repository) []settingsview.
 }
 
 func githubAccountProblem(err error) string {
+	withResponseDetails := func(message string) string {
+		var responseError *githubaccount.ResponseError
+		if !errors.As(err, &responseError) {
+			return message
+		}
+		details := fmt.Sprintf("（HTTP %d", responseError.StatusCode)
+		if responseError.RequestID != "" {
+			details += "，请求 ID " + responseError.RequestID
+		}
+		return message + details + "）"
+	}
 	switch {
 	case errors.Is(err, githubaccount.ErrCreationUncertain):
-		return "无法确认仓库创建结果，请先检查 GitHub 仓库列表，避免重复创建"
+		message := "无法确认仓库创建结果，请先检查 GitHub 仓库列表，避免重复创建"
+		switch {
+		case errors.Is(err, githubaccount.ErrUnavailable):
+			message = "GitHub 服务或网络中断，无法确认仓库创建结果；请先检查仓库列表再重试"
+		case errors.Is(err, githubaccount.ErrInvalidResponse):
+			message = "GitHub 返回异常响应，无法确认仓库创建结果；请先检查仓库列表再重试"
+		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+			message = "创建请求中断，无法确认仓库创建结果；请先检查仓库列表再重试"
+		}
+		return withResponseDetails(message)
 	case errors.Is(err, context.Canceled):
 		return "GitHub 登录已取消"
 	case errors.Is(err, context.DeadlineExceeded):
@@ -570,9 +591,9 @@ func githubAccountProblem(err error) string {
 	case errors.Is(err, githubaccount.ErrInvalidRepository), errors.Is(err, githubaccount.ErrConflict):
 		return "仓库名称无效或已存在，请检查后重试"
 	case errors.Is(err, githubaccount.ErrForbidden):
-		return "GitHub 拒绝此操作，请检查授权范围或组织策略"
+		return withResponseDetails("GitHub 拒绝此操作，请检查授权范围或组织策略")
 	default:
-		return "GitHub 请求失败，请稍后重试"
+		return withResponseDetails("GitHub 请求失败，请稍后重试")
 	}
 }
 

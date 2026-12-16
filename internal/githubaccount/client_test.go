@@ -200,6 +200,7 @@ func TestCreatePrivateRepositoryIsNotRetried(t *testing.T) {
 		if !matchesName || !matchesDescription || !payload.IsPrivate || !payload.Initialize {
 			t.Errorf("create repository payload = %+v", payload)
 		}
+		writer.Header().Set("X-GitHub-Request-Id", "AB12-CD34")
 		writer.WriteHeader(http.StatusServiceUnavailable)
 		_, _ = io.WriteString(writer, testAccessToken)
 	}))
@@ -209,8 +210,24 @@ func TestCreatePrivateRepositoryIsNotRetried(t *testing.T) {
 		Name: "nspark-sync", Description: "Encrypted NSpark sync data",
 	})
 	if repository.ID != 0 || !errors.Is(err, ErrUnavailable) || !errors.Is(err, ErrCreationUncertain) ||
-		strings.Contains(err.Error(), testAccessToken) || requests.Load() != 1 {
+		strings.Contains(err.Error(), testAccessToken) || !strings.Contains(err.Error(), "HTTP 503") ||
+		!strings.Contains(err.Error(), "AB12-CD34") || requests.Load() != 1 {
 		t.Fatalf("CreatePrivateRepository() = %+v, %v; requests=%d", repository, err, requests.Load())
+	}
+}
+
+func TestSafeRequestID(t *testing.T) {
+	for _, testCase := range []struct {
+		value string
+		want  string
+	}{
+		{value: "AB12-CD34", want: "AB12-CD34"},
+		{value: "id\ninjected"},
+		{value: strings.Repeat("a", 129)},
+	} {
+		if actual := safeRequestID(testCase.value); actual != testCase.want {
+			t.Errorf("safeRequestID(%q) = %q, want %q", testCase.value, actual, testCase.want)
+		}
 	}
 }
 

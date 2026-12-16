@@ -372,6 +372,77 @@ func TestSyncPreviewPluginIntentAndApplyGate(test *testing.T) {
 	}
 }
 
+func TestSyncPreviewKeepsPassphraseUntilConfirmedCommit(test *testing.T) {
+	target := syncprofile.Target{Kind: syncprofile.WebDAV, Endpoint: "https://dav.example.test/sync.enc"}
+	var state *core.Signal[SyncTargetState]
+	var previewPassphrase, commitPassphrase []byte
+	var commitCalls int
+	app := nsgotest.StartApp(test, func(scope *core.Scope) {
+		state = core.NewSignal(scope, SyncTargetState{
+			Target: target, Configured: true, Enabled: true, CredentialReady: true,
+		})
+		openSettingsTestContent(test, scope, Content(scope, Options{
+			Section: core.NewSignal(scope, SectionSync),
+			SyncTarget: SyncTargetOptions{
+				State: state.Get,
+				Preview: func(_ context.Context, passphrase []byte, done func(error)) {
+					previewPassphrase = bytes.Clone(passphrase)
+					current := state.GetUntracked()
+					current.PreviewReady = true
+					current.PreviewConflicts = &SyncPreviewConflicts{}
+					state.Set(current)
+					done(nil)
+				},
+				CommitPreview: func(_ context.Context, passphrase []byte, _ []SyncPreviewChoice, done func(error)) {
+					commitCalls++
+					commitPassphrase = bytes.Clone(passphrase)
+					if commitCalls == 1 {
+						done(errors.New("temporary commit failure"))
+						return
+					}
+					current := state.GetUntracked()
+					current.PreviewReady = false
+					current.PreviewConflicts = nil
+					state.Set(current)
+					done(nil)
+				},
+			},
+		}))
+	}, testDesktopEnvironment())
+	surface := settingsTestSurface(test, app)
+	surface.Type("id:app-settings-sync-passphrase", "test-sync-passphrase")
+	surface.Press("id:app-settings-sync-preview")
+	if string(previewPassphrase) != "test-sync-passphrase" {
+		test.Fatal("preview did not receive the entered sync passphrase")
+	}
+	if got := surface.Find("id:app-settings-sync-passphrase").Text; got != "test-sync-passphrase" {
+		test.Fatalf("passphrase input after preview = %q, want preserved input", got)
+	}
+	apply := surface.Find("id:app-settings-sync-apply")
+	if apply.Props.Disabled || apply.Props.Label != "确认并同步" {
+		test.Fatalf("confirmed-sync button disabled=%v label=%q", apply.Props.Disabled, apply.Props.Label)
+	}
+	surface.Press("id:app-settings-sync-apply")
+	if commitCalls != 1 || string(commitPassphrase) != "test-sync-passphrase" {
+		test.Fatal("confirmed sync did not receive the passphrase entered before preview")
+	}
+	if got := surface.Find("id:app-settings-sync-passphrase").Text; got != "test-sync-passphrase" {
+		test.Fatalf("passphrase input after failed commit = %q, want preserved input", got)
+	}
+	surface.Press("id:app-settings-sync-apply")
+	if commitCalls != 2 || string(commitPassphrase) != "test-sync-passphrase" {
+		test.Fatal("retry did not reuse the passphrase entered before preview")
+	}
+	if got := surface.Find("id:app-settings-sync-passphrase").Text; got != "" {
+		test.Fatalf("passphrase input after commit = %q, want cleared", got)
+	}
+	if !strings.Contains(surface.Find("id:app-settings-sync-status").Text, "同步结果已应用") {
+		test.Fatal("successful synchronization result was not reported")
+	}
+	clear(previewPassphrase)
+	clear(commitPassphrase)
+}
+
 func TestSyncTargetGitHubFormOmitsWebDAVFields(test *testing.T) {
 	harness := startSyncTargetPage(test, SyncTargetState{})
 	harness.surface.Type("id:app-settings-sync-endpoint", "https://dav.example.test/unused.enc")

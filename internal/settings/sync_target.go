@@ -50,6 +50,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 	discardOpen := core.NewSignal(scope, false)
 	adding := core.NewSignal(scope, false)
 	state := SyncTargetState{}
+	scope.Cleanup(func() { passphrase.Set("") })
 	githubStateFunc := func() GitHubAccountState {
 		if options.GitHub.State == nil {
 			return GitHubAccountState{}
@@ -450,7 +451,6 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			return
 		}
 		value := passphrase.GetUntracked()
-		passphrase.Set("")
 		if value == "" {
 			failed.Set(true)
 			status.Set("请输入同步口令；口令只用于本机派生密钥")
@@ -757,13 +757,13 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}},
 			core.Show{When: configured, Then: func(*core.Scope) core.Node {
 				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
-					core.Text{Content: "同步口令（不保存）", Style: labelStyle},
+					core.Text{Content: "同步口令（仅本次使用）", Style: labelStyle},
 					core.Input{TestID: "app-settings-sync-passphrase", Label: "同步口令", Placeholder: "至少 8 个字符，仅用于本机加密和解密",
 						Masked: true, MaxLength: 1024, Value: passphrase.Get, OnChange: passphrase.Set,
 						Disabled: func() bool {
 							return !stateFunc().Enabled || stateFunc().Busy || stateFunc().Unavailable || !stateFunc().Configured
 						}, Style: inputStyle},
-					core.Text{Content: "预览和恢复核对只读取数据。预览闲置 30 秒后失效，选择冲突项会重新计时。",
+					core.Text{Content: "输入一次后先生成预览，再确认同步；提交、取消预览或离开本页时会清空。预览闲置 30 秒后失效。",
 						Style: core.Style{Color: colors.subtle, FontSize: 12}},
 				}}
 			}},
@@ -797,7 +797,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 				current := stateFunc()
 				return current.PreviewReady && options.CommitPreview != nil
 			}, Then: func(*core.Scope) core.Node {
-				return base.Button{TestID: "app-settings-sync-apply", Label: "应用同步结果",
+				return base.Button{TestID: "app-settings-sync-apply", Label: "确认并同步",
 					Disabled: func() bool {
 						current := stateFunc()
 						return current.PreviewBusy || !current.PreviewReady || !syncPreviewCanApply(current.PreviewConflicts) || strings.TrimSpace(passphrase.Get()) == ""
@@ -812,7 +812,6 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 							return
 						}
 						value := passphrase.GetUntracked()
-						passphrase.Set("")
 						choices := syncPreviewChoices(current.PreviewConflicts)
 						failed.Set(false)
 						status.Set("正在提交并应用同步结果…")
@@ -826,6 +825,7 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 								status.Set(SyncTargetError(err))
 								return
 							}
+							passphrase.Set("")
 							failed.Set(false)
 							status.Set("同步结果已应用；远端和本机恢复基线已确认")
 						})
@@ -833,9 +833,9 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 					},
 					Children: []core.Node{core.Text{ContentFunc: func() string {
 						if stateFunc().Busy {
-							return "正在应用…"
+							return "正在同步…"
 						}
-						return "应用同步结果"
+						return "确认并同步"
 					}}},
 				}
 			}},

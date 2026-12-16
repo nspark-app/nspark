@@ -143,6 +143,39 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 		}
 		return "WebDAV"
 	})
+	reauthenticateGitHub := func(target syncprofile.Target) {
+		if target.Kind != syncprofile.GitHub || options.GitHub.Login == nil || options.ConfigureGitHub == nil {
+			return
+		}
+		account := githubStateFunc()
+		if account.Busy {
+			return
+		}
+		failed.Set(false)
+		status.Set("正在重新登录 GitHub…")
+		options.GitHub.Login(pageContext, func(err error) {
+			if scope.Disposed() {
+				return
+			}
+			if err != nil {
+				failed.Set(true)
+				status.Set("GitHub 登录未完成；可以重试或取消")
+				return
+			}
+			status.Set("GitHub 登录成功，正在更新本机访问凭据…")
+			options.ConfigureGitHub(pageContext, target, func(configureErr error) {
+				if scope.Disposed() {
+					return
+				}
+				failed.Set(configureErr != nil)
+				if configureErr != nil {
+					status.Set("GitHub 访问令牌更新失败，请检查当前仓库权限")
+					return
+				}
+				status.Set("GitHub 访问令牌已更新，请重新生成同步预览")
+			})
+		})
+	}
 	configuredTarget := func(current SyncTargetState) core.Node {
 		return core.View{Style: core.Style{Direction: core.Column, Gap: 8}, Children: []core.Node{
 			targetDetailRow("目标类型", map[string]string{syncprofile.WebDAV: "WebDAV", syncprofile.GitHub: "GitHub 仓库"}[current.Target.Kind], labelStyle),
@@ -152,6 +185,21 @@ func syncTargetPage(scope *core.Scope, options SyncTargetOptions, colors setting
 			}},
 			core.Show{When: func() bool { return current.Target.Kind == syncprofile.GitHub }, Then: func(*core.Scope) core.Node {
 				return targetDetailRow("仓库文件", current.Target.Owner+"/"+current.Target.Repository+"/"+current.Target.Path, labelStyle)
+			}},
+			core.Show{When: func() bool {
+				return current.Target.Kind == syncprofile.GitHub && options.GitHub.Login != nil && options.ConfigureGitHub != nil
+			}, Then: func(*core.Scope) core.Node {
+				return core.View{Style: core.Style{Direction: core.Column, Gap: 6}, Children: []core.Node{
+					core.Text{Content: "如果同步提示 HTTP 401，说明本机保存的 GitHub 访问令牌可能已失效。重新登录后会自动更新当前目标的凭据。",
+						Style: core.Style{Color: colors.subtle, FontSize: 12}},
+					base.Button{TestID: "app-settings-sync-github-reauth", Label: "重新登录并更新凭据",
+						Disabled: func() bool {
+							currentState := stateFunc()
+							return currentState.Busy || currentState.PreviewBusy || currentState.Unavailable || githubStateFunc().Busy
+						}, Style: pluginSettingsSecondaryButtonStyle(colors), StyleFunc: colors.controlStyle,
+						OnPress:  func(core.PressEvent) { reauthenticateGitHub(current.Target) },
+						Children: []core.Node{core.Text{Content: "重新登录并更新凭据"}}},
+				}}
 			}},
 		}}
 	}
@@ -1529,8 +1577,14 @@ func SyncTargetError(err error) string {
 		return "当前选择无法生成有效的同步配置，请调整冲突选择。"
 	case errors.Is(err, syncflow.ErrUnresolved):
 		return "请为每个同步冲突选择要保留的值。"
+	case errors.Is(err, syncremote.ErrRateLimited):
+		return "远端服务触发请求限流" + syncRemoteHTTPStatusDetails(err) + "，请稍后重试。"
 	case errors.Is(err, syncremote.ErrUnauthorized):
-		return "远端拒绝访问，请检查本机访问凭据和账户权限。"
+		message := "远端拒绝访问，请检查本机访问凭据和账户权限。"
+		if details := syncRemoteHTTPStatusDetails(err); details != "" {
+			message = "远端拒绝访问" + details + "，请检查本机访问凭据和账户权限。"
+		}
+		return message
 	case errors.Is(err, syncremote.ErrConflict):
 		return "远端文件已变化，请重新核对后重试。"
 	case errors.Is(err, syncremote.ErrUnavailable):
@@ -1556,4 +1610,16 @@ func SyncTargetError(err error) string {
 	default:
 		return "操作未完成，已停止修改；请重启后核对目标和凭据"
 	}
+}
+
+func syncRemoteHTTPStatusDetails(err error) string {
+	var responseError *syncremote.HTTPStatusError
+	if !errors.As(err, &responseError) {
+		return ""
+	}
+	details := fmt.Sprintf("（HTTP %d", responseError.StatusCode)
+	if responseError.RequestID != "" {
+		details += "，GitHub 请求 ID " + responseError.RequestID
+	}
+	return details + "）"
 }

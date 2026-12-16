@@ -565,8 +565,16 @@ func validateGeneration(generation string) error {
 }
 
 func remoteError(err error) error {
+	if err == nil {
+		return nil
+	}
+	var statusError *syncremote.HTTPStatusError
+	if errors.As(err, &statusError) {
+		return statusError
+	}
 	for _, category := range []error{
-		context.Canceled, context.DeadlineExceeded, syncremote.ErrUnauthorized, syncremote.ErrConflict,
+		context.Canceled, context.DeadlineExceeded, syncremote.ErrUnauthorized, syncremote.ErrRateLimited,
+		syncremote.ErrConflict,
 		syncremote.ErrNotFound, syncremote.ErrUnavailable, syncremote.ErrInvalidRequest,
 		syncremote.ErrResponse, syncremote.ErrTooLarge,
 	} {

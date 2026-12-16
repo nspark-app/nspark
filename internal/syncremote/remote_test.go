@@ -90,7 +90,7 @@ func TestRemoteStatusErrorsDoNotRetryOrExposeBody(t *testing.T) {
 		{status: 404, want: ErrNotFound}, {status: 401, want: ErrUnauthorized},
 		{status: 403, want: ErrUnauthorized}, {status: 409, want: ErrConflict},
 		{status: 412, want: ErrConflict}, {status: 422, want: ErrResponse},
-		{status: 429, want: ErrUnavailable}, {status: 408, want: ErrUnavailable},
+		{status: 429, want: ErrRateLimited}, {status: 408, want: ErrUnavailable},
 		{status: 503, want: ErrUnavailable}, {status: 202, want: ErrResponse},
 		{status: 206, want: ErrResponse},
 	}
@@ -113,6 +113,43 @@ func TestRemoteStatusErrorsDoNotRetryOrExposeBody(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestGitHubForbiddenRateLimitIsNotAuthorizationFailure(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		response := testResponse(http.StatusForbidden, "rate limited")
+		response.Header.Set("X-RateLimit-Remaining", "0")
+		return response, nil
+	})}
+	store, err := NewGitHubFile("https://api.github.com", "owner", "repo", "sync.json", "test-token-do-not-log", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Read(t.Context())
+	if !errors.Is(err, ErrRateLimited) || errors.Is(err, ErrUnauthorized) {
+		t.Fatalf("rate-limited GitHub response = %v", err)
+	}
+}
+
+func TestGitHubStatusErrorRetainsSafeDiagnostics(t *testing.T) {
+	client := &http.Client{Transport: roundTripFunc(func(*http.Request) (*http.Response, error) {
+		response := testResponse(http.StatusForbidden, "private response body")
+		response.Header.Set("X-GitHub-Request-Id", "AB12:CD34-56")
+		return response, nil
+	})}
+	store, err := NewGitHubFile("https://api.github.com", "owner", "repo", "sync.json", "test-token-do-not-log", client)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = store.Read(t.Context())
+	var statusError *HTTPStatusError
+	if !errors.Is(err, ErrUnauthorized) || !errors.As(err, &statusError) ||
+		statusError.StatusCode != http.StatusForbidden || statusError.RequestID != "AB12:CD34-56" {
+		t.Fatalf("GitHub response diagnostic = %#v, %v", statusError, err)
+	}
+	if strings.Contains(err.Error(), "private response body") || strings.Contains(err.Error(), "test-token-do-not-log") {
+		t.Fatalf("remote response leaked into error: %v", err)
 	}
 }
 

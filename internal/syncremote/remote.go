@@ -26,12 +26,42 @@ const (
 var (
 	ErrNotFound       = errors.New("syncremote: object not found")
 	ErrUnauthorized   = errors.New("syncremote: unauthorized")
+	ErrRateLimited    = errors.New("syncremote: rate limited")
 	ErrConflict       = errors.New("syncremote: write conflict")
 	ErrUnavailable    = errors.New("syncremote: unavailable")
 	ErrInvalidRequest = errors.New("syncremote: invalid request")
 	ErrResponse       = errors.New("syncremote: invalid response")
 	ErrTooLarge       = errors.New("syncremote: object too large")
 )
+
+// HTTPStatusError 仅暴露 HTTP 状态码和经过筛选的 GitHub 请求 ID，不包含响应正文。
+type HTTPStatusError struct {
+	StatusCode int
+	RequestID  string
+	cause      error
+}
+
+func (statusError *HTTPStatusError) Error() string {
+	if statusError == nil {
+		return "syncremote: unexpected HTTP status"
+	}
+	cause := statusError.cause
+	if cause == nil {
+		cause = ErrResponse
+	}
+	if statusError.RequestID == "" {
+		return fmt.Sprintf("syncremote: HTTP %d: %v", statusError.StatusCode, cause)
+	}
+	return fmt.Sprintf("syncremote: HTTP %d (request ID %s): %v",
+		statusError.StatusCode, statusError.RequestID, cause)
+}
+
+func (statusError *HTTPStatusError) Unwrap() error {
+	if statusError == nil {
+		return nil
+	}
+	return statusError.cause
+}
 
 // Object 的 Version 是原样传回 Write 的不透明版本，不用于跨后端比较。
 // Read 返回独立的 Data；Write 只返回新版本，不复制请求正文。
@@ -97,7 +127,7 @@ func execute(client *http.Client, request *http.Request, limit int, acceptedStat
 	}
 	defer response.Body.Close()
 	if !slices.Contains(acceptedStatuses, response.StatusCode) {
-		return nil, nil, statusError(response.StatusCode)
+		return nil, nil, statusError(response.StatusCode, response.Header)
 	}
 	if response.ContentLength > int64(limit) {
 		return nil, nil, ErrTooLarge
@@ -109,19 +139,41 @@ func execute(client *http.Client, request *http.Request, limit int, acceptedStat
 	return body, response.Header, nil
 }
 
-func statusError(status int) error {
+func statusError(status int, headers http.Header) error {
 	category := ErrResponse
 	switch {
 	case status == http.StatusNotFound:
 		category = ErrNotFound
+	case status == http.StatusTooManyRequests || status == http.StatusForbidden &&
+		(headers.Get("X-RateLimit-Remaining") == "0" || headers.Get("Retry-After") != ""):
+		category = ErrRateLimited
 	case status == http.StatusUnauthorized || status == http.StatusForbidden:
 		category = ErrUnauthorized
 	case status == http.StatusConflict || status == http.StatusPreconditionFailed:
 		category = ErrConflict
-	case status == http.StatusRequestTimeout || status == http.StatusTooManyRequests || status >= 500:
+	case status == http.StatusRequestTimeout || status >= 500:
 		category = ErrUnavailable
 	}
-	return fmt.Errorf("%w: status %d", category, status)
+	return &HTTPStatusError{
+		StatusCode: status,
+		RequestID:  safeRequestID(headers.Get("X-GitHub-Request-Id")),
+		cause:      category,
+	}
+}
+
+func safeRequestID(value string) string {
+	if value == "" || len(value) > 128 {
+		return ""
+	}
+	for _, character := range value {
+		isLowercaseLetter := character >= 'a' && character <= 'z'
+		isUppercaseLetter := character >= 'A' && character <= 'Z'
+		isDigit := character >= '0' && character <= '9'
+		if !isLowercaseLetter && !isUppercaseLetter && !isDigit && character != '-' && character != ':' {
+			return ""
+		}
+	}
+	return value
 }
 
 func readLimited(ctx context.Context, reader io.Reader, limit int) ([]byte, error) {

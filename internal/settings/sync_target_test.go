@@ -4,6 +4,9 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -462,6 +465,42 @@ func TestSyncTargetGitHubDeviceLoginSelectsPrivateRepository(test *testing.T) {
 	}
 }
 
+func TestSyncTargetGitHubReauthUpdatesConfiguredCredential(test *testing.T) {
+	target := syncprofile.Target{
+		Kind: syncprofile.GitHub, Endpoint: "https://api.github.com", Owner: "alice",
+		Repository: "sync", Path: "nspark-sync.json",
+	}
+	harness := startGitHubSyncPage(test)
+	harness.app.Post(func() {
+		harness.state.Set(SyncTargetState{Target: target, Configured: true, CredentialReady: true})
+	})
+	loginCalls := 0
+	harness.login = func(ctx context.Context, done func(error)) {
+		loginCalls++
+		if ctx.Err() != nil {
+			test.Error("GitHub reauthentication received an expired page context")
+		}
+		done(nil)
+	}
+	configured := make(chan syncprofile.Target, 1)
+	harness.configure = func(_ context.Context, configuredTarget syncprofile.Target, done func(error)) {
+		configured <- configuredTarget
+		done(nil)
+	}
+	harness.app.Settle()
+	harness.surface.Press("id:app-settings-sync-github-reauth")
+	if got := <-configured; got != target {
+		test.Fatalf("reauthentication target = %+v, want %+v", got, target)
+	}
+	harness.app.Settle()
+	if loginCalls != 1 {
+		test.Fatalf("GitHub login calls = %d, want 1", loginCalls)
+	}
+	if !strings.Contains(harness.surface.Find("id:app-settings-sync-status").Text, "访问令牌已更新") {
+		test.Fatal("GitHub reauthentication did not report the updated credential")
+	}
+}
+
 func TestSyncTargetGitHubCreateFailureDoesNotClaimUncertain(test *testing.T) {
 	harness := startGitHubSyncPage(test)
 	harness.createRepository = func(_ context.Context, _, _ string, done func(GitHubRepository, error)) {
@@ -855,6 +894,7 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 		{syncproto.ErrInvalidPassphrase, "1024 字节"},
 		{syncproto.ErrAuthentication, "口令不正确或加密数据已损坏"},
 		{syncremote.ErrUnauthorized, "账户权限"},
+		{syncremote.ErrRateLimited, "限流"},
 		{syncremote.ErrUnavailable, "网络"},
 		{syncflow.ErrRemoteMissing, "远端文件已丢失"},
 		{syncflow.ErrUnresolved, "每个同步冲突"},
@@ -867,6 +907,46 @@ func TestSyncTargetErrorPrioritizesRecovery(test *testing.T) {
 		if !strings.Contains(message, scenario.want) || strings.Contains(message, "private") {
 			test.Errorf("%v 显示 %q，期望包含 %q", scenario.err, message, scenario.want)
 		}
+	}
+}
+
+func TestSyncTargetErrorIdentifiesRateLimit(test *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("X-GitHub-Request-Id", "AB12:CD34-56")
+		writer.Header().Set("X-RateLimit-Remaining", "0")
+		writer.WriteHeader(http.StatusForbidden)
+	}))
+	test.Cleanup(server.Close)
+
+	remote, err := syncremote.NewGitHubFile(server.URL, "owner", "repo", "sync.json", "test-token-do-not-log", server.Client())
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = remote.Read(test.Context())
+	message := SyncTargetError(err)
+	if !strings.Contains(message, "限流") || !strings.Contains(message, "HTTP 403") ||
+		!strings.Contains(message, "AB12:CD34-56") {
+		test.Fatalf("rate limit message = %q", message)
+	}
+}
+
+func TestSyncTargetErrorShowsSafeGitHubDiagnostics(test *testing.T) {
+	server := httptest.NewTLSServer(http.HandlerFunc(func(writer http.ResponseWriter, _ *http.Request) {
+		writer.Header().Set("X-GitHub-Request-Id", "AB12:CD34-56")
+		writer.WriteHeader(http.StatusForbidden)
+		_, _ = io.WriteString(writer, "private response body")
+	}))
+	test.Cleanup(server.Close)
+
+	remote, err := syncremote.NewGitHubFile(server.URL, "owner", "repo", "sync.json", "test-token-do-not-log", server.Client())
+	if err != nil {
+		test.Fatal(err)
+	}
+	_, err = remote.Read(test.Context())
+	message := SyncTargetError(err)
+	if !strings.Contains(message, "HTTP 403") || !strings.Contains(message, "AB12:CD34-56") ||
+		strings.Contains(message, "private response body") || strings.Contains(message, "test-token-do-not-log") {
+		test.Fatalf("sync target message = %q", message)
 	}
 }
 

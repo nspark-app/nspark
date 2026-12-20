@@ -195,6 +195,8 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 				b.session.detachEntryHost(childHost)
 				b.session.detachStorageHost(childHost)
 				b.session.detachFilesystemHost(childHost)
+				b.session.detachRandomHost(childHost)
+				b.session.detachWebsocketHost(childHost)
 				b.session.detachResourceHost(childHost)
 				b.session.detachProcessHost(childHost)
 			}
@@ -207,7 +209,7 @@ func (b *windowBridge) create(ctx *windowContext, request windowCreateRequest, c
 				if source == "" {
 					panic(ErrWindowClosed)
 				}
-				return tsx.Sandboxed(identity.PluginID+"/"+identity.InstanceID, source, b.session.subwindowSandbox(childHost), tsx.ViewOptions{
+				return tsx.Sandboxed(identity.PluginID+"/"+identity.InstanceID, source, b.session.subwindowSandbox(childHost, cx), tsx.ViewOptions{
 					Export: request.Export, Props: request.Props,
 				})(cx)
 			},
@@ -440,12 +442,18 @@ func windowRequestSchema(method string) (*jsonschema.Resolved, error) {
 
 // subwindowSandbox 为插件创建的每个原生窗口建立独立 TSX runtime，继承会话
 // 的能力快照和插件存储空间；窗口之间不共享 JS realm 或 Host app 指针。
-func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
+func (s *Session) subwindowSandbox(host *core.Host, scopes ...*core.Scope) tsx.Sandbox {
+	var cx *core.Scope
+	if len(scopes) > 0 {
+		cx = scopes[0]
+	}
 	s.mu.Lock()
 	granted := slices.Clone(s.capabilities)
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	random := s.random
+	websocket := s.websocket
 	resources := s.resources
 	windows := s.windows
 	processes := s.processes
@@ -468,8 +476,18 @@ func (s *Session) subwindowSandbox(host *core.Host) tsx.Sandbox {
 		methods = append(methods, storage.methods()...)
 	}
 	if filesystem != nil {
-		filesystem.attach(host)
+		if cx != nil {
+			filesystem.attach(host, cx)
+		}
 		methods = append(methods, filesystem.methods()...)
+	}
+	if random != nil {
+		random.attach(host)
+		methods = append(methods, random.methods()...)
+	}
+	if websocket != nil {
+		websocket.attach(host)
+		methods = append(methods, websocket.methods()...)
 	}
 	if resources != nil {
 		resources.attach(host)

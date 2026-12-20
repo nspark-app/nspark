@@ -30,12 +30,22 @@ func TestSyncWritesEditorTypes(t *testing.T) {
 		filepath.Join(".nsgo", "types", "nspark", "entry.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "filesystem.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "resource.d.ts"),
+		filepath.Join(".nsgo", "types", "nspark", "websocket.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "storage.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "window.d.ts"),
 		filepath.Join(".nsgo", "types", "nspark", "process.d.ts"),
 	} {
 		if _, err := os.Stat(filepath.Join(dir, name)); err != nil {
 			t.Fatalf("missing %s: %v", name, err)
+		}
+	}
+	websocket, err := os.ReadFile(filepath.Join(dir, ".nsgo", "types", "nspark", "websocket.d.ts"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`"websocket.connect"`, `"websocket.send"`, `"websocket.close"`, `type: "message" | "binary" | "closed"`, "1 MiB"} {
+		if !strings.Contains(string(websocket), want) {
+			t.Errorf("WebSocket declarations missing %q", want)
 		}
 	}
 
@@ -102,8 +112,8 @@ func TestSyncWritesFilesystemDTO(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		`"filesystem.read"`, `"filesystem.write"`, "version: 1", "maxBytes?: number",
-		"base64", "32 MiB", "逐路径 ACL", "bytes: number",
+		`"filesystem.read"`, `"filesystem.write"`, `"filesystem.pick"`, `"filesystem.save"`, "version: 1", "maxBytes?: number",
+		"FilesystemPickRequest", "FilesystemSaveResponse", "base64", "32 MiB", "absolute paths", "bytes: number",
 	} {
 		if !strings.Contains(string(data), want) {
 			t.Errorf("declarations missing %q", want)

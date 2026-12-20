@@ -18,7 +18,7 @@
 - [决策记录](docs/06-决策记录与待确认问题.md) 中已确认的决定优先于旧提案和原型行为；不重复询问已有结论。仍有冲突时明确指出并请用户裁定。
 - 保留 `MUST`、`SHOULD`、`COULD`、`TBD` 的原有含义，区分用户确认、技术可行、实现完成与测试通过。
 - 正式插件采用 `.nspark` 专用包；demo 的 `.nsgopkg` 流程不能替代正式协议，细节见 [插件包格式与加载](docs/08-插件包格式与加载.md)。
-- 安全、隐私与性能遵循对应专题规格：能力默认拒绝、运行前验签、用户数据本地优先；不把签名说成 OS 强隔离，不编造性能达标结论。
+- 安全、隐私与性能遵循对应专题规格：能力默认拒绝、插件运行前完成包格式/兼容性/安全解包检查、用户数据本地优先；首发不要求插件签名或逐文件哈希，不把来源检查说成 OS 强隔离，不编造性能达标结论。
 
 ## Agent 行为
 
@@ -43,6 +43,7 @@
 
 Before any Go coding, review, debugging, troubleshooting, or setup task, load the `samber/cc-skills-golang@golang-how-to` skill first — it routes to whichever other Go skills the task needs.
 
+- 本机环境：Windows 11 26H2，powershell 7.7.0
 - skill 不可用时说明限制，遵循现有约定，不擅自安装工具。
 - 版本以正式模块的 `go.mod`/`go.sum` 为准；Go 修改使用 `gofmt`，沿用现有风格与包边界。
 - 并发任务、定时器、窗口和插件会话必须有取消及清理路径；共享状态需同步保护，Windows 专属代码按平台隔离。

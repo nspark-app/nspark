@@ -67,6 +67,78 @@ func TestFilesystemHostReadsAndAtomicallyWritesForGrantedSession(t *testing.T) {
 	}
 }
 
+func TestFilesystemNativePickAndSaveUseSystemDialogs(t *testing.T) {
+	inputPath := filepath.Join(t.TempDir(), "picked.txt")
+	const input = "native picker bytes"
+	if err := os.WriteFile(inputPath, []byte(input), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	outputPath := filepath.Join(t.TempDir(), "saved.txt")
+	source := `import { mount, signal, Text, host } from "nsgo";
+import { Button } from "nsgo/ui";
+const result = signal("waiting");
+mount(() => <><Text testID="filesystem-result">{result()}</Text><Button testID="filesystem-pick" text="Pick and save" onPress={() => { void run(); }} /></>);
+async function run() {
+  try {
+    const picked = await host.call("filesystem.pick", {version: 1, types: [".txt"], title: "Pick test file", button: "Open"});
+    if (picked.canceled || picked.files?.length !== 1) throw new Error("picker canceled");
+    const file = picked.files[0];
+    const saved = await host.call("filesystem.save", {version: 1, name: "saved.txt", mime: "text/plain", data: file.data});
+    result.set(JSON.stringify({name: file.name, data: file.data, saved}));
+  } catch (error) { result.set(JSON.stringify({code: error.code, message: error.message})); }
+}`
+	code := compileSessionSource(t, source)
+	store, record, _ := sessionFixture(t, code, func(record *catalog.Record) {
+		record.Manifest.Capabilities = []string{capability.FilesystemRead, capability.FilesystemWrite}
+	})
+	session := newFixtureSession(t, t.Context(), store, record)
+	app := nsgotest.Start(t, func(cx *core.Scope) core.Node {
+		node, err := session.Mount(cx)
+		if err != nil {
+			panic(err)
+		}
+		return node
+	})
+	app.PickFiles = func(request nsgotest.FilePick) []core.File {
+		if request.Title != "Pick test file" || request.Button != "Open" || !slices.Equal(request.Types, []string{".txt"}) {
+			t.Errorf("file picker request = %+v", request)
+		}
+		return []core.File{{Name: filepath.Base(inputPath), MIME: "text/plain", Path: inputPath, Size: int64(len(input))}}
+	}
+	app.SaveFile = func(request nsgotest.FileSave) string {
+		if request.Name != "saved.txt" || request.MIME != "text/plain" || string(request.Data) != input {
+			t.Errorf("save dialog request = %+v", request)
+		}
+		if err := os.WriteFile(outputPath, request.Data, 0o600); err != nil {
+			t.Errorf("write simulated save destination: %v", err)
+			return ""
+		}
+		return outputPath
+	}
+	app.Press("id:filesystem-pick")
+	deadline := time.Now().Add(5 * time.Second)
+	for time.Now().Before(deadline) {
+		app.Settle()
+		if app.Find("id:filesystem-result").Text != "waiting" {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	if app.Find("id:filesystem-result").Text == "waiting" {
+		t.Fatalf("system picker/save host call did not complete: file picker requests=%+v", app.FilePicks)
+	}
+	got := app.Find("id:filesystem-result").Text
+	if !strings.Contains(got, `"name":"picked.txt"`) ||
+		!strings.Contains(got, `"data":"`+base64.StdEncoding.EncodeToString([]byte(input))+`"`) ||
+		!strings.Contains(got, `"saved":true`) || !strings.Contains(got, `"bytes":19`) {
+		t.Fatalf("system picker/save bridge result = %q", got)
+	}
+	data, err := os.ReadFile(outputPath)
+	if err != nil || string(data) != input {
+		t.Fatalf("saved bytes = %q, %v", data, err)
+	}
+}
+
 func TestFilesystemHostRequiresSessionGrant(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "must-not-exist.bin")
 	code := compileSessionSource(t, filesystemPluginSource(path))

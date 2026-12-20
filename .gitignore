@@ -19,6 +19,13 @@ coverage.xml
 *.coverprofile
 profile.cov
 
+# agent runtime
+.claude
+.agent
+
+# nsgo test
+**/.nsgo
+
 # Dependency directories (remove the comment below to include it)
 # vendor/
 

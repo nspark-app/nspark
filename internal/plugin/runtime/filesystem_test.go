@@ -51,6 +51,38 @@ func TestDecodeFilesystemReadRequest(t *testing.T) {
 	}
 }
 
+func TestDecodeFilesystemPickRequest(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name  string
+		data  any
+		valid bool
+		want  error
+	}{
+		{name: "default aggregate limit", data: map[string]any{"version": 1}, valid: true},
+		{name: "bounded picker", data: map[string]any{"version": 1, "multiple": true, "maxBytes": 8 << 20}, valid: true},
+		{name: "zero selects default", data: map[string]any{"version": 1, "maxBytes": 0}, valid: true},
+		{name: "wrong version", data: map[string]any{"version": 2}, want: ErrFilesystemInvalidRequest},
+		{name: "unknown field", data: map[string]any{"version": 1, "path": "forged"}, want: ErrFilesystemInvalidRequest},
+		{name: "negative byte limit", data: map[string]any{"version": 1, "maxBytes": -1}, want: ErrFilesystemTooLarge},
+		{name: "oversize byte limit", data: map[string]any{"version": 1, "maxBytes": FilesystemMaxBytes + 1}, want: ErrFilesystemTooLarge},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			_, err := decodeFilesystemPickRequest(tc.data)
+			if tc.valid {
+				if err != nil {
+					t.Fatalf("decode error = %v", err)
+				}
+				return
+			}
+			if !errors.Is(err, tc.want) {
+				t.Fatalf("decode error = %v, want %v", err, tc.want)
+			}
+		})
+	}
+}
+
 func TestDecodeFilesystemWriteRequest(t *testing.T) {
 	t.Parallel()
 	path := filepath.Join(t.TempDir(), "file.bin")
@@ -207,10 +239,10 @@ func TestFilesystemCapabilityMethodsAreSessionBound(t *testing.T) {
 		want         []string
 	}{
 		{name: "none", capabilities: []string{}, want: []string{}},
-		{name: "read only", capabilities: []string{capability.FilesystemRead}, want: []string{FilesystemReadMethod}},
-		{name: "write only", capabilities: []string{capability.FilesystemWrite}, want: []string{FilesystemWriteMethod}},
+		{name: "read only", capabilities: []string{capability.FilesystemRead}, want: []string{FilesystemReadMethod, FilesystemPickMethod}},
+		{name: "write only", capabilities: []string{capability.FilesystemWrite}, want: []string{FilesystemWriteMethod, FilesystemSaveMethod}},
 		{name: "both", capabilities: []string{capability.FilesystemRead, capability.FilesystemWrite},
-			want: []string{FilesystemReadMethod, FilesystemWriteMethod}},
+			want: []string{FilesystemReadMethod, FilesystemPickMethod, FilesystemWriteMethod, FilesystemSaveMethod}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			session := &Session{

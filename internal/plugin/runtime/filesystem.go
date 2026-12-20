@@ -28,12 +28,17 @@ const (
 	FilesystemReadMethod = "filesystem.read"
 	// FilesystemWriteMethod 将 UTF-8 或 base64 内容原子写入一个普通文件。
 	FilesystemWriteMethod = "filesystem.write"
+	// FilesystemPickMethod 使用系统文件选择器读取所选文件字节。
+	FilesystemPickMethod = "filesystem.pick"
+	// FilesystemSaveMethod 使用系统保存对话框写入插件提供的字节。
+	FilesystemSaveMethod = "filesystem.save"
 
 	// FilesystemMaxBytes 是一次读写允许处理的原始字节数；不构成每插件总配额。
 	FilesystemMaxBytes int64 = 32 << 20
 	// FilesystemMaxPathUTF16Units 限制路径输入，避免把超长路径交给 Windows API。
 	FilesystemMaxPathUTF16Units = 32767
 	filesystemOperationTimeout  = 25 * time.Second
+	filesystemPickerTimeout     = 10 * time.Minute
 	// filesystemMaxConcurrentOperations 限制单个会话同时进行的文件操作数。
 	filesystemMaxConcurrentOperations = 4
 )
@@ -75,6 +80,42 @@ type filesystemWriteResponse struct {
 	Bytes   int64 `json:"bytes"`
 }
 
+type filesystemPickRequest struct {
+	Version   int      `json:"version"`
+	Multiple  bool     `json:"multiple,omitzero"`
+	Types     []string `json:"types,omitzero"`
+	TypesName string   `json:"typesName,omitzero"`
+	Title     string   `json:"title,omitzero"`
+	Button    string   `json:"button,omitzero"`
+	MaxBytes  int64    `json:"maxBytes,omitzero"`
+}
+
+type filesystemPickedFile struct {
+	Name  string `json:"name"`
+	MIME  string `json:"mime"`
+	Data  string `json:"data"`
+	Bytes int64  `json:"bytes"`
+}
+
+type filesystemPickResponse struct {
+	Version  int                    `json:"version"`
+	Canceled bool                   `json:"canceled,omitzero"`
+	Files    []filesystemPickedFile `json:"files,omitzero"`
+}
+
+type filesystemSaveRequest struct {
+	Version int    `json:"version"`
+	Name    string `json:"name"`
+	MIME    string `json:"mime,omitzero"`
+	Data    string `json:"data"`
+}
+
+type filesystemSaveResponse struct {
+	Version int   `json:"version"`
+	Saved   bool  `json:"saved"`
+	Bytes   int64 `json:"bytes"`
+}
+
 // filesystemBridge 是绑定一个 PluginSession 的窄 Host 桥。
 //
 // 它只在宿主已授予对应 capability 时注册方法；请求正文经过 JSON schema
@@ -87,7 +128,7 @@ type filesystemBridge struct {
 	life     context.Context
 	ioMu     sync.RWMutex
 	slots    chan struct{}
-	attached map[*core.Host]struct{}
+	attached map[*core.Host]*core.Scope
 	read     bool
 	write    bool
 }
@@ -96,7 +137,7 @@ func newFilesystemBridge(life context.Context, granted []string) *filesystemBrid
 	return &filesystemBridge{
 		life:     life,
 		slots:    make(chan struct{}, filesystemMaxConcurrentOperations),
-		attached: make(map[*core.Host]struct{}),
+		attached: make(map[*core.Host]*core.Scope),
 		read:     containsCapability(granted, capability.FilesystemRead),
 		write:    containsCapability(granted, capability.FilesystemWrite),
 	}
@@ -116,12 +157,12 @@ func (b *filesystemBridge) methods() []string {
 	if b == nil {
 		return nil
 	}
-	methods := make([]string, 0, 2)
+	methods := make([]string, 0, 4)
 	if b.read {
-		methods = append(methods, FilesystemReadMethod)
+		methods = append(methods, FilesystemReadMethod, FilesystemPickMethod)
 	}
 	if b.write {
-		methods = append(methods, FilesystemWriteMethod)
+		methods = append(methods, FilesystemWriteMethod, FilesystemSaveMethod)
 	}
 
 	return methods
@@ -129,8 +170,8 @@ func (b *filesystemBridge) methods() []string {
 
 // attach 把固定处理器接到本会话最终使用的 Host。标题栏 Host 与入口 Host
 // 都可能在 Mount 前确定，因此这里允许在未执行插件代码前切换一次承载 Host。
-func (b *filesystemBridge) attach(host *core.Host) {
-	if b == nil || host == nil {
+func (b *filesystemBridge) attach(host *core.Host, scope *core.Scope) {
+	if b == nil || host == nil || scope == nil {
 		return
 	}
 	b.mu.Lock()
@@ -142,13 +183,15 @@ func (b *filesystemBridge) attach(host *core.Host) {
 		b.mu.Unlock()
 		return
 	}
-	b.attached[host] = struct{}{}
+	b.attached[host] = scope
 	read, write := b.read, b.write
 	if read {
 		host.Handle(FilesystemReadMethod, b.handleRead)
+		host.Handle(FilesystemPickMethod, func(call *core.HostCall) { b.handlePick(scope, call) })
 	}
 	if write {
 		host.Handle(FilesystemWriteMethod, b.handleWrite)
+		host.Handle(FilesystemSaveMethod, func(call *core.HostCall) { b.handleSave(scope, call) })
 	}
 	b.mu.Unlock()
 }
@@ -159,9 +202,11 @@ func (b *filesystemBridge) removeFrom(host *core.Host, read, write bool) {
 	}
 	if read {
 		host.RemoveHandler(FilesystemReadMethod)
+		host.RemoveHandler(FilesystemPickMethod)
 	}
 	if write {
 		host.RemoveHandler(FilesystemWriteMethod)
+		host.RemoveHandler(FilesystemSaveMethod)
 	}
 }
 
@@ -223,6 +268,158 @@ func (b *filesystemBridge) handleWrite(call *core.HostCall) {
 	})
 }
 
+func (b *filesystemBridge) handlePick(scope *core.Scope, call *core.HostCall) {
+	request, err := decodeFilesystemPickRequest(call.Data)
+	if err != nil {
+		call.Reject(filesystemOperationError(err))
+		return
+	}
+	b.runPicker(call, scope, capability.FilesystemRead, func(ctx context.Context, finish func(any, error)) {
+		scope.PickFiles(core.PickFilesOptions{Multiple: request.Multiple, Limit: 4, Types: request.Types,
+			TypesName: request.TypesName, Title: request.Title, Button: request.Button}, func(files []core.File, err error) {
+			if err != nil {
+				finish(nil, err)
+				return
+			}
+			if len(files) == 0 {
+				finish(filesystemPickResponse{Version: FilesystemVersion, Canceled: true}, nil)
+				return
+			}
+			go func() {
+				picked := make([]filesystemPickedFile, 0, len(files))
+				limit, limitErr := filesystemLimit(request.MaxBytes)
+				if limitErr != nil {
+					finish(nil, limitErr)
+					return
+				}
+				var total int64
+				for _, file := range files {
+					data, readErr := readPickedFile(ctx, file, limit-total)
+					if readErr != nil {
+						finish(nil, readErr)
+						return
+					}
+					total += int64(len(data))
+					picked = append(picked, filesystemPickedFile{Name: file.Name, MIME: file.MIME,
+						Data: base64.StdEncoding.EncodeToString(data), Bytes: int64(len(data))})
+				}
+				finish(filesystemPickResponse{Version: FilesystemVersion, Files: picked}, nil)
+			}()
+		})
+	})
+}
+
+func (b *filesystemBridge) handleSave(scope *core.Scope, call *core.HostCall) {
+	request, err := decodeFilesystemSaveRequest(call.Data)
+	if err != nil {
+		call.Reject(filesystemOperationError(err))
+		return
+	}
+	data, err := base64.StdEncoding.DecodeString(request.Data)
+	if err != nil || int64(len(data)) > FilesystemMaxBytes {
+		call.Reject(filesystemOperationError(ErrFilesystemInvalidRequest))
+		return
+	}
+	b.runPicker(call, scope, capability.FilesystemWrite, func(_ context.Context, finish func(any, error)) {
+		scope.SaveFile(core.SaveOptions{Name: request.Name, MIME: request.MIME, Data: data}, func(saved bool, _ string, err error) {
+			if err != nil {
+				finish(nil, err)
+				return
+			}
+			finish(filesystemSaveResponse{Version: FilesystemVersion, Saved: saved, Bytes: int64(len(data))}, nil)
+		})
+	})
+}
+
+// runPicker waits off the engine goroutine for permission, then posts the
+// system picker request to its owning scope. The host call is answered from
+// the completion callback or canceled with the plugin session.
+func (b *filesystemBridge) runPicker(call *core.HostCall, scope *core.Scope, permission string, start func(context.Context, func(any, error))) {
+	if scope == nil {
+		call.Reject(filesystemHostError(FilesystemFailedCode, "system file picker is unavailable"))
+		return
+	}
+	b.mu.Lock()
+	if b.closed {
+		b.mu.Unlock()
+		call.Reject(filesystemHostError(FilesystemClosedCode, "filesystem is closed"))
+		return
+	}
+	life := b.life
+	b.mu.Unlock()
+	if life == nil {
+		life = context.Background()
+	}
+	select {
+	case b.slots <- struct{}{}:
+	default:
+		call.Reject(filesystemOperationError(ErrFilesystemBusy))
+		return
+	}
+	go func() {
+		defer func() { <-b.slots }()
+		ctx, cancel := context.WithTimeout(life, filesystemPickerTimeout)
+		defer cancel()
+		stopScope := context.AfterFunc(scope.Context(), cancel)
+		defer stopScope()
+		if !b.gate.allow(ctx, permission) {
+			call.Reject(filesystemHostError("EACCES", "filesystem permission denied"))
+			return
+		}
+		completed := make(chan pickerResult, 1)
+		var completedOnce sync.Once
+		finish := func(value any, err error) {
+			completedOnce.Do(func() {
+				completed <- pickerResult{value: value, err: err}
+			})
+		}
+		scope.Post(func() {
+			if err := ctx.Err(); err != nil {
+				finish(nil, err)
+				return
+			}
+			start(ctx, finish)
+		})
+		select {
+		case result := <-completed:
+			if result.err != nil {
+				call.Reject(filesystemOperationError(result.err))
+			} else {
+				call.Resolve(result.value)
+			}
+		case <-ctx.Done():
+			call.Reject(filesystemOperationError(ctx.Err()))
+		}
+	}()
+}
+
+type pickerResult struct {
+	value any
+	err   error
+}
+
+func readPickedFile(ctx context.Context, file core.File, limit int64) ([]byte, error) {
+	if limit < 0 || file.Size < 0 || file.Size > limit {
+		return nil, ErrFilesystemTooLarge
+	}
+	reader, err := file.Open()
+	if err != nil {
+		return nil, err
+	}
+	defer reader.Close()
+	data, err := io.ReadAll(io.LimitReader(reader, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	if int64(len(data)) > limit {
+		return nil, ErrFilesystemTooLarge
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return data, nil
+}
+
 func (b *filesystemBridge) run(call *core.HostCall, name string, operation func(context.Context) (any, error)) {
 	b.mu.Lock()
 	if b.closed {
@@ -275,7 +472,7 @@ func (b *filesystemBridge) close() {
 	for host := range b.attached {
 		hosts = append(hosts, host)
 	}
-	b.attached = make(map[*core.Host]struct{})
+	b.attached = make(map[*core.Host]*core.Scope)
 	read, write := b.read, b.write
 	for _, host := range hosts {
 		b.removeFrom(host, read, write)
@@ -523,6 +720,58 @@ func decodeFilesystemWriteRequest(data any) (filesystemWriteRequest, error) {
 	return request, nil
 }
 
+func decodeFilesystemPickRequest(data any) (filesystemPickRequest, error) {
+	schema, err := filesystemRequestSchema(FilesystemPickMethod)
+	if err != nil {
+		return filesystemPickRequest{}, err
+	}
+	if err := schema.Validate(data); err != nil {
+		return filesystemPickRequest{}, ErrFilesystemInvalidRequest
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return filesystemPickRequest{}, ErrFilesystemInvalidRequest
+	}
+	var request filesystemPickRequest
+	if err := json.Unmarshal(encoded, &request, json.RejectUnknownMembers(true)); err != nil || request.Version != FilesystemVersion {
+		return filesystemPickRequest{}, ErrFilesystemInvalidRequest
+	}
+	if len(request.Types) > 16 || len([]rune(request.TypesName)) > 128 || len([]rune(request.Title)) > 128 || len([]rune(request.Button)) > 64 {
+		return filesystemPickRequest{}, ErrFilesystemInvalidRequest
+	}
+	if request.MaxBytes < 0 || request.MaxBytes > FilesystemMaxBytes {
+		return filesystemPickRequest{}, ErrFilesystemTooLarge
+	}
+	for _, value := range request.Types {
+		if strings.TrimSpace(value) == "" || len([]rune(value)) > 128 {
+			return filesystemPickRequest{}, ErrFilesystemInvalidRequest
+		}
+	}
+	return request, nil
+}
+
+func decodeFilesystemSaveRequest(data any) (filesystemSaveRequest, error) {
+	schema, err := filesystemRequestSchema(FilesystemSaveMethod)
+	if err != nil {
+		return filesystemSaveRequest{}, err
+	}
+	if err := schema.Validate(data); err != nil {
+		return filesystemSaveRequest{}, ErrFilesystemInvalidRequest
+	}
+	encoded, err := json.Marshal(data)
+	if err != nil {
+		return filesystemSaveRequest{}, ErrFilesystemInvalidRequest
+	}
+	var request filesystemSaveRequest
+	if err := json.Unmarshal(encoded, &request, json.RejectUnknownMembers(true)); err != nil || request.Version != FilesystemVersion {
+		return filesystemSaveRequest{}, ErrFilesystemInvalidRequest
+	}
+	if strings.ContainsAny(request.Name, "\x00/\\") || request.Name == "." || request.Name == ".." || len([]rune(request.Name)) > 255 || len([]rune(request.MIME)) > 255 || len(request.Data) > base64.StdEncoding.EncodedLen(int(FilesystemMaxBytes)) {
+		return filesystemSaveRequest{}, ErrFilesystemInvalidRequest
+	}
+	return request, nil
+}
+
 func decodeFilesystemData(data, encoding string) ([]byte, error) {
 	switch encoding {
 	case "utf8":
@@ -605,7 +854,34 @@ var filesystemSchemas = sync.OnceValues(func() (map[string]*jsonschema.Resolved,
 		return nil, err
 	}
 
-	return map[string]*jsonschema.Resolved{FilesystemReadMethod: read, FilesystemWriteMethod: write}, nil
+	pick, err := (&jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"version": version, "multiple": {Type: "boolean"},
+			"types":     {Type: "array", MaxItems: jsonschema.Ptr(16), Items: &jsonschema.Schema{Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(128)}},
+			"typesName": {Type: "string", MaxLength: jsonschema.Ptr(128)}, "title": {Type: "string", MaxLength: jsonschema.Ptr(128)},
+			"button": {Type: "string", MaxLength: jsonschema.Ptr(64)}, "maxBytes": {Type: "integer"},
+		}, Required: []string{"version"}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+	}).Resolve(nil)
+	if err != nil {
+		return nil, err
+	}
+	save, err := (&jsonschema.Schema{
+		Type: "object",
+		Properties: map[string]*jsonschema.Schema{
+			"version": version, "name": {Type: "string", MinLength: jsonschema.Ptr(1), MaxLength: jsonschema.Ptr(255)},
+			"mime": {Type: "string", MaxLength: jsonschema.Ptr(255)},
+			"data": {Type: "string", MaxLength: jsonschema.Ptr(base64.StdEncoding.EncodedLen(int(FilesystemMaxBytes)))},
+		}, Required: []string{"version", "name", "data"}, AdditionalProperties: &jsonschema.Schema{Not: &jsonschema.Schema{}},
+	}).Resolve(nil)
+	if err != nil {
+		return nil, err
+	}
+
+	return map[string]*jsonschema.Resolved{
+		FilesystemReadMethod: read, FilesystemWriteMethod: write,
+		FilesystemPickMethod: pick, FilesystemSaveMethod: save,
+	}, nil
 })
 
 func filesystemRequestSchema(method string) (*jsonschema.Resolved, error) {

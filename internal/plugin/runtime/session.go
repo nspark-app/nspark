@@ -200,6 +200,10 @@ type Session struct {
 	capabilities []string
 	// filesystem 仅在普通会话具有文件能力时创建；动态搜索始终不开放文件访问。
 	filesystem *filesystemBridge
+	// random 为普通插件提供有上限的宿主安全随机数；隐藏搜索和迁移会话不开放。
+	random *randomBridge
+	// websocket 仅在普通会话声明并获得 network 能力后创建。
+	websocket *websocketBridge
 	// resources 只为普通已安装会话提供当前事务内的只读资源访问。
 	resources *resourceBridge
 	// windows 仅在普通会话具有 window.create/manage 能力时创建；动态搜索
@@ -218,6 +222,26 @@ func (s *Session) detachFilesystemHost(host *core.Host) {
 	filesystem := s.filesystem
 	s.mu.Unlock()
 	filesystem.detach(host)
+}
+
+func (s *Session) detachWebsocketHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	websocket := s.websocket
+	s.mu.Unlock()
+	websocket.detach(host)
+}
+
+func (s *Session) detachRandomHost(host *core.Host) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	random := s.random
+	s.mu.Unlock()
+	random.detach(host)
 }
 
 func (s *Session) detachResourceHost(host *core.Host) {
@@ -383,6 +407,9 @@ func New(
 		slices.Contains(methods, capability.FilesystemWrite)) {
 		s.filesystem = newFilesystemBridge(life, methods)
 		s.filesystem.gate = gate
+	}
+	if !options.DynamicSearch && slices.Contains(methods, capability.Network) {
+		s.websocket = newWebsocketBridge(life)
 	}
 	if !options.DynamicSearch && slices.Contains(granted, capability.WindowCreateManage) {
 		s.windows = newWindowBridge(s.identity.InstanceID, s)
@@ -577,6 +604,9 @@ func (s *Session) Mount(cx *core.Scope) (core.Node, error) {
 		return nil, ErrAlreadyMounted
 	}
 	s.isBound = true
+	if s.dynamicSearch == nil && !s.isMigration {
+		s.random = newRandomBridge()
+	}
 	s.state.Phase = PhaseStarting
 	s.mu.Unlock()
 
@@ -624,7 +654,7 @@ func (s *Session) render(cx *core.Scope) core.Node {
 			return nil
 		}
 	}
-	sandbox := s.sandbox()
+	sandbox := s.sandbox(cx)
 	if manageTimers {
 		source = withEmbeddedTimers(source, hidden, sandbox.Limits.Timers)
 	}
@@ -645,12 +675,16 @@ func (s *Session) render(cx *core.Scope) core.Node {
 
 // sandbox 显式切断 capability 与 Host 继承。运行限额沿用 NSGo 0.5.0 默认数值，
 // 但使用独立值，不共享其可变全局配置；这些是工程保护，不是性能达标结论。
-func (s *Session) sandbox() tsx.Sandbox {
+func (s *Session) sandbox(scopes ...*core.Scope) tsx.Sandbox {
+	var cx *core.Scope
+	if len(scopes) > 0 {
+		cx = scopes[0]
+	}
 	s.mu.Lock()
 	bridge := s.titleSearch
 	dynamic := s.dynamicSearch
 	entry := s.entry
-	storage, filesystem, resources, windows, processes := s.storage, s.filesystem, s.resources, s.windows, s.processes
+	storage, filesystem, random, websocket, resources, windows, processes := s.storage, s.filesystem, s.random, s.websocket, s.resources, s.windows, s.processes
 	granted := slices.Clone(s.capabilities)
 	s.mu.Unlock()
 
@@ -701,7 +735,7 @@ func (s *Session) sandbox() tsx.Sandbox {
 		sandbox.Grant = entry.capabilities()
 	}
 	if dynamic == nil {
-		if storage != nil || filesystem != nil || resources != nil || windows != nil || processes != nil {
+		if storage != nil || filesystem != nil || random != nil || websocket != nil || resources != nil || windows != nil || processes != nil {
 			if sandbox.Host == nil {
 				sandbox.Host = core.NewHost()
 			}
@@ -709,7 +743,15 @@ func (s *Session) sandbox() tsx.Sandbox {
 				storage.attach(sandbox.Host)
 			}
 			if filesystem != nil {
-				filesystem.attach(sandbox.Host)
+				if cx != nil {
+					filesystem.attach(sandbox.Host, cx)
+				}
+			}
+			if random != nil {
+				random.attach(sandbox.Host)
+			}
+			if websocket != nil {
+				websocket.attach(sandbox.Host)
 			}
 		}
 		// Host 桥只列出自身方法；合并服务能力时各复制一份，避免改写桥或入口
@@ -726,6 +768,16 @@ func (s *Session) sandbox() tsx.Sandbox {
 		}
 		if filesystem != nil {
 			methods := filesystem.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
+		if random != nil {
+			methods := random.methods()
+			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
+			grant.Host = append(slices.Clone(grant.Host), methods...)
+		}
+		if websocket != nil {
+			methods := websocket.methods()
 			capabilities.Host = append(slices.Clone(capabilities.Host), methods...)
 			grant.Host = append(slices.Clone(grant.Host), methods...)
 		}
@@ -826,6 +878,8 @@ func (s *Session) requestClose(reason error) {
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	random := s.random
+	websocket := s.websocket
 	resources := s.resources
 	windows := s.windows
 	processes := s.processes
@@ -838,6 +892,8 @@ func (s *Session) requestClose(reason error) {
 	entry.close()
 	storage.close()
 	filesystem.close()
+	random.close()
+	websocket.close()
 	resources.close()
 	windows.close()
 	processes.close()
@@ -894,11 +950,13 @@ func (s *Session) finish() {
 	entry := s.entry
 	storage := s.storage
 	filesystem := s.filesystem
+	random := s.random
+	websocket := s.websocket
 	resources := s.resources
 	windows := s.windows
 	processes := s.processes
-	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.storage, s.filesystem, s.resources, s.windows, s.processes =
-		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
+	s.life, s.cancel, s.stop, s.titleSearch, s.dynamicSearch, s.entry, s.storage, s.filesystem, s.random, s.websocket, s.resources, s.windows, s.processes =
+		nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil
 	s.mu.Unlock()
 
 	bridge.close()
@@ -908,6 +966,8 @@ func (s *Session) finish() {
 	entry.close()
 	storage.close()
 	filesystem.close()
+	random.close()
+	websocket.close()
 	resources.close()
 	windows.close()
 	processes.close()

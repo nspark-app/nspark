@@ -138,7 +138,7 @@ export interface PluginEntryUpdate extends PluginEntryInfo { version: 1 }
 
 // FilesystemDeclarations 只描述通用文件 Host API 的 raw DTO，不提供 JS 文件操作函数。
 const FilesystemDeclarations = `// NSpark 通用文件访问 v1，仅类型声明；调用仍通过 nsgo 的 host.call。
-export type FilesystemMethod = "filesystem.read" | "filesystem.write";
+export type FilesystemMethod = "filesystem.read" | "filesystem.write" | "filesystem.pick" | "filesystem.save";
 export type FilesystemEncoding = "utf8" | "base64";
 export interface FilesystemReadRequest {
   version: 1;
@@ -160,11 +160,34 @@ export interface FilesystemWriteRequest {
   encoding?: FilesystemEncoding;
 }
 export interface FilesystemWriteResponse { version: 1; bytes: number }
+export interface FilesystemPickRequest {
+  version: 1;
+  multiple?: boolean;
+  /** MIME 类型、image/* 这样的类型族，或 .txt 这样的扩展名。 */
+  types?: string[];
+  typesName?: string;
+  title?: string;
+  button?: string;
+  /** 所有选中文件共用的字节上限，默认 32 MiB。 */
+  maxBytes?: number;
+}
+export interface FilesystemPickedFile { name: string; mime: string; data: string; bytes: number }
+export interface FilesystemPickResponse { version: 1; canceled?: boolean; files?: FilesystemPickedFile[] }
+export interface FilesystemSaveRequest { version: 1; name: string; mime?: string; data: string }
+export interface FilesystemSaveResponse { version: 1; saved: boolean; bytes: number }
 export interface FilesystemRequests {
   "filesystem.read": FilesystemReadRequest;
   "filesystem.write": FilesystemWriteRequest;
+  "filesystem.pick": FilesystemPickRequest;
+  "filesystem.save": FilesystemSaveRequest;
 }
-// path 是用户文件系统绝对路径；该能力不构成逐路径 ACL 或 OS 沙箱。
+export interface FilesystemResponses {
+  "filesystem.read": FilesystemReadResponse;
+  "filesystem.write": FilesystemWriteResponse;
+  "filesystem.pick": FilesystemPickResponse;
+  "filesystem.save": FilesystemSaveResponse;
+}
+// filesystem.pick/save use system dialogs; read/write still accept absolute paths and do not form a path ACL.
 `
 
 // ResourceDeclarations 只描述当前插件包内资源的 raw Host DTO，不提供 JS 文件操作函数。
@@ -187,6 +210,24 @@ export interface ResourceRequests {
   "plugin.resource.read": ResourceReadRequest;
 }
 // 只读取当前插件已安装版本，不返回安装路径、文件句柄或资源元数据。
+`
+
+// WebsocketDeclarations 描述 network 能力控制的原生 WebSocket DTO。
+const WebsocketDeclarations = `// NSpark WebSocket 调试 v1；调用仍通过 nsgo 的 host.call。
+export type WebsocketMethod = "websocket.connect" | "websocket.send" | "websocket.close";
+export interface WebsocketConnectRequest { version: 1; url: string; origin?: string; protocols?: string[] }
+export interface WebsocketConnectResponse { version: 1; connected: boolean }
+export interface WebsocketSendRequest { version: 1; data: string }
+export interface WebsocketSendResponse { version: 1; sent: number }
+export interface WebsocketCloseRequest { version: 1 }
+export interface WebsocketCloseResponse { version: 1; closed: boolean }
+export interface WebsocketEvent { version: 1; type: "message" | "binary" | "closed"; data?: string }
+export interface WebsocketRequests {
+  "websocket.connect": WebsocketConnectRequest;
+  "websocket.send": WebsocketSendRequest;
+  "websocket.close": WebsocketCloseRequest;
+}
+// websocket.connect/send/close 仅在清单声明并获得 network capability 后开放；单条消息上限 1 MiB。
 `
 
 // PluginStorageDeclarations 描述按插件身份隔离的持久化 KV Host DTO。
@@ -321,6 +362,9 @@ func Sync(directory string) (created bool, err error) {
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "resource.d.ts"), []byte(ResourceDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write resource types: %w", err)
+	}
+	if err := os.WriteFile(filepath.Join(dtoDirectory, "websocket.d.ts"), []byte(WebsocketDeclarations), 0o644); err != nil {
+		return false, fmt.Errorf("write WebSocket types: %w", err)
 	}
 	if err := os.WriteFile(filepath.Join(dtoDirectory, "storage.d.ts"), []byte(PluginStorageDeclarations), 0o644); err != nil {
 		return false, fmt.Errorf("write plugin storage types: %w", err)
